@@ -785,14 +785,10 @@ async function toOpenRouterContent(
     return "";
   }
 
-  const parts: OpenRouterContentPart[] = [];
-  for (const part of content) {
-    const transformed = await toOpenRouterContentPart(part, abortSignal);
-    if (transformed) {
-      parts.push(transformed);
-    }
-  }
-  return parts;
+  const parts = await Promise.all(
+    content.map((part) => toOpenRouterContentPart(part, abortSignal)),
+  );
+  return parts.filter((part) => part !== null);
 }
 
 export async function toOpenRouterMessages(
