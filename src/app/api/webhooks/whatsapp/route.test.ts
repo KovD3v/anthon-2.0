@@ -2402,17 +2402,15 @@ describe("/api/webhooks/whatsapp", () => {
     mocks.prismaMessageCreate
       .mockResolvedValueOnce({ id: "wa_in_1" })
       .mockResolvedValueOnce({ id: "wa_out_1" });
-    mocks.prismaMessageFindUnique
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce({
-        parts: [
-          { type: "text", text: "risposta vocale" },
-          {
-            type: "data-aiCapabilities",
-            data: { capabilities: ["memory"] },
-          },
-        ],
-      });
+    mocks.prismaMessageFindUnique.mockResolvedValueOnce({
+      parts: [
+        { type: "text", text: "risposta vocale" },
+        {
+          type: "data-aiCapabilities",
+          data: { capabilities: ["memory"] },
+        },
+      ],
+    });
     mocks.incrementUsage.mockResolvedValue(undefined);
     mocks.extractAndSaveMemories.mockResolvedValue(undefined);
     mocks.isElevenLabsConfigured.mockReturnValue(true);

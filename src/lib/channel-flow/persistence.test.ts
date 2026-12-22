@@ -123,6 +123,10 @@ function escalatedExecutionRoute(): ExecutionRouteTrace {
   };
 }
 
+function duplicateResponse() {
+  return Object.assign(new Error("unique constraint"), { code: "P2002" });
+}
+
 describe("channel-flow/persistence", () => {
   beforeEach(() => {
     vi.unstubAllEnvs();
@@ -1393,6 +1397,7 @@ describe("channel-flow/persistence", () => {
 
   it("does not overwrite trace data when an inbound response is reused", async () => {
     const traceCollector = createServerTraceCollector({ now: () => 10 });
+    mocks.messageCreate.mockRejectedValue(duplicateResponse());
     mocks.messageFindUnique.mockResolvedValue({
       id: "msg-existing",
       userId: "user-1",
@@ -1424,6 +1429,43 @@ describe("channel-flow/persistence", () => {
     expect(result).toEqual({ id: "msg-existing", userId: "user-1" });
     expect(mocks.messageMetricsCreate).not.toHaveBeenCalled();
     expect(mocks.messageMetricsUpdate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      "the saved response belongs to another user",
+      { id: "msg-existing", userId: "user-2" },
+      "Inbound response ownership mismatch",
+    ],
+    ["another unique key was violated", null, "unique constraint"],
+  ])("fails persistence when %s", async (_name, existing, message) => {
+    mocks.messageCreate.mockRejectedValue(duplicateResponse());
+    mocks.messageFindUnique.mockResolvedValue(existing);
+
+    await expect(
+      persistAssistantOutput({
+        userId: "user-1",
+        userMessageId: "inbound-existing",
+        chatId: "chat-1",
+        channel: "WEB",
+        text: "assistant",
+        userMessageText: "hello",
+        metrics: {
+          model: "test-model",
+          inputTokens: 1,
+          outputTokens: 2,
+          reasoningTokens: 0,
+          toolCalls: [],
+          ragUsed: false,
+          ragChunksCount: 0,
+          costUsd: 0.001,
+          generationTimeMs: 10,
+          reasoningTimeMs: 0,
+        },
+        updateChatTimestamp: true,
+      }),
+    ).rejects.toThrow(message);
+    expect(mocks.chatUpdate).not.toHaveBeenCalled();
   });
 
   it("preserves metrics persistence behavior when no collector is provided", async () => {
