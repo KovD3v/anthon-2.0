@@ -4,7 +4,6 @@ import { Features } from "./components/Features";
 import { Footer } from "./components/Footer";
 import { Hero } from "./components/Hero";
 import { HowItWorks } from "./components/HowItWorks";
-import { LandingMotion } from "./components/LandingMotion";
 import { Testimonials } from "./components/Testimonials";
 
 // TODO: Cache Components adoption. Refactor this route so this opt-out can be removed.
@@ -16,13 +15,11 @@ export default function MarketingPage() {
     <PageWrapper>
       <div className="flex min-h-[100dvh] flex-col">
         <main className="flex-1">
-          <LandingMotion>
-            <Hero />
-            <Features />
-            <HowItWorks />
-            <Testimonials />
-            <CTA />
-          </LandingMotion>
+          <Hero />
+          <Features />
+          <HowItWorks />
+          <Testimonials />
+          <CTA />
         </main>
         <Footer />
       </div>

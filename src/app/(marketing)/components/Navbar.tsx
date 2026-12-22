@@ -1,7 +1,6 @@
 "use client";
 
 import { Show, UserButton, useUser } from "@clerk/nextjs";
-import { AnimatePresence, m } from "framer-motion";
 import {
   Brain,
   Building2,
@@ -21,10 +20,12 @@ import {
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useTheme } from "next-themes";
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { Button } from "@/components/ui/button";
-import { duration, ease } from "@/lib/motion";
 import { cn } from "@/lib/utils";
+
+/** Matches the .mobile-menu transition in globals.css. */
+const MENU_TRANSITION_MS = 250;
 
 const subscribe = () => () => {};
 const getClientSnapshot = () => true;
@@ -32,6 +33,8 @@ const getServerSnapshot = () => false;
 
 export function Navbar({ stripeBilling = false }: { stripeBilling?: boolean }) {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
+  // Stays true while the closing transition runs.
+  const [isMenuRendered, setIsMenuRendered] = useState(false);
   const { theme, setTheme } = useTheme();
   const pathname = usePathname();
   const { user } = useUser();
@@ -41,6 +44,17 @@ export function Navbar({ stripeBilling = false }: { stripeBilling?: boolean }) {
     getClientSnapshot,
     getServerSnapshot,
   );
+
+  if (isMenuOpen && !isMenuRendered) setIsMenuRendered(true);
+
+  useEffect(() => {
+    if (isMenuOpen || !isMenuRendered) return;
+    const timeout = setTimeout(
+      () => setIsMenuRendered(false),
+      MENU_TRANSITION_MS,
+    );
+    return () => clearTimeout(timeout);
+  }, [isMenuOpen, isMenuRendered]);
 
   const toggleMenu = () => setIsMenuOpen(!isMenuOpen);
 
@@ -212,35 +226,30 @@ export function Navbar({ stripeBilling = false }: { stripeBilling?: boolean }) {
               aria-expanded={isMenuOpen}
               aria-controls="menu-mobile"
             >
-              <m.div
-                animate={{ rotate: isMenuOpen ? 90 : 0 }}
-                transition={{ duration: duration.fast, ease: ease.inOut }}
+              <div
+                className={cn(
+                  "transition-transform duration-150 ease-[cubic-bezier(0.77,0,0.175,1)] motion-reduce:transition-none",
+                  isMenuOpen && "rotate-90",
+                )}
               >
                 {isMenuOpen ? (
                   <X className="h-6 w-6" />
                 ) : (
                   <Menu className="h-6 w-6" />
                 )}
-              </m.div>
+              </div>
             </button>
           </div>
         </div>
 
         {/* Mobile Menu */}
-        <AnimatePresence>
-          {isMenuOpen && (
-            <m.div
-              id="menu-mobile"
-              initial={{ opacity: 0, height: 0, marginTop: 0 }}
-              animate={{
-                opacity: 1,
-                height: "auto",
-                marginTop: 8,
-              }}
-              exit={{ opacity: 0, height: 0, marginTop: 0 }}
-              transition={{ duration: duration.base, ease: ease.inOut }}
-              className="overflow-hidden border-t border-border md:hidden"
-            >
+        {isMenuRendered && (
+          <div
+            id="menu-mobile"
+            data-closing={!isMenuOpen}
+            className="mobile-menu overflow-hidden border-t border-border md:hidden"
+          >
+            <div className="min-h-0 overflow-hidden">
               <div className="space-y-4 rounded-b-2xl bg-background/95 p-3 backdrop-blur-3xl">
                 <nav
                   aria-label="Navigazione mobile"
@@ -336,9 +345,9 @@ export function Navbar({ stripeBilling = false }: { stripeBilling?: boolean }) {
                   </Show>
                 </div>
               </div>
-            </m.div>
-          )}
-        </AnimatePresence>
+            </div>
+          </div>
+        )}
       </div>
     </header>
   );

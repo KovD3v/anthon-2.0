@@ -1,22 +1,13 @@
-"use client";
-
-import { m } from "framer-motion";
 import { ArrowRight } from "lucide-react";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
-import { defaultTransition, scaleIn } from "@/lib/motion";
+import { Reveal } from "@/components/ui/reveal";
 
 export function CTA() {
   return (
     <section className="bg-brand-yellow py-16 text-[#171714] md:py-24">
       <div className="container mx-auto px-4 md:px-6 text-center">
-        <m.div
-          variants={scaleIn}
-          initial="hidden"
-          whileInView="show"
-          viewport={{ once: true }}
-          transition={defaultTransition}
-        >
+        <Reveal variant="scale">
           <h2 className="font-display mx-auto mb-6 max-w-4xl text-4xl font-bold uppercase leading-none tracking-tight sm:text-5xl">
             Prepara la testa per la prossima gara
           </h2>
@@ -43,7 +34,7 @@ export function CTA() {
               <Link href="/pricing">Confronta i piani</Link>
             </Button>
           </div>
-        </m.div>
+        </Reveal>
       </div>
     </section>
   );
