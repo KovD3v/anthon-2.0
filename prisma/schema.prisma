@@ -7,6 +7,8 @@
 generator client {
   provider = "prisma-client-js"
   output   = "../src/generated/prisma"
+  // 2.4 MB less code to load on a cold server. Queries run at the same speed.
+  compilerBuild = "small"
 }
 
 datasource db {
