@@ -4,10 +4,8 @@ const mocks = vi.hoisted(() => ({
   unstableCache: vi.fn(),
   chatFindMany: vi.fn(),
   chatFindFirst: vi.fn(),
-  userFindUnique: vi.fn(),
   messageFindMany: vi.fn(),
   preferencesFindUnique: vi.fn(),
-  subscriptionFindUnique: vi.fn(),
   attachmentFindMany: vi.fn(),
   memoryRevisionFindMany: vi.fn(),
   voiceGenerationJobFindMany: vi.fn(),
@@ -36,9 +34,6 @@ vi.mock("@/lib/db", () => ({
       findMany: mocks.chatFindMany,
       findFirst: mocks.chatFindFirst,
     },
-    user: {
-      findUnique: mocks.userFindUnique,
-    },
     message: {
       findMany: mocks.messageFindMany,
     },
@@ -57,7 +52,6 @@ vi.mock("@/lib/db", () => ({
       findMany: mocks.modelExperimentParticipantFindMany,
     },
     preferences: { findUnique: mocks.preferencesFindUnique },
-    subscription: { findUnique: mocks.subscriptionFindUnique },
     attachment: { findMany: mocks.attachmentFindMany },
     memoryRevision: { findMany: mocks.memoryRevisionFindMany },
     voiceGenerationJob: { findMany: mocks.voiceGenerationJobFindMany },
@@ -138,12 +132,10 @@ describe("lib/chat", () => {
     mocks.unstableCache.mockReset();
     mocks.chatFindMany.mockReset();
     mocks.chatFindFirst.mockReset();
-    mocks.userFindUnique.mockReset();
     mocks.messageFindMany.mockReset();
     mocks.routineFindMany.mockReset();
     mocks.routineFindMany.mockResolvedValue([]);
     mocks.queryRaw.mockReset();
-    mocks.queryRaw.mockResolvedValue([]);
     mocks.memoryRevisionFindMany.mockResolvedValue([]);
     mockMessageReads(mocks, []);
     mockViewerReads(mocks, null);
@@ -752,12 +744,25 @@ describe("lib/chat", () => {
       createdAt: new Date("2026-08-08T10:00:00.000Z"),
       updatedAt: new Date("2026-08-08T10:05:00.000Z"),
     });
-    mockViewerReads(mocks, {
-      role: "USER",
-      isGuest: false,
-      preferences: null,
-      subscription: null,
-    });
+    mockViewerReads(
+      mocks,
+      {
+        role: "USER",
+        isGuest: false,
+        preferences: null,
+        subscription: null,
+      },
+      [
+        {
+          id: "attempt-latest",
+          routineId: "routine-1",
+          attemptedAt: new Date("2026-08-08T11:00:00.000Z"),
+          outcome: "HELPFUL",
+          outcomeNote: "Mi ha rimesso a fuoco",
+          outcomeRecordedAt: new Date("2026-08-08T11:01:00.000Z"),
+        },
+      ],
+    );
     mockMessageReads(mocks, [
       {
         id: "assistant-1",
@@ -793,16 +798,6 @@ describe("lib/chat", () => {
         steps: proposal.steps,
         completionCue: proposal.completionCue,
         archivedAt: null,
-      },
-    ]);
-    mocks.queryRaw.mockResolvedValue([
-      {
-        id: "attempt-latest",
-        routineId: "routine-1",
-        attemptedAt: new Date("2026-08-08T11:00:00.000Z"),
-        outcome: "HELPFUL",
-        outcomeNote: "Mi ha rimesso a fuoco",
-        outcomeRecordedAt: new Date("2026-08-08T11:01:00.000Z"),
       },
     ]);
 
@@ -1178,7 +1173,7 @@ describe("lib/chat", () => {
     const pending = getSharedChat("chat-foreign", "user-1");
     await new Promise((resolve) => setImmediate(resolve));
 
-    expect(mocks.userFindUnique).toHaveBeenCalledOnce();
+    expect(mocks.queryRaw).toHaveBeenCalledOnce();
     expect(mocks.preferencesFindUnique).toHaveBeenCalledOnce();
     expect(mocks.messageFindMany).not.toHaveBeenCalled();
 

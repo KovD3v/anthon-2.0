@@ -14,10 +14,17 @@ type MessageReadMocks = Record<
   | "messageMetricsFindMany",
   QueryMock
 >;
-type ViewerReadMocks = Record<
-  "userFindUnique" | "preferencesFindUnique" | "subscriptionFindUnique",
-  QueryMock
->;
+type RawQueryMock = {
+  mockImplementation(
+    query: (sql: TemplateStringsArray) => Promise<unknown>,
+  ): unknown;
+};
+type ViewerReadMocks = {
+  /** Only for reads that need no more than the user row. */
+  userFindUnique?: QueryMock;
+  preferencesFindUnique: QueryMock;
+  queryRaw: RawQueryMock;
+};
 
 /** Returns only the selected columns, so tests notice an over-broad query. */
 function pick(row: Row, select: Query["select"]): Row {
@@ -50,19 +57,32 @@ export function mockMessageReads(mocks: MessageReadMocks, messages: Row[]) {
   serveRelation(mocks.messageMetricsFindMany, "metrics");
 }
 
-/** Serves the viewer's account, preferences and subscription. */
+/**
+ * Serves the viewer's account, preferences and subscription. Every other raw
+ * query returns `otherRows`.
+ */
 export function mockViewerReads(
   mocks: ViewerReadMocks,
   viewer:
     | (Row & { preferences?: Row | null; subscription?: Row | null })
     | null,
+  otherRows: Row[] = [],
 ) {
-  const serve = (mock: QueryMock, row: Row | null | undefined) =>
-    mock.mockImplementation(async ({ select }) =>
-      row ? pick(row, select) : null,
-    );
+  mocks.preferencesFindUnique.mockImplementation(async ({ select }) =>
+    viewer?.preferences ? pick(viewer.preferences, select) : null,
+  );
 
-  serve(mocks.userFindUnique, viewer);
-  serve(mocks.preferencesFindUnique, viewer?.preferences);
-  serve(mocks.subscriptionFindUnique, viewer?.subscription);
+  const { preferences: _, subscription, ...user } = viewer ?? {};
+  mocks.userFindUnique?.mockImplementation(async ({ select }) =>
+    viewer ? pick(user, select) : null,
+  );
+  const account = {
+    ...user,
+    subscriptionStatus: subscription?.status ?? null,
+    planId: subscription?.planId ?? null,
+  };
+  mocks.queryRaw.mockImplementation(async (sql) => {
+    if (!sql.join("").includes('"Subscription"')) return otherRows;
+    return viewer ? [account] : [];
+  });
 }

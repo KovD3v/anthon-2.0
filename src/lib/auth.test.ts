@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
   userCreate: vi.fn(),
   userUpdate: vi.fn(),
   profileFindUnique: vi.fn(),
-  subscriptionFindUnique: vi.fn(),
+  queryRaw: vi.fn(),
   profileUpsert: vi.fn(),
 }));
 
@@ -39,7 +39,7 @@ vi.mock("@/lib/db", () => ({
       create: mocks.userCreate,
       update: mocks.userUpdate,
     },
-    subscription: { findUnique: mocks.subscriptionFindUnique },
+    $queryRaw: mocks.queryRaw,
     profile: {
       findUnique: mocks.profileFindUnique,
       upsert: mocks.profileUpsert,
@@ -66,7 +66,7 @@ describe("lib/auth", () => {
     mocks.userCreate.mockReset();
     mocks.userUpdate.mockReset();
     mocks.profileFindUnique.mockReset();
-    mocks.subscriptionFindUnique.mockReset();
+    mocks.queryRaw.mockReset();
     mocks.profileUpsert.mockReset();
 
     mocks.auth.mockResolvedValue({ userId: "clerk-1" });
@@ -275,39 +275,32 @@ describe("lib/auth", () => {
     expect(result).toEqual({ user: null, error: "Authentication error" });
   });
 
-  it("getUserAccount reads the account and subscription together", async () => {
-    mocks.userFindUnique.mockResolvedValue({ role: "USER", isGuest: false });
-    mocks.subscriptionFindUnique.mockResolvedValue({
-      status: "ACTIVE",
-      planId: "basic",
-    });
+  it.each([
+    ["ACTIVE", "basic", { status: "ACTIVE", planId: "basic" }],
+    [null, null, null],
+  ])(
+    "getUserAccount reads the account and a %s subscription in one query",
+    async (subscriptionStatus, planId, subscription) => {
+      const user = {
+        clerkId: "clerk-1",
+        role: "USER",
+        isGuest: false,
+        billingSyncedAt: null,
+      };
+      mocks.queryRaw.mockResolvedValue([
+        { ...user, subscriptionStatus, planId },
+      ]);
 
-    await expect(getUserAccount("user-1")).resolves.toEqual({
-      role: "USER",
-      isGuest: false,
-      subscription: { status: "ACTIVE", planId: "basic" },
-    });
-    // The soft-delete extension filters findUnique only when deletedAt is
-    // selected.
-    expect(mocks.userFindUnique).toHaveBeenCalledWith({
-      where: { id: "user-1" },
-      select: {
-        clerkId: true,
-        role: true,
-        isGuest: true,
-        billingSyncedAt: true,
-        deletedAt: true,
-      },
-    });
-    expect(mocks.subscriptionFindUnique).toHaveBeenCalledWith({
-      where: { userId: "user-1" },
-      select: { status: true, planId: true },
-    });
-  });
+      await expect(getUserAccount("user-1")).resolves.toEqual({
+        ...user,
+        subscription,
+      });
+      expect(mocks.queryRaw).toHaveBeenCalledOnce();
+    },
+  );
 
   it("getUserAccount returns null for a missing user", async () => {
-    mocks.userFindUnique.mockResolvedValue(null);
-    mocks.subscriptionFindUnique.mockResolvedValue({ status: "ACTIVE" });
+    mocks.queryRaw.mockResolvedValue([]);
 
     await expect(getUserAccount("user-1")).resolves.toBeNull();
   });
