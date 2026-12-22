@@ -36,7 +36,8 @@ export async function GET(request: Request) {
     );
   }
 
-  // Search messages via jsonb extraction (parts-based search)
+  // Search messages via jsonb extraction (parts-based search). Limit before
+  // joining, or the planner joins every match to its chat.
   const messages = await prisma.$queryRaw<
     Array<{
       id: string;
@@ -54,13 +55,17 @@ export async function GET(request: Request) {
       m."createdAt",
       m."chatId",
       c.title AS "chatTitle"
-    FROM "Message" m
+    FROM (
+      SELECT id, parts, role, "createdAt", "chatId"
+      FROM "Message"
+      WHERE "userId" = ${user.id}
+        AND "deletedAt" IS NULL
+        AND (parts::jsonb -> 0 ->> 'text') ILIKE ${`%${query}%`}
+      ORDER BY "createdAt" DESC
+      LIMIT 20
+    ) m
     LEFT JOIN "Chat" c ON m."chatId" = c.id
-    WHERE m."userId" = ${user.id}
-      AND m."deletedAt" IS NULL
-      AND (m.parts::jsonb -> 0 ->> 'text') ILIKE ${`%${query}%`}
     ORDER BY m."createdAt" DESC
-    LIMIT 20
   `;
 
   const results = messages.map((msg) => {
