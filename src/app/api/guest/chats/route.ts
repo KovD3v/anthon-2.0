@@ -38,8 +38,10 @@ export async function GET(request: Request) {
             visibility: true,
             createdAt: true,
             updatedAt: true,
+            // Scoped to the owner's chats: a bare count aggregates every message
+            // in the database before joining.
             _count: {
-              select: { messages: true },
+              select: { messages: { where: { chat: { userId: user.id } } } },
             },
           },
         }),

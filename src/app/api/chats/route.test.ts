@@ -119,7 +119,7 @@ describe("/api/chats route", () => {
         createdAt: true,
         updatedAt: true,
         _count: {
-          select: { messages: true },
+          select: { messages: { where: { chat: { userId: "user-1" } } } },
         },
       },
     });
