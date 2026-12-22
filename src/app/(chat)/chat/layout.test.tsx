@@ -407,7 +407,7 @@ describe("chat mobile viewport layout", () => {
       'className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-linear-to-b from-background to-muted/20"',
     );
     expect(messageList).toContain(
-      'className="min-w-0 flex-1 overflow-y-auto overscroll-y-none px-4 pt-6 pb-20 scrollbar-thin scrollbar-thumb-white/10 scrollbar-track-transparent"',
+      'className="data-start-at-end:flex data-start-at-end:flex-col-reverse min-w-0 flex-1 overflow-y-auto overscroll-y-none px-4 pt-6 pb-20 scrollbar-thin scrollbar-thumb-white/10 scrollbar-track-transparent"',
     );
     expect(chatInput).toContain("w-full min-w-0 shrink-0");
     expect(chatInput).toContain("min-w-0 flex-1");
