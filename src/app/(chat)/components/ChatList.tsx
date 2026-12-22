@@ -13,6 +13,8 @@ import { groupChatsByPeriod, type SidebarChat } from "./chat-periods";
 interface ChatListProps {
   chats: SidebarChat[];
   isLoading: boolean;
+  /** True until the first list arrives: an empty list is not final yet. */
+  isAwaitingChats?: boolean;
   isCreatingChat: boolean;
   currentChatId: string | null;
   deletingChatId: string | null;
@@ -25,6 +27,7 @@ interface ChatListProps {
 export function ChatList({
   chats,
   isLoading,
+  isAwaitingChats = false,
   isCreatingChat,
   currentChatId,
   deletingChatId,
@@ -68,7 +71,7 @@ export function ChatList({
         ) : chats.length === 0 ? (
           <m.p
             initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
+            animate={{ opacity: isAwaitingChats ? 0 : 1 }}
             className="px-2 py-8 text-center text-sm text-muted-foreground"
           >
             Nessuna conversazione ancora. Clicca su "Nuova Chat" per iniziare!

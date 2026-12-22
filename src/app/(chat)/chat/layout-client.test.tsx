@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import {
   cleanup,
   render,
@@ -8,8 +10,18 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useEffect, useState } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, Suspense, use, useEffect, useState } from "react";
+import { hydrateRoot } from "react-dom/client";
+import { renderToString } from "react-dom/server";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { RoutineCardData } from "@/lib/coaching/routine";
 import type { Chat, UsageData } from "@/types/chat";
 import { LayoutClient, useChatContext } from "./layout-client";
@@ -345,6 +357,85 @@ it("hydrates sidebar data without blocking the conversation child", async () => 
       "hydrated-chat:Chat caricata:BRAIN",
     );
   });
+});
+
+it("keeps the server conversation while its code still loads", async () => {
+  Object.defineProperty(window, "innerWidth", {
+    configurable: true,
+    value: 1024,
+  });
+  let finishLoading = () => {};
+  const code = new Promise<void>((resolve) => {
+    finishLoading = resolve;
+  });
+  let isServer = true;
+  function Conversation() {
+    if (!isServer) use(code);
+    return <p>Risposta dal server</p>;
+  }
+  const page = (
+    <LayoutClient
+      initialChats={[]}
+      initialUsageData={null}
+      initialCoachingGoal={null}
+      initialActiveRoutine={null}
+      initialRoutinesEnabled={false}
+      guestConversionPending={false}
+      isGuest={false}
+      sidebarSlot={<SidebarDataProbe />}
+    >
+      <ChatStateProbe />
+      <Suspense fallback={<p>Caricamento</p>}>
+        <Conversation />
+      </Suspense>
+    </LayoutClient>
+  );
+  const container = document.body.appendChild(document.createElement("div"));
+  onTestFinished(() => container.remove());
+  container.innerHTML = renderToString(page);
+  isServer = false;
+
+  const root = await act(async () => hydrateRoot(container, page));
+  onTestFinished(() => act(async () => root.unmount()));
+  expect(container.textContent).toContain("Risposta dal server");
+  expect(container.textContent).not.toContain("Caricamento");
+
+  await act(async () => finishLoading());
+  expect(container.textContent).toContain("Risposta dal server");
+  expect(container.textContent).toContain("Chat caricata");
+});
+
+// The shell gives its chat context a stable value only when React Compiler
+// memoizes it. The compiler skips a component it cannot handle without a word,
+// for example one with `try…finally`, and then every shell update renders the
+// whole conversation again.
+it("is compiled by React Compiler", () => {
+  const require = createRequire(import.meta.url);
+  const babel = require("next/dist/compiled/babel/core");
+  const errors: string[] = [];
+  const filename = "src/app/(chat)/chat/layout-client.tsx";
+  babel.transformSync(readFileSync(filename, "utf8"), {
+    filename,
+    babelrc: false,
+    configFile: false,
+    parserOpts: { plugins: ["typescript", "jsx"] },
+    plugins: [
+      [
+        require("babel-plugin-react-compiler"),
+        {
+          panicThreshold: "none",
+          logger: {
+            logEvent: (_file: string, event: { kind: string }) => {
+              if (event.kind !== "CompileSuccess") {
+                errors.push(JSON.stringify(event));
+              }
+            },
+          },
+        },
+      ],
+    ],
+  });
+  expect(errors).toEqual([]);
 });
 
 it("defers the initial usage refresh until after the first render task", async () => {
