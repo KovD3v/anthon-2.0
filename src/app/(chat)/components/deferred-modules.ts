@@ -44,3 +44,11 @@ export function whenMessagesCanRender() {
     technicalMetrics.whenSettled(),
   ]);
 }
+
+export const chatEngine = deferModule(async () => {
+  const [engine] = await Promise.all([
+    import("../chat/[id]/chat-engine"),
+    whenMessagesCanRender(),
+  ]);
+  return engine;
+});

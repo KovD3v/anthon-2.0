@@ -1,31 +1,20 @@
 "use client";
 
-import { useChat } from "@ai-sdk/react";
-import { DefaultChatTransport, safeValidateUIMessages } from "ai";
 import { AnimatePresence, m, useReducedMotion } from "framer-motion";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { z } from "zod";
 import { Button } from "@/components/ui/button";
 import { useConfirm } from "@/hooks/use-confirm";
-import { CAPABILITY_USAGE_VALUES } from "@/lib/ai/capability-usage";
 import {
-  type ChatUIMessage,
   convertToUIMessages,
   extractTextFromParts,
   hasPendingVoiceGeneration,
   hasPersistedAssistantResponseForClientMessage,
-  prepareChatRequest,
 } from "@/lib/chat-client";
 import { reportClientError } from "@/lib/client-error-reporting";
-import {
-  parseRoutineSourceHydrationPayload,
-  type RoutineCardData,
-  routineCardDataSchema,
-  storedRoutineProposalSchema,
-} from "@/lib/coaching/routine";
+import type { RoutineCardData } from "@/lib/coaching/routine";
 import { trackRoutineAnalytics } from "@/lib/coaching/routine-analytics-client";
 import {
   archiveRoutine,
@@ -50,12 +39,14 @@ import {
   createClientTraceCollector,
   submitClientTrace,
 } from "@/lib/response-profiler/client-trace";
-import { ProfilingChatTransport } from "@/lib/response-profiler/profiling-chat-transport";
 import type { AttachmentData, ChatData } from "@/types/chat";
 import { ChatHeader } from "../../../(chat)/components/ChatHeader";
 import { ChatInput } from "../../../(chat)/components/ChatInput";
 import { DeferredConfirmDialog } from "../../../(chat)/components/deferred-dialogs";
-import { whenMessagesCanRender } from "../../../(chat)/components/deferred-modules";
+import {
+  chatEngine,
+  whenMessagesCanRender,
+} from "../../../(chat)/components/deferred-modules";
 import {
   EmptyChatWelcome,
   MessageList,
@@ -63,6 +54,7 @@ import {
 import { SuggestedActions } from "../../../(chat)/components/SuggestedActions";
 import { createChatInputWarmup } from "../chat-input-warmup";
 import { useChatContext } from "../layout-client";
+import { useChatSession } from "./use-chat-session";
 
 interface DeleteSnapshot {
   cancelled: boolean;
@@ -72,51 +64,10 @@ interface DeleteSnapshot {
 
 const VOICE_GENERATION_POLL_INITIAL_DELAY_MS = 750;
 const VOICE_GENERATION_POLL_MAX_ATTEMPTS = 30;
-const routineListSchema = routineCardDataSchema.array();
 
 function createWebClientMessageId() {
   return `web-${crypto.randomUUID()}`;
 }
-
-const messageMetadataSchema = z.object({
-  inputTokens: z.number().optional(),
-  outputTokens: z.number().optional(),
-  generationTimeMs: z.number().optional(),
-  reasoningTimeMs: z.number().optional(),
-  ragAttempted: z.boolean().optional(),
-  ragUsed: z.boolean().optional(),
-  ragChunksCount: z.number().int().nonnegative().optional(),
-  capabilitiesUsed: z.array(z.enum(CAPABILITY_USAGE_VALUES)).optional(),
-});
-
-const modelComparisonSlotSchema = z.object({
-  status: z.enum(["pending", "streaming", "completed", "failed"]),
-  text: z.string(),
-});
-
-const chatDataPartSchemas = {
-  aiCapabilities: z.object({
-    capabilities: z.array(z.enum(CAPABILITY_USAGE_VALUES)),
-  }),
-  coachingRoutine: storedRoutineProposalSchema,
-  modelComparison: z.object({
-    pairId: z.string(),
-    noticeRequired: z.boolean(),
-    status: z.enum(["generating", "ready", "resolved", "partial_failed"]),
-    slots: z.object({
-      A: modelComparisonSlotSchema,
-      B: modelComparisonSlotSchema,
-    }),
-  }),
-  modelComparisonDelta: z.object({
-    pairId: z.string(),
-    slot: z.enum(["A", "B"]),
-    delta: z.string(),
-  }),
-  aiPhase: z.object({
-    phase: z.enum(["preparing", "reasoning"]),
-  }),
-};
 
 function isExpectedChatRejection(error: Error, isGuest: boolean) {
   try {
@@ -249,11 +200,11 @@ export function ChatConversationClient({
     void fetch(`/api/coaching/routines/${requestedCheckInRoutineId}`)
       .then(async (response) => {
         if (!response.ok) return null;
-        const payload: unknown = await response.json();
-        const parsed = z
-          .object({ routine: routineCardDataSchema })
-          .safeParse(payload);
-        return parsed.success ? parsed.data.routine : null;
+        const [payload, { parseRequestedRoutine }] = await Promise.all([
+          response.json() as Promise<unknown>,
+          chatEngine.load(),
+        ]);
+        return parseRequestedRoutine(payload);
       })
       .then((routine) => {
         if (!cancelled && routine) {
@@ -425,25 +376,6 @@ export function ChatConversationClient({
     },
     [chatData.isOwner, chatData.visibility, isGuest, releaseClientTrace],
   );
-  const transport = useMemo(
-    () =>
-      isGuest
-        ? new DefaultChatTransport<ChatUIMessage>({
-            api: "/api/guest/chat",
-            body: { chatId },
-            prepareSendMessagesRequest: prepareChatRequest,
-          })
-        : new ProfilingChatTransport<ChatUIMessage>({
-            api: "/api/chat",
-            body: { chatId },
-            prepareSendMessagesRequest: prepareChatRequest,
-            getCollector: (clientMessageId) =>
-              clientMessageId
-                ? clientTraceCollectorsRef.current.get(clientMessageId)
-                : undefined,
-          }),
-    [chatId, isGuest],
-  );
   const inputWarmup = useMemo(
     () => createChatInputWarmup({ chatId }),
     [chatId],
@@ -457,16 +389,16 @@ export function ChatConversationClient({
     setMessages,
     stop,
     clearError,
-  } = useChat<ChatUIMessage>({
+  } = useChatSession({
     id: chatId,
+    isGuest,
     messages: initialMessages,
     // Rendering Markdown for every stream chunk can exhaust React's nested
     // update limit on longer, consecutive turns. Batch visual updates while
     // preserving the underlying stream and final response.
     throttle: 50,
-    messageMetadataSchema,
-    dataPartSchemas: chatDataPartSchemas,
-    transport,
+    getTraceCollector: (clientMessageId) =>
+      clientTraceCollectorsRef.current.get(clientMessageId),
     onData: (part) => {
       if (part.type === "data-aiPhase") {
         setIsAssistantReasoning(part.data.phase === "reasoning");
@@ -678,48 +610,21 @@ export function ChatConversationClient({
         });
         const response = await fetch(`${apiBase}/chats/${chatId}?${query}`);
         if (!response.ok) throw new Error("Source hydration failed");
-        const payload: unknown = await response.json();
-        const parsedSource = parseRoutineSourceHydrationPayload(payload, {
-          routineId: requestedCheckInRoutineId,
-          sourceChatId: chatId,
-          sourceAssistantMessageId: targetSourceAssistantMessageId,
-        });
-        if (!parsedSource)
-          throw new Error("Source hydration payload is invalid");
-        const sourceRoutine = parsedSource.routine;
-        const validatedUiMessages =
-          await safeValidateUIMessages<AnthonUIMessage>({
-            messages: convertToUIMessages([parsedSource.message]),
-            dataSchemas: chatDataPartSchemas,
+        const [payload, { parseRoutineSource }] = await Promise.all([
+          response.json() as Promise<unknown>,
+          chatEngine.load(),
+        ]);
+        const { routine: sourceRoutine, message: sourceMessage } =
+          await parseRoutineSource(payload, {
+            routineId: requestedCheckInRoutineId,
+            sourceChatId: chatId,
+            sourceAssistantMessageId: targetSourceAssistantMessageId,
           });
-        if (
-          !validatedUiMessages.success ||
-          validatedUiMessages.data.length !== 1
-        ) {
-          throw new Error("Source hydration messages are invalid");
-        }
-        const validatedSourceMessage = validatedUiMessages.data[0];
-        if (
-          validatedSourceMessage.id !== targetSourceAssistantMessageId ||
-          validatedSourceMessage.role !== "assistant"
-        ) {
-          throw new Error("Source hydration message is invalid");
-        }
-        const sourceData: Pick<ChatData, "messages"> = {
-          messages: [
-            {
-              ...parsedSource.message,
-              parts: validatedSourceMessage.parts,
-            },
-          ],
-        };
         const mergeSource = (current: ChatData): ChatData => {
           const messagesById = new Map(
             current.messages.map((message) => [message.id, message]),
           );
-          for (const message of sourceData.messages) {
-            messagesById.set(message.id, message);
-          }
+          messagesById.set(sourceMessage.id, sourceMessage);
           const routinesById = new Map(
             current.routines.map((routine) => [routine.id, routine]),
           );
@@ -843,7 +748,10 @@ export function ChatConversationClient({
         throw new Error(`Chat refresh failed with ${response.status}`);
       }
 
-      const payload: unknown = await response.json();
+      const [payload, { parseRoutineList }] = await Promise.all([
+        response.json() as Promise<unknown>,
+        chatEngine.load(),
+      ]);
       if (
         typeof payload !== "object" ||
         payload === null ||
@@ -853,12 +761,12 @@ export function ChatConversationClient({
       ) {
         throw new Error("Chat refresh payload is invalid");
       }
-      const parsedRoutines = routineListSchema.safeParse(payload.routines);
-      if (!parsedRoutines.success) {
+      const routines = parseRoutineList(payload.routines);
+      if (!routines) {
         throw new Error("Chat refresh routines are invalid");
       }
 
-      const data = { ...payload, routines: parsedRoutines.data } as ChatData;
+      const data = { ...payload, routines } as ChatData;
       return {
         data,
         messages: convertToUIMessages(data.messages),

@@ -51,7 +51,6 @@ const mocks = vi.hoisted(() => ({
   consumePendingRoutineChatContext: vi.fn(),
   createClientTraceCollector: vi.fn(),
   submitClientTrace: vi.fn(),
-  profilingTransportOptions: [] as Array<Record<string, unknown>>,
   clientCollectors: [] as Array<{
     clientMessageId: string;
     markStreamCompleted: ReturnType<typeof vi.fn>;
@@ -67,8 +66,8 @@ const mocks = vi.hoisted(() => ({
   }> | null,
 }));
 
-vi.mock("@ai-sdk/react", () => ({
-  useChat: (options: {
+vi.mock("./use-chat-session", () => ({
+  useChatSession: (options: {
     messages: Array<{ id: string; role: string; parts: unknown[] }>;
     onData?: (part: { type: string; data?: unknown }) => void;
     onError?: (error: Error) => void;
@@ -91,14 +90,6 @@ vi.mock("@clerk/nextjs", () => ({
   useClerk: () => ({ billing: {} }),
 }));
 
-vi.mock("ai", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("ai")>();
-  return {
-    ...actual,
-    DefaultChatTransport: class DefaultChatTransport {},
-  };
-});
-
 vi.mock("next/link", () => ({
   default: ({ children }: { children: React.ReactNode }) => children,
 }));
@@ -106,14 +97,6 @@ vi.mock("next/link", () => ({
 vi.mock("@/lib/response-profiler/client-trace", () => ({
   createClientTraceCollector: mocks.createClientTraceCollector,
   submitClientTrace: mocks.submitClientTrace,
-}));
-
-vi.mock("@/lib/response-profiler/profiling-chat-transport", () => ({
-  ProfilingChatTransport: class ProfilingChatTransport {
-    constructor(options: Record<string, unknown>) {
-      mocks.profilingTransportOptions.push(options);
-    }
-  },
 }));
 
 vi.mock("next/navigation", () => ({
@@ -665,7 +648,6 @@ beforeEach(() => {
   mocks.consumePendingInitialMessage.mockReturnValue(null);
   mocks.consumePendingInitialAttachments.mockReturnValue(null);
   mocks.consumePendingRoutineChatContext.mockReturnValue(null);
-  mocks.profilingTransportOptions.length = 0;
   mocks.clientCollectors.length = 0;
   mocks.streamedMessages = null;
   mocks.createClientTraceCollector.mockImplementation(
@@ -851,7 +833,14 @@ describe("ChatConversationClient pagination and recovery", () => {
     expect(
       mocks.createClientTraceCollector.mock.invocationCallOrder[0],
     ).toBeLessThan(mocks.sendMessage.mock.invocationCallOrder[0] ?? 0);
-    expect(mocks.profilingTransportOptions).toHaveLength(1);
+    const chatOptions = mocks.captureChatOptions.mock.calls.at(-1)?.[0] as {
+      isGuest: boolean;
+      getTraceCollector: (clientMessageId: string) => unknown;
+    };
+    expect(chatOptions.isGuest).toBe(false);
+    expect(
+      chatOptions.getTraceCollector(collector?.clientMessageId ?? ""),
+    ).toBe(collector);
   });
 
   it("profiles pending initial, edited, and regenerated authenticated sends with stable ids", async () => {
@@ -1026,7 +1015,9 @@ describe("ChatConversationClient pagination and recovery", () => {
     );
     await user.click(screen.getByRole("button", { name: "Invia test" }));
     expect(mocks.createClientTraceCollector).not.toHaveBeenCalled();
-    expect(mocks.profilingTransportOptions).toHaveLength(0);
+    expect(mocks.captureChatOptions).toHaveBeenLastCalledWith(
+      expect.objectContaining({ isGuest: true }),
+    );
 
     guestView.unmount();
     mocks.isGuest = false;
