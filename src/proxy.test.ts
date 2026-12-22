@@ -119,6 +119,20 @@ describe("application proxy", () => {
     },
   );
 
+  it.each(["/", "/pricing", "/help", "/privacy", "/terms"])(
+    "renews the session of a signed-in person on %s",
+    (url) => {
+      const withCookie = (value: string) =>
+        unstable_doesMiddlewareMatch({
+          config,
+          url,
+          cookies: { __client_uat: value },
+        });
+      expect(withCookie("1766400000")).toBe(true);
+      expect(withCookie("0")).toBe(false);
+    },
+  );
+
   it.each([
     "/chat",
     "/chat/abc",

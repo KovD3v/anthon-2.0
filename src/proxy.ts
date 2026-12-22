@@ -44,9 +44,15 @@ export default clerkMiddleware(async (auth, req) => {
 export const config = {
   matcher: [
     // Skip Next.js internals, all static files and the public pages, which are
-    // static and never read the session on the server. Clerk's browser code
-    // renews an expired session there, without a redirect before the page.
+    // static and never read the session on the server.
     "/((?!$|(?:pricing|help|privacy|terms)$|_next|[^?]*\\.(?:html?|css|js(?!on)|jpe?g|webp|png|gif|svg|ttf|woff2?|ico|csv|docx?|xlsx?|zip|webmanifest)).*)",
+    // Signed-in people still pass through on the public pages. An expired
+    // session is renewed only on a page load, and without it the next click to
+    // the chat would open the guest chat.
+    {
+      source: "/((?:pricing|help|privacy|terms)?)",
+      has: [{ type: "cookie", key: "__client_uat", value: "[1-9]\\d*" }],
+    },
     // Always run for API routes
     "/(api|trpc)(.*)",
   ],
