@@ -50,6 +50,8 @@ type RuntimeInput = {
   chatId: string;
   conversationThreadId: string;
   sourceMessageId: string;
+  /** A message stored by this request cannot have a comparison yet. */
+  isNewSourceMessage?: boolean;
   userMessage: string;
   planId?: string | null;
   subscriptionStatus?: string;
@@ -355,10 +357,9 @@ async function hasAttributablePendingMemoryApproval(input: RuntimeInput) {
 export async function tryCreateModelComparisonResponse(
   input: RuntimeInput,
 ): Promise<Response | null> {
-  const existingPairProbe = await hasExistingComparisonPair(
-    input.sourceMessageId,
-    input.user.id,
-  );
+  const existingPairProbe =
+    !input.isNewSourceMessage &&
+    (await hasExistingComparisonPair(input.sourceMessageId, input.user.id));
   if (existingPairProbe) {
     const existingPair = await getExistingComparisonPair(
       input.sourceMessageId,

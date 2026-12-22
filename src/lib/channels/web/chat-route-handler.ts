@@ -594,6 +594,7 @@ export async function handleWebChatPost(request: Request) {
           chatId,
           conversationThreadId: conversationThread.id,
           sourceMessageId: message.id,
+          isNewSourceMessage: inboundClaim.created,
           userMessage: aiUserMessageText,
           planId,
           subscriptionStatus,
