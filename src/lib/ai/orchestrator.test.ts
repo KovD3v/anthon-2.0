@@ -512,6 +512,36 @@ describe("ai/orchestrator", () => {
     expect(ended).toBe(true);
   });
 
+  it("waits for the cost counters before reporting a failed persistence", async () => {
+    let recordCost: (() => void) | undefined;
+    vi.mocked(recordAiOperation).mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        recordCost = resolve;
+      }),
+    );
+    const failure = new Error("persistence failed");
+    const onFinish = vi.fn().mockRejectedValue(failure);
+    await streamChat({
+      userId: "user-1",
+      chatId: "chat-1",
+      userMessage: "Aiutami a concentrarmi",
+      effectiveEntitlements: entitlements,
+      onFinish,
+    });
+    const callbacks = mocks.streamText.mock.calls.at(-1)?.[0];
+    callbacks.onStepEnd({ finishReason: "stop", text: "answer" });
+
+    const settled = vi.fn();
+    const end = callbacks.onEnd({ text: "answer" });
+    end.catch(settled);
+    await vi.waitFor(() => expect(onFinish).toHaveBeenCalledOnce());
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(settled).not.toHaveBeenCalled();
+
+    recordCost?.();
+    await expect(end).rejects.toBe(failure);
+  });
+
   it("counts an exposed stream error once when the same step ends with error", async () => {
     await streamChat({
       userId: "user-1",

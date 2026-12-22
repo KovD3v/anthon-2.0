@@ -2466,94 +2466,101 @@ export async function streamChat({
         totalTokens?: number;
       };
     }) => {
-      const meteredUsage = totalUsage ?? usage;
-      const selectedProvider = extractSelectedProvider(
-        providerMetadata as Record<string, unknown>,
-      );
-      if (text.trim()) modelAttemptTrace.complete(selectedProvider);
-      else modelAttemptTrace.empty(selectedProvider);
+      try {
+        const meteredUsage = totalUsage ?? usage;
+        const selectedProvider = extractSelectedProvider(
+          providerMetadata as Record<string, unknown>,
+        );
+        if (text.trim()) modelAttemptTrace.complete(selectedProvider);
+        else modelAttemptTrace.empty(selectedProvider);
 
-      // Extract AI metrics including cost calculation.
-      const metrics = await extractAIMetrics(executedModelId, startTime, {
-        text,
-        usage: {
-          promptTokens: meteredUsage?.inputTokens,
-          completionTokens: meteredUsage?.outputTokens,
-          totalTokens: meteredUsage?.totalTokens,
-        },
-        providerMetadata: providerMetadata as Record<string, unknown>,
-        reasoningTimeMs: traceCollector?.getReasoningTimeMs(),
-        preferProviderUsage: !totalUsage,
-        providerCostUsd: sumCosts(collectedOpenRouterCosts),
-        collectedToolCalls:
-          collectedToolCalls.length > 0 ? collectedToolCalls : undefined,
-        toolTiming:
-          collectedToolCalls.length > 0
-            ? {
-                ...toolTiming,
-                toolExecutionMs: toolTimingState.toolExecutionMs,
-              }
-            : undefined,
-        ragUsed: ragUsage.used,
-        ragChunksCount: ragUsage.chunkCount,
-        ragAttempted: ragUsage.attempted,
-        routineUsed: routineProposal !== undefined,
-        voiceOutput: capabilityDecision.voiceOutput,
-      });
-      metrics.memoryRecall = {
-        mode: memoryRecallDecision.mode,
-        reason: memoryRecallDecision.reason,
-        factCount: recallContext.factCount,
-        evidenceCount: recallContext.evidenceCount,
-        factRecallMs: recallContext.factRecallMs,
-        conversationRecallMs: recallContext.conversationRecallMs,
-        degraded: recallContext.degraded,
-      };
-      metrics.toolOutcomes = toolOutcomes.summary();
-      metrics.capabilitiesUsed = filterCapabilityUsageByDecision(
-        metrics.capabilitiesUsed,
-        capabilityDecision,
-        capabilityPlannerMode,
-        toolPlan.modelSelectsTools,
-      );
-      if (
-        memoryRecallDecision.mode === "active" &&
-        recallContext.factCount + recallContext.evidenceCount > 0
-      ) {
-        metrics.capabilitiesUsed = [
-          ...new Set([...(metrics.capabilitiesUsed ?? []), "recall" as const]),
-        ];
-      }
-      if (routineProposal !== undefined) {
-        metrics.routineProposal = routineProposal;
-      }
-      captureAiGenerationMetadata({ context: telemetryContext, metrics });
-
-      if (collectedToolCalls.length > 0) {
-        aiLogger.info("ai.tool_loop.timing", "AI tool loop timing captured", {
-          userId,
-          chatId,
-          modelId,
-          toolCallCount: metrics.toolCallCount,
-          toolResultChars: metrics.toolResultChars,
-          toolTiming: metrics.toolTiming,
-        });
-      }
-
-      if (onFinish) {
-        attachTurnTrace(metrics);
-        await onFinish({
+        // Extract AI metrics including cost calculation.
+        const metrics = await extractAIMetrics(executedModelId, startTime, {
           text,
-          metrics,
-          turnDecision,
+          usage: {
+            promptTokens: meteredUsage?.inputTokens,
+            completionTokens: meteredUsage?.outputTokens,
+            totalTokens: meteredUsage?.totalTokens,
+          },
+          providerMetadata: providerMetadata as Record<string, unknown>,
+          reasoningTimeMs: traceCollector?.getReasoningTimeMs(),
+          preferProviderUsage: !totalUsage,
+          providerCostUsd: sumCosts(collectedOpenRouterCosts),
+          collectedToolCalls:
+            collectedToolCalls.length > 0 ? collectedToolCalls : undefined,
+          toolTiming:
+            collectedToolCalls.length > 0
+              ? {
+                  ...toolTiming,
+                  toolExecutionMs: toolTimingState.toolExecutionMs,
+                }
+              : undefined,
+          ragUsed: ragUsage.used,
+          ragChunksCount: ragUsage.chunkCount,
+          ragAttempted: ragUsage.attempted,
+          routineUsed: routineProposal !== undefined,
+          voiceOutput: capabilityDecision.voiceOutput,
+        });
+        metrics.memoryRecall = {
+          mode: memoryRecallDecision.mode,
+          reason: memoryRecallDecision.reason,
+          factCount: recallContext.factCount,
+          evidenceCount: recallContext.evidenceCount,
+          factRecallMs: recallContext.factRecallMs,
+          conversationRecallMs: recallContext.conversationRecallMs,
+          degraded: recallContext.degraded,
+        };
+        metrics.toolOutcomes = toolOutcomes.summary();
+        metrics.capabilitiesUsed = filterCapabilityUsageByDecision(
+          metrics.capabilitiesUsed,
           capabilityDecision,
           capabilityPlannerMode,
-          memoryRecallDecision,
-        });
+          toolPlan.modelSelectsTools,
+        );
+        if (
+          memoryRecallDecision.mode === "active" &&
+          recallContext.factCount + recallContext.evidenceCount > 0
+        ) {
+          metrics.capabilitiesUsed = [
+            ...new Set([
+              ...(metrics.capabilitiesUsed ?? []),
+              "recall" as const,
+            ]),
+          ];
+        }
+        if (routineProposal !== undefined) {
+          metrics.routineProposal = routineProposal;
+        }
+        captureAiGenerationMetadata({ context: telemetryContext, metrics });
+
+        if (collectedToolCalls.length > 0) {
+          aiLogger.info("ai.tool_loop.timing", "AI tool loop timing captured", {
+            userId,
+            chatId,
+            modelId,
+            toolCallCount: metrics.toolCallCount,
+            toolResultChars: metrics.toolResultChars,
+            toolTiming: metrics.toolTiming,
+          });
+        }
+
+        if (onFinish) {
+          attachTurnTrace(metrics);
+          await onFinish({
+            text,
+            metrics,
+            turnDecision,
+            capabilityDecision,
+            capabilityPlannerMode,
+            memoryRecallDecision,
+          });
+        }
+      } finally {
+        // Cost counters start at each step end and never reject. Persistence
+        // overlaps them, and a failed one still waits for them: callers without
+        // waitUntil would lose them otherwise.
+        await Promise.all(costTasks);
       }
-      // Cost counters start at each step end and never reject. Persistence
-      // overlaps them; callers without waitUntil still see them recorded.
-      await Promise.all(costTasks);
     },
     onStepEnd: (step: StepResult<ToolSet>) => {
       const stepFinishedAt = Date.now();

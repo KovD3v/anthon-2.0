@@ -2853,6 +2853,25 @@ describe("POST /api/chat", () => {
     expect(mocks.waitUntil).toHaveBeenCalledTimes(6);
   });
 
+  it.each([
+    ["rate check", mocks.checkRateLimit],
+    ["recent message read", mocks.messageFindMany],
+  ])("saves and generates nothing when the %s fails", async (_name, read) => {
+    read.mockRejectedValue(new Error("read failed"));
+
+    const response = await POST(
+      buildRequest({
+        messages: [{ role: "user", parts: [{ type: "text", text: "hello" }] }],
+        chatId: "chat-1",
+      }),
+    );
+
+    expect(response.status).toBe(500);
+    expect(read).toHaveBeenCalled();
+    expect(mocks.messageCreate).not.toHaveBeenCalled();
+    expect(mocks.streamChat).not.toHaveBeenCalled();
+  });
+
   it("returns 500 when downstream streaming fails", async () => {
     mocks.streamChat.mockRejectedValue(new Error("stream failure"));
 
