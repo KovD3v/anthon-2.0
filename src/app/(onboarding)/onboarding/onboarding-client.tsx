@@ -257,6 +257,8 @@ export function OnboardingClient({
   /** Another tab already moved the session on, so this one catches up with it. */
   async function reloadSession() {
     const response = await fetch("/api/onboarding");
+    // The other tab also confirmed the profile: nothing is left to answer.
+    if (response.status === 409) return router.replace(nextPath);
     if (!response.ok) throw new Error("Ricarica la pagina per continuare.");
     setState((await response.json()) as OnboardingSessionDto);
     setOptimistic(null);
@@ -336,6 +338,10 @@ export function OnboardingClient({
       const response = await fetch("/api/onboarding/confirm", {
         method: "POST",
       });
+      if (response.status === 409) {
+        await reloadSession();
+        return setConfirming(false);
+      }
       if (!response.ok) throw new Error("Controlla il profilo e riprova.");
       router.replace(nextPath);
     } catch (requestError) {
