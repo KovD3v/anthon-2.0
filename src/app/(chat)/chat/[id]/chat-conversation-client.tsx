@@ -390,14 +390,11 @@ export function ChatConversationClient({
   } | null>(null);
   const giveBackIfLost = (
     { id, text, error }: NonNullable<typeof resentMessageRef.current>,
-    serverMessages: ChatUIMessage[] | null,
+    serverMessages: ChatUIMessage[],
   ) => {
-    // Without an answer from the server, trust how the request ended.
-    const isStored = serverMessages
-      ? serverMessages.some(
-          (message) => message.id === id || message.clientMessageId === id,
-        )
-      : !error;
+    const isStored = serverMessages.some(
+      (message) => message.id === id || message.clientMessageId === id,
+    );
     if (isStored) return;
     returnToComposer(text, undefined);
     if (error && !isExpectedChatRejection(error, isGuest)) {
@@ -466,7 +463,6 @@ export function ChatConversationClient({
       // data in the background so a slow refresh does not extend the loading
       // state or block the next interaction.
       void refreshChatData().then((newMessages) => {
-        if (resent) giveBackIfLost(resent, newMessages);
         if (!newMessages) {
           if (completedClientMessageId) {
             releaseClientTrace(completedClientMessageId, { abandon: true });
@@ -475,6 +471,7 @@ export function ChatConversationClient({
         }
 
         setMessages(newMessages);
+        if (resent) giveBackIfLost(resent, newMessages);
         if (completedClientMessageId && completedCollector) {
           const persistedAssistant = newMessages.find(
             (message) =>

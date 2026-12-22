@@ -1644,13 +1644,13 @@ describe("ChatConversationClient pagination and recovery", () => {
     );
   });
 
-  /** What the AI SDK does when a request ends: it never rejects the send. */
-  function endRequest(error?: Error) {
+  /** What the AI SDK does when a request fails: it does not reject the send. */
+  function failRequest(error: Error) {
     const chatOptions = mocks.captureChatOptions.mock.calls.at(-1)?.[0] as {
       onError: (error: Error) => void;
       onFinish: () => void;
     };
-    if (error) chatOptions.onError(error);
+    chatOptions.onError(error);
     chatOptions.onFinish();
   }
 
@@ -1670,11 +1670,13 @@ describe("ChatConversationClient pagination and recovery", () => {
       composer: "Domanda nuova",
     },
     {
-      name: "gives back an edit when the server cannot be reached at all",
+      // It stays on screen. The server may have it, and a copy in the composer
+      // would be sent and answered twice.
+      name: "does not repeat an edit when nobody can tell whether it was stored",
       actions: ["Modifica", "Salva modifica"],
       error: new TypeError("fetch failed"),
       stored: null,
-      composer: "Domanda nuova",
+      composer: "",
     },
     {
       name: "does not repeat an edit whose answer failed after it was stored",
@@ -1689,13 +1691,6 @@ describe("ChatConversationClient pagination and recovery", () => {
       ],
       composer: "",
     },
-    {
-      name: "does not repeat an answered edit when the chat cannot be read again",
-      actions: ["Modifica", "Salva modifica"],
-      error: undefined,
-      stored: null,
-      composer: "",
-    },
   ])("$name", async ({ actions, error, stored, composer }) => {
     let isSent = false;
     vi.stubGlobal(
@@ -1708,7 +1703,7 @@ describe("ChatConversationClient pagination and recovery", () => {
     );
     mocks.sendMessage.mockImplementationOnce(async () => {
       isSent = true;
-      endRequest(error);
+      failRequest(error);
     });
     const user = userEvent.setup();
     renderConversation();
