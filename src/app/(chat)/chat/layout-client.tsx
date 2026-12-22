@@ -54,6 +54,8 @@ import "../../(chat)/lib/retained-html";
 
 interface CreateChatOptions {
   initialMessage?: string;
+  /** For a message whose code is deferred. Loaded while the chat is created. */
+  loadInitialMessage?: () => Promise<string>;
   initialAttachments?: AttachmentData[];
   routineContext?: PendingRoutineChatContext;
   title?: string;
@@ -925,12 +927,14 @@ export function LayoutClient({
       return createChatPromiseRef.current;
     }
 
-    const initialMessage = options.initialMessage?.trim();
     const initialAttachments = options.initialAttachments?.length
       ? [...options.initialAttachments]
       : undefined;
 
     const createChatPromise = (async () => {
+      const initialMessage = options.loadInitialMessage
+        ? await options.loadInitialMessage()
+        : options.initialMessage?.trim();
       const response = await fetch(`${apiBase}/chats`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1035,32 +1039,22 @@ export function LayoutClient({
     },
   });
 
-  const createRoutineChat = async (
-    routine: RoutineCardData,
-    mode: RoutineChatMode,
-  ) => {
-    let initialMessage: string | undefined;
-    if (mode === "adapt") {
-      try {
-        const { buildRoutineChatPrompt } = await loadRoutineChat();
-        initialMessage = buildRoutineChatPrompt(routine, mode);
-      } catch (error) {
-        reportClientError(error, { source: "chat.create_chat" });
-        toast.error("Creazione conversazione fallita");
-        return null;
-      }
-    }
-
-    return createChat({
+  const createRoutineChat = (routine: RoutineCardData, mode: RoutineChatMode) =>
+    createChat({
       title: `${mode === "repeat" ? "Ripeti" : "Adatta"}: ${routine.proposal.title}`,
       // Repeating is a local invocation of the saved routine. The card is
       // already actionable in the new chat, so do not spend a model turn
       // restating it. Adaptation still needs an Anthon turn to propose a new
       // version from the user's feedback.
-      ...(initialMessage ? { initialMessage } : {}),
+      loadInitialMessage:
+        mode === "adapt"
+          ? async () => {
+              const { buildRoutineChatPrompt } = await loadRoutineChat();
+              return buildRoutineChatPrompt(routine, mode);
+            }
+          : undefined,
       routineContext: { mode, routineId: routine.id, routine },
     });
-  };
 
   // Rename chat
   const renameChat = async (id: string, newTitle: string): Promise<boolean> => {

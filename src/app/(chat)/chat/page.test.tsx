@@ -507,6 +507,34 @@ describe("chat landing page", () => {
     expect(mocks.createChat).not.toHaveBeenCalled();
   });
 
+  it("opens the check-in on the next request when its code failed to load", async () => {
+    vi.resetModules();
+    vi.doMock("../components/RoutineCheckInForm", () => {
+      throw new Error("chunk not found");
+    });
+    const { default: FreshChatPage } = await import("./page");
+    mocks.context.activeRoutine = {
+      ...pendingRoutine,
+      sourceChatId: null,
+      sourceAssistantMessageId: null,
+    };
+    mocks.searchParams = new URLSearchParams("checkInRoutineId=routine-1");
+    const view = render(<FreshChatPage />);
+    await waitFor(() =>
+      expect(mocks.routerReplace).toHaveBeenCalledWith("/chat"),
+    );
+    mocks.searchParams = new URLSearchParams();
+    view.rerender(<FreshChatPage />);
+
+    vi.doUnmock("../components/RoutineCheckInForm");
+    mocks.searchParams = new URLSearchParams("checkInRoutineId=routine-1");
+    view.rerender(<FreshChatPage />);
+
+    expect(
+      await screen.findByRole("group", { name: "Esito del tentativo" }),
+    ).toBeTruthy();
+  });
+
   it("does not restore a consumed orphan check-in after navigating away and back", async () => {
     mocks.context.activeRoutine = {
       ...pendingRoutine,

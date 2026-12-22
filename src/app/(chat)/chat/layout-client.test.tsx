@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import {
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -410,6 +411,7 @@ it("keeps the server conversation while its code still loads", async () => {
 it("is compiled by React Compiler", () => {
   const require = createRequire(import.meta.url);
   const babel = require("next/dist/compiled/babel/core");
+  const compiled: (string | null)[] = [];
   const errors: string[] = [];
   const filename = "src/app/(chat)/chat/layout-client.tsx";
   babel.transformSync(readFileSync(filename, "utf8"), {
@@ -423,8 +425,13 @@ it("is compiled by React Compiler", () => {
         {
           panicThreshold: "none",
           logger: {
-            logEvent: (_file: string, event: { kind: string }) => {
-              if (event.kind !== "CompileSuccess") {
+            logEvent: (
+              _file: string,
+              event: { kind: string; fnName?: string | null },
+            ) => {
+              if (event.kind === "CompileSuccess") {
+                compiled.push(event.fnName ?? null);
+              } else {
                 errors.push(JSON.stringify(event));
               }
             },
@@ -434,6 +441,7 @@ it("is compiled by React Compiler", () => {
     ],
   });
   expect(errors).toEqual([]);
+  expect(compiled).toContain("LayoutClient");
 });
 
 it("defers the initial usage refresh until after the first render task", async () => {
@@ -799,6 +807,39 @@ describe("routine sidebar collection context", () => {
       screen.getByRole("button", { name: "Consuma contesto routine" }),
     );
     expect(screen.getByTestId("routine-chat-context").textContent).toBe("NONE");
+  });
+
+  it("creates one chat when two routine chats are asked for at once", async () => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) =>
+      init?.method === "POST"
+        ? Response.json({
+            id: "new-routine-chat",
+            title: "Adatta: Reset rapido",
+            icon: "BRAIN",
+            visibility: "PRIVATE",
+            createdAt: "2026-08-09T10:00:00.000Z",
+            updatedAt: "2026-08-09T10:00:00.000Z",
+          })
+        : new Response(null, { status: 500 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    renderLayout(sourceRoutine, <RoutineChatProbe />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Crea chat routine" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Crea ripetizione routine" }),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("routine-chat-id").textContent).toBe(
+        "new-routine-chat",
+      ),
+    );
+
+    const created = fetchMock.mock.calls.filter(
+      ([url, init]) => url === "/api/chats" && init?.method === "POST",
+    );
+    expect(created).toHaveLength(1);
+    expect(String(created[0][1]?.body)).toContain("Adatta: Reset rapido");
   });
 
   it("loads only an authenticated collection and keeps sidebar regions stable", async () => {

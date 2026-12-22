@@ -80,6 +80,7 @@ export function ChatList({
           <m.p
             initial={{ opacity: 0 }}
             animate={{ opacity: isAwaitingChats ? 0 : 1 }}
+            aria-hidden={isAwaitingChats}
             className="px-2 py-8 text-center text-sm text-muted-foreground"
           >
             Nessuna conversazione ancora. Clicca su "Nuova Chat" per iniziare!

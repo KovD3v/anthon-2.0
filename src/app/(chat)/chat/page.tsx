@@ -242,8 +242,12 @@ export default function ChatPage() {
   const checkIn = useDeferredModule(
     routineCheckInForm,
     landingCheckInRoutine !== null,
-    () =>
-      toast.error("Connessione non disponibile. Controlla la rete e riprova."),
+    () => {
+      // Close the request, so that the next click starts a new one.
+      setLandingCheckInRequest(null);
+      router.replace("/chat");
+      toast.error("Connessione non disponibile. Controlla la rete e riprova.");
+    },
   );
   const hasReturningPath =
     mostRecentChat !== null || returningActiveRoutine !== null;

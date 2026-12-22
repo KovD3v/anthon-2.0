@@ -195,6 +195,47 @@ describe("useDeferredModule", () => {
 
     expect(document.body.textContent).toBe("pronto");
   });
+
+  it("tries again until the code arrives, and reports the failure once", async () => {
+    vi.useFakeTimers();
+    const { reportClientError } = await import("@/lib/client-error-reporting");
+    vi.mocked(reportClientError).mockClear();
+    const importModule = vi
+      .fn<() => Promise<string>>()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue("pronto");
+    const module = deferred.deferModule(importModule);
+    function Card() {
+      return <p>{deferred.useDeferredModule(module, true) ?? "in attesa"}</p>;
+    }
+
+    await act(async () => render(<Card />));
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+    expect(document.body.textContent).toBe("in attesa");
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+
+    expect(document.body.textContent).toBe("pronto");
+    expect(importModule).toHaveBeenCalledTimes(3);
+    expect(reportClientError).toHaveBeenCalledOnce();
+  });
+
+  it("stops trying once the component is gone", async () => {
+    vi.useFakeTimers();
+    const importModule = vi.fn(async () => {
+      throw new Error("offline");
+    });
+    const module = deferred.deferModule<string>(importModule);
+    function Card() {
+      return <p>{deferred.useDeferredModule(module, true)}</p>;
+    }
+
+    const view = await act(async () => render(<Card />));
+    view.unmount();
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(importModule).toHaveBeenCalledOnce();
+  });
 });
 
 describe("deferServerRendered", () => {

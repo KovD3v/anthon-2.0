@@ -46,14 +46,19 @@ export function MessageActionsMenu({
   onRegenerate,
 }: MessageActionsMenuProps & { openingKey: string | null }) {
   const triggerRef = useRef<HTMLButtonElement>(null);
+  // Effects run again when the visitor returns to a hidden conversation.
+  const hasOpenedRef = useRef(false);
   useLayoutEffect(() => {
+    if (hasOpenedRef.current) return;
     triggerRef.current?.focus({ preventScroll: true });
   }, []);
   useEffect(() => {
+    if (hasOpenedRef.current) return;
     // The menu connects its button in the render after the first one.
     const frame = requestAnimationFrame(() => {
       const trigger = triggerRef.current;
       if (!trigger) return;
+      hasOpenedRef.current = true;
       if (openingKey) {
         trigger.dispatchEvent(
           new KeyboardEvent("keydown", { key: openingKey, bubbles: true }),

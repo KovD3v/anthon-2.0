@@ -33,6 +33,7 @@ export interface DeferredModule<T> {
 }
 
 const IDLE_PRELOAD_DELAY_MS = 3000;
+const LOAD_RETRY_DELAY_MS = 5000;
 const INTERACTION_EVENTS = [
   "pointerup",
   "pointermove",
@@ -139,7 +140,10 @@ export function usePreloadDeferredModules() {
   }, []);
 }
 
-/** Loads the module once it is needed. Null until then. */
+/**
+ * Loads the module once it is needed. Null until then. Without `onLoadError`
+ * nothing on screen can ask again after a failure, so it tries again by itself.
+ */
 export function useDeferredModule<T>(
   module: DeferredModule<T>,
   isNeeded: boolean,
@@ -157,17 +161,25 @@ export function useDeferredModule<T>(
     // the state update below shows it.
     if (!isMissing) return;
     let isCurrent = true;
-    module.load().then(
-      () => {
-        if (isCurrent) setLoaded(true);
-      },
-      (error) => {
-        reportClientError(error, { source: "chat.deferred_module" });
-        if (isCurrent) onLoadErrorRef.current?.();
-      },
-    );
+    let retryTimer: number | undefined;
+    const load = (isRetry = false) =>
+      module.load().then(
+        () => {
+          if (isCurrent) setLoaded(true);
+        },
+        (error) => {
+          if (!isRetry) {
+            reportClientError(error, { source: "chat.deferred_module" });
+          }
+          if (!isCurrent) return;
+          if (onLoadErrorRef.current) return onLoadErrorRef.current();
+          retryTimer = window.setTimeout(() => load(true), LOAD_RETRY_DELAY_MS);
+        },
+      );
+    void load();
     return () => {
       isCurrent = false;
+      window.clearTimeout(retryTimer);
     };
   }, [isMissing, module]);
 
