@@ -8,6 +8,7 @@ import {
   Zap,
 } from "lucide-react";
 import Link from "next/link";
+import { displayBold } from "@/components/fonts/display-bold";
 import { Button } from "@/components/ui/button";
 import { PageWrapper } from "@/components/ui/page-wrapper";
 
@@ -72,7 +73,9 @@ export default function HelpPage() {
               <p className="font-mono text-[0.68rem] font-semibold uppercase tracking-[0.2em] text-muted-foreground">
                 Centro assistenza
               </p>
-              <h1 className="font-display mb-6 mt-4 text-5xl font-bold uppercase leading-none tracking-tight text-foreground sm:text-6xl">
+              <h1
+                className={`${displayBold.variable} font-display mb-6 mt-4 text-5xl font-bold uppercase leading-none tracking-tight text-foreground sm:text-6xl`}
+              >
                 Come usare{" "}
                 <span className="underline decoration-brand-yellow decoration-[0.2em] underline-offset-[0.1em]">
                   Anthon

@@ -1,5 +1,6 @@
 import { ArrowLeft, FileText, ShieldCheck } from "lucide-react";
 import Link from "next/link";
+import { displayExtrabold } from "@/components/fonts/display-extrabold";
 import { Footer } from "./Footer";
 
 export type LegalPageSection = {
@@ -55,7 +56,9 @@ export function LegalPageLayout({
                   {eyebrow}
                 </p>
               </div>
-              <h1 className="font-display max-w-4xl text-5xl font-extrabold uppercase leading-[0.9] tracking-[-0.03em] text-foreground sm:text-7xl">
+              <h1
+                className={`${displayExtrabold.variable} font-display max-w-4xl text-5xl font-extrabold uppercase leading-[0.9] tracking-[-0.03em] text-foreground sm:text-7xl`}
+              >
                 {title}
               </h1>
               <p className="mt-7 max-w-2xl text-lg leading-relaxed text-muted-foreground sm:text-xl">

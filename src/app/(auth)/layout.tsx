@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { displayExtrabold } from "@/components/fonts/display-extrabold";
 import { AuthShell } from "./_components/auth-shell";
 
 // TODO: Cache Components adoption. Refactor this route so this opt-out can be removed.
@@ -6,5 +7,7 @@ import { AuthShell } from "./_components/auth-shell";
 export const instant = false;
 
 export default function AuthLayout({ children }: { children: ReactNode }) {
-  return <AuthShell>{children}</AuthShell>;
+  return (
+    <AuthShell className={displayExtrabold.variable}>{children}</AuthShell>
+  );
 }
