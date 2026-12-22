@@ -1,3 +1,4 @@
+import { unstable_doesMiddlewareMatch } from "next/experimental/testing/server";
 import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -18,7 +19,7 @@ vi.mock("@/lib/e2e-runtime", () => ({
   verifyE2ESessionValue: mocks.verifyE2ESession,
 }));
 
-import proxy from "./proxy";
+import proxy, { config } from "./proxy";
 
 const runProxy = proxy as unknown as (
   request: NextRequest,
@@ -106,5 +107,34 @@ describe("application proxy", () => {
     expect(response.status).toBe(200);
     expect(mocks.verifyE2ESession).toHaveBeenCalledWith("signed");
     expect(mocks.auth).not.toHaveBeenCalled();
+  });
+
+  const runsOn = (url: string) => unstable_doesMiddlewareMatch({ config, url });
+
+  it.each(["/", "/pricing", "/help", "/privacy", "/terms"])(
+    "leaves the static public page %s to the CDN",
+    (path) => {
+      expect(runsOn(path)).toBe(false);
+      expect(runsOn(`${path}?utm_source=x`)).toBe(false);
+    },
+  );
+
+  it.each([
+    "/chat",
+    "/chat/abc",
+    "/profile",
+    "/channels",
+    "/checkout",
+    "/admin",
+    "/admin/pricing",
+    "/organization",
+    "/onboarding",
+    "/sign-in",
+    "/pricing/anything",
+    "/helpers",
+    "/api/chat",
+    "/api/admin/users",
+  ])("still runs on %s", (path) => {
+    expect(runsOn(path)).toBe(true);
   });
 });
