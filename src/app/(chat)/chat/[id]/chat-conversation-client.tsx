@@ -9,7 +9,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
 import { Button } from "@/components/ui/button";
-import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { useConfirm } from "@/hooks/use-confirm";
 import { CAPABILITY_USAGE_VALUES } from "@/lib/ai/capability-usage";
 import {
@@ -55,6 +54,8 @@ import { ProfilingChatTransport } from "@/lib/response-profiler/profiling-chat-t
 import type { AttachmentData, ChatData } from "@/types/chat";
 import { ChatHeader } from "../../../(chat)/components/ChatHeader";
 import { ChatInput } from "../../../(chat)/components/ChatInput";
+import { DeferredConfirmDialog } from "../../../(chat)/components/deferred-dialogs";
+import { whenMessagesCanRender } from "../../../(chat)/components/deferred-modules";
 import {
   EmptyChatWelcome,
   MessageList,
@@ -315,7 +316,10 @@ export function ChatConversationClient({
     try {
       const response = await fetch(`${apiBase}/chats/${chatId}`);
       if (response.ok) {
-        const data = await response.json();
+        const [data] = await Promise.all([
+          response.json(),
+          whenMessagesCanRender(),
+        ]);
         setChatData(data);
         return convertToUIMessages(data.messages);
       }
@@ -340,7 +344,10 @@ export function ChatConversationClient({
         `${apiBase}/chats/${chatId}?cursor=${chatData.pagination.nextCursor}&limit=50`,
       );
       if (response.ok) {
-        const data = await response.json();
+        const [data] = await Promise.all([
+          response.json(),
+          whenMessagesCanRender(),
+        ]);
         const olderRoutines = (data.routines ?? []) as ChatData["routines"];
         setMessages((current) => {
           const byId = new Map(
@@ -1863,7 +1870,7 @@ export function ChatConversationClient({
         }
       />
 
-      <ConfirmDialog
+      <DeferredConfirmDialog
         open={isOpen}
         onOpenChange={(open) => {
           if (open) {

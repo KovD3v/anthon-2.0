@@ -2,10 +2,12 @@
 
 import {
   type ComponentType,
+  use,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { toast } from "sonner";
 import { reportClientError } from "@/lib/client-error-reporting";
@@ -19,6 +21,9 @@ import { reportClientError } from "@/lib/client-error-reporting";
 export interface DeferredModule<T> {
   load: () => Promise<T>;
   peek: () => T | null;
+  /** Resolves when the first load ends, even if it fails. */
+  whenSettled: () => Promise<unknown>;
+  isSettled: () => boolean;
 }
 
 const IDLE_PRELOAD_DELAY_MS = 3000;
@@ -37,11 +42,19 @@ function preload(load: () => Promise<unknown>) {
   load().catch(() => {});
 }
 
+/**
+ * `serverModule` lets the server render synchronously what the browser defers.
+ * Guard it with `typeof window === "undefined"`, so that the bundler drops the
+ * `require` from the browser code.
+ */
 export function deferModule<T>(
   importModule: () => Promise<T>,
+  serverModule?: T,
 ): DeferredModule<T> {
-  let value: T | null = null;
+  let value: T | null = serverModule ?? null;
   let pending: Promise<T> | null = null;
+  let settled: Promise<unknown> | null = null;
+  let isSettled = false;
 
   const load = () => {
     pending ??= importModule().then(
@@ -57,10 +70,24 @@ export function deferModule<T>(
     return pending;
   };
 
-  registeredLoads.add(load);
-  if (isPreloading) preload(load);
+  if (serverModule === undefined) {
+    registeredLoads.add(load);
+    if (isPreloading) preload(load);
+  }
 
-  return { load, peek: () => value };
+  return {
+    load,
+    peek: () => value,
+    whenSettled: () => {
+      settled ??= load()
+        .catch(() => {})
+        .then(() => {
+          isSettled = true;
+        });
+      return settled;
+    },
+    isSettled: () => isSettled || value !== null,
+  };
 }
 
 export function usePreloadDeferredModules() {
@@ -124,6 +151,91 @@ export function useDeferredModule<T>(
   }, [isNeeded, module]);
 
   return isNeeded ? module.peek() : null;
+}
+
+const subscribeToNothing = () => () => {};
+
+/** True for the whole life of a component that adopted server HTML. */
+export function useMountedFromServerHtml() {
+  const isHydrating = useSyncExternalStore(
+    subscribeToNothing,
+    () => false,
+    () => true,
+  );
+  return useState(isHydrating)[0];
+}
+
+/**
+ * For code that decides what is on screen. A component mounted in the browser
+ * waits for the module, so nothing half-rendered appears. Null means that the
+ * module is missing on a component already on screen: keep the server HTML, or
+ * show a fallback when the load failed.
+ */
+export function useModuleForRender<T>(
+  module: DeferredModule<T>,
+  isNeeded: boolean,
+): T | null {
+  const isFromServerHtml = useMountedFromServerHtml();
+  const hasMountedRef = useRef(false);
+  useEffect(() => {
+    hasMountedRef.current = true;
+  }, []);
+  const loaded = useDeferredModule(module, isNeeded);
+
+  if (
+    isNeeded &&
+    !loaded &&
+    !isFromServerHtml &&
+    !hasMountedRef.current &&
+    !module.isSettled()
+  ) {
+    use(module.whenSettled());
+  }
+  return loaded;
+}
+
+/**
+ * Renders a component whose code is deferred but whose markup is not: on a page
+ * that came from the server its HTML stays until the code can take over.
+ */
+export function deferServerRendered<T, P extends object>(
+  module: DeferredModule<T>,
+  select: (loaded: T) => ComponentType<P>,
+): ComponentType<P> {
+  return function DeferredServerRendered(props: P) {
+    const isFromServerHtml = useMountedFromServerHtml();
+    const loaded = useModuleForRender(module, true);
+    if (loaded) {
+      const Component = select(loaded);
+      return (
+        <div key="rendered" className="contents">
+          <Component {...props} />
+        </div>
+      );
+    }
+    return isFromServerHtml ? (
+      <ServerHtml key="server" className="contents" />
+    ) : null;
+  };
+}
+
+/**
+ * Adopts the server HTML of an element without rendering its children. React
+ * leaves the children of an element with inner HTML alone during hydration, so
+ * the empty string is never written. React compares the prop by identity: a new
+ * object on a later render would erase the HTML.
+ */
+const NO_INNER_HTML = { __html: "" };
+
+export function ServerHtml({ className }: { className?: string }) {
+  return (
+    <div
+      className={className}
+      suppressHydrationWarning
+      // biome-ignore lint/security/noDangerouslySetInnerHtml: always empty
+      dangerouslySetInnerHTML={NO_INNER_HTML}
+    />
+  );
 }
 
 interface DialogProps {

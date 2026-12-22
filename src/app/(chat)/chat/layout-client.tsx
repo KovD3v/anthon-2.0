@@ -34,6 +34,7 @@ import { installDocumentScrollLock } from "@/lib/document-scroll-lock";
 import { installChatViewportSizing } from "@/lib/visual-viewport";
 import type { AttachmentData, Chat, ChatData, UsageData } from "@/types/chat";
 import { ChatList } from "../../(chat)/components/ChatList";
+import "../../(chat)/components/deferred-modules";
 import {
   DeferredConfirmDialog,
   DeferredMobileSidebarSheet,

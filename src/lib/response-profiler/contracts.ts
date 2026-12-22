@@ -1,7 +1,9 @@
 import { z } from "zod";
+import { MAX_TRACE_MS } from "./limits";
+
+export { MAX_TRACE_MS };
 
 export const TRACE_VERSION = 1 as const;
-export const MAX_TRACE_MS = 900_000;
 export const MAX_SERVER_SPANS = 96;
 export const MAX_TRACE_BYTES = 32 * 1024;
 export const MAX_TRACE_LABEL_LENGTH = 128;
