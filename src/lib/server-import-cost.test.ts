@@ -25,13 +25,20 @@ vi.mock("@upstash/qstash", () => {
 });
 
 // Every module evaluated at import is time the first visitor waits for on a
-// cold function. These libraries must load where they are used.
-it("keeps heavy libraries out of the modules that chat pages and turns import", async () => {
-  await import("@/lib/chat");
-  await import("@/lib/coaching/routine-feature");
-  await import("@/lib/voice/storage");
-  await import("@/lib/voice/attachment-cleanup");
-  await import("@/lib/qstash");
+// cold function. These libraries must load where they are used. The test reads
+// a large part of the application, which takes long on a busy computer.
+it(
+  "keeps heavy libraries out of the modules that chat pages and turns import",
+  {
+    timeout: 30_000,
+  },
+  async () => {
+    await import("@/lib/chat");
+    await import("@/lib/coaching/routine-feature");
+    await import("@/lib/voice/storage");
+    await import("@/lib/voice/attachment-cleanup");
+    await import("@/lib/qstash");
 
-  expect(loaded).toEqual([]);
-});
+    expect(loaded).toEqual([]);
+  },
+);
