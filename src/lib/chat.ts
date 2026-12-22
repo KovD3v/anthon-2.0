@@ -70,11 +70,6 @@ export const getSharedChats = cache(async (userId: string): Promise<Chat[]> => {
           visibility: true,
           createdAt: true,
           updatedAt: true,
-          // Scoped to the owner's chats: a bare count aggregates every message
-          // in the database before joining.
-          _count: {
-            select: { messages: { where: { chat: { userId } } } },
-          },
         },
       });
 
@@ -85,7 +80,6 @@ export const getSharedChats = cache(async (userId: string): Promise<Chat[]> => {
         visibility: chat.visibility as "PRIVATE" | "PUBLIC",
         createdAt: chat.createdAt.toISOString(),
         updatedAt: chat.updatedAt.toISOString(),
-        messageCount: chat._count.messages,
       }));
     },
     [`chats-${userId}`],

@@ -38,11 +38,6 @@ export async function GET(request: Request) {
             visibility: true,
             createdAt: true,
             updatedAt: true,
-            // Scoped to the owner's chats: a bare count aggregates every message
-            // in the database before joining.
-            _count: {
-              select: { messages: { where: { chat: { userId: user.id } } } },
-            },
           },
         }),
     );
@@ -55,7 +50,6 @@ export async function GET(request: Request) {
         visibility: chat.visibility,
         createdAt: chat.createdAt.toISOString(),
         updatedAt: chat.updatedAt.toISOString(),
-        messageCount: chat._count.messages,
       })),
       isGuest: true,
     });

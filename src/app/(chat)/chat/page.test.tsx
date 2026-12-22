@@ -70,7 +70,6 @@ const chat = (id: string, title: string, updatedAt: string): Chat => ({
   updatedAt,
   createdAt: updatedAt,
   visibility: "PRIVATE",
-  messageCount: 2,
 });
 
 const activeRoutine: RoutineCardData = {

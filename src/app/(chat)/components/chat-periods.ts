@@ -2,10 +2,7 @@ import type { Chat } from "@/types/chat";
 
 const MILLISECONDS_PER_DAY = 86_400_000;
 
-export type SidebarChat = Pick<
-  Chat,
-  "id" | "title" | "icon" | "messageCount" | "updatedAt"
->;
+export type SidebarChat = Pick<Chat, "id" | "title" | "icon" | "updatedAt">;
 
 export const CHAT_PERIODS = [
   { period: "today", label: "Oggi" },

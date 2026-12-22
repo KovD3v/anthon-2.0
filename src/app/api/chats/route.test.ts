@@ -68,7 +68,6 @@ describe("/api/chats route", () => {
         visibility: "PRIVATE",
         createdAt: new Date("2026-02-16T10:00:00.000Z"),
         updatedAt: new Date("2026-02-16T11:00:00.000Z"),
-        _count: { messages: 3 },
       },
     ]);
     mocks.chatCreate.mockResolvedValue({
@@ -104,7 +103,6 @@ describe("/api/chats route", () => {
           visibility: "PRIVATE",
           createdAt: "2026-02-16T10:00:00.000Z",
           updatedAt: "2026-02-16T11:00:00.000Z",
-          messageCount: 3,
         },
       ],
     });
@@ -118,9 +116,6 @@ describe("/api/chats route", () => {
         visibility: true,
         createdAt: true,
         updatedAt: true,
-        _count: {
-          select: { messages: { where: { chat: { userId: "user-1" } } } },
-        },
       },
     });
     expect(mocks.convertGuestForAuthenticatedUser).toHaveBeenCalledWith(

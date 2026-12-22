@@ -242,5 +242,4 @@ export interface Chat {
   visibility: "PRIVATE" | "PUBLIC";
   createdAt: string;
   updatedAt: string;
-  messageCount: number;
 }

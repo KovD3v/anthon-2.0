@@ -167,7 +167,6 @@ describe("lib/chat", () => {
         visibility: "PUBLIC",
         createdAt: new Date("2026-02-16T10:00:00.000Z"),
         updatedAt: new Date("2026-02-16T12:00:00.000Z"),
-        _count: { messages: 3 },
       },
       {
         id: "chat-1",
@@ -176,7 +175,6 @@ describe("lib/chat", () => {
         visibility: "PRIVATE",
         createdAt: new Date("2026-02-15T09:00:00.000Z"),
         updatedAt: new Date("2026-02-15T09:30:00.000Z"),
-        _count: { messages: 0 },
       },
     ]);
 
@@ -197,9 +195,6 @@ describe("lib/chat", () => {
         visibility: true,
         createdAt: true,
         updatedAt: true,
-        _count: {
-          select: { messages: { where: { chat: { userId: "user-1" } } } },
-        },
       },
     });
     expect(result).toEqual([
@@ -210,7 +205,6 @@ describe("lib/chat", () => {
         visibility: "PUBLIC",
         createdAt: "2026-02-16T10:00:00.000Z",
         updatedAt: "2026-02-16T12:00:00.000Z",
-        messageCount: 3,
       },
       {
         id: "chat-1",
@@ -219,7 +213,6 @@ describe("lib/chat", () => {
         visibility: "PRIVATE",
         createdAt: "2026-02-15T09:00:00.000Z",
         updatedAt: "2026-02-15T09:30:00.000Z",
-        messageCount: 0,
       },
     ]);
   });

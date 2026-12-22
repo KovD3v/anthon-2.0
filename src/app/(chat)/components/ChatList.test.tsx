@@ -59,7 +59,6 @@ function chat(id: string, daysAgo: number) {
     id,
     title: id,
     icon: "FOOTPRINTS" as const,
-    messageCount: 1,
     updatedAt: localIso(daysAgo),
   };
 }

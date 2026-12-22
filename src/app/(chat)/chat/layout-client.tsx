@@ -423,9 +423,6 @@ export function LayoutClient({
   const pathname = usePathname();
   // The conversation often hydrates after this shell. Until then an urgent change
   // of the chat context makes React replace its server HTML with the loading
-  // skeleton, so whatever changes the context on its own does so in a transition.
-  // The conversation often hydrates after this shell. Until then an urgent change
-  // of the chat context makes React replace its server HTML with the loading
   // skeleton, so what changes the context without the visitor's action does so
   // in a transition.
   const [chats, setChats] = useState<Chat[]>(() =>
@@ -957,7 +954,6 @@ export function LayoutClient({
           visibility: chat.visibility,
           createdAt: chat.createdAt,
           updatedAt: chat.updatedAt,
-          messageCount: 0,
         };
 
         setChats((prev) => [newChat, ...prev]);

@@ -14,7 +14,6 @@ function chat(id: string, updatedAt: string) {
     id,
     title: id,
     icon: "MESSAGE_SQUARE" as const,
-    messageCount: 1,
     updatedAt,
   };
 }

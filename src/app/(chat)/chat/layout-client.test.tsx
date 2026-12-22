@@ -259,7 +259,6 @@ function SidebarDataProbe() {
           visibility: "PRIVATE",
           createdAt: "2026-08-08T08:00:00.000Z",
           updatedAt: "2026-08-08T09:00:00.000Z",
-          messageCount: 3,
         },
       ],
       usageData: null,
@@ -293,7 +292,6 @@ function renderLayout(
           visibility: "PRIVATE",
           createdAt: "2026-08-08T08:00:00.000Z",
           updatedAt: "2026-08-08T09:00:00.000Z",
-          messageCount: 2,
         },
       ]}
       initialUsageData={null}
