@@ -2,7 +2,6 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   posthogCapture: vi.fn(),
-  messageCount: vi.fn(),
   messageFindMany: vi.fn(),
 }));
 
@@ -15,7 +14,6 @@ vi.mock("@/lib/posthog", () => ({
 vi.mock("@/lib/db", () => ({
   prisma: {
     message: {
-      count: mocks.messageCount,
       findMany: mocks.messageFindMany,
     },
   },
@@ -29,11 +27,29 @@ import {
 
 const originalEnv = { ...process.env };
 
+function storeUserMessages(times: string[]) {
+  const ascending = times.map((time) => ({
+    createdAt: new Date(`2026-02-18T${time}:00.000Z`),
+  }));
+  mocks.messageFindMany.mockImplementation(
+    async ({
+      orderBy,
+      take,
+    }: {
+      orderBy: { createdAt: string };
+      take?: number;
+    }) =>
+      (orderBy.createdAt === "desc" ? ascending.toReversed() : ascending).slice(
+        0,
+        take,
+      ),
+  );
+}
+
 describe("analytics/funnel", () => {
   beforeEach(() => {
     process.env.POSTHOG_API_KEY = "ph_test_key";
     mocks.posthogCapture.mockReset();
-    mocks.messageCount.mockReset();
     mocks.messageFindMany.mockReset();
   });
 
@@ -89,7 +105,9 @@ describe("analytics/funnel", () => {
   });
 
   it("tracks first_chat when the user sends their first persisted USER message", async () => {
-    mocks.messageCount.mockResolvedValue(1);
+    mocks.messageFindMany.mockResolvedValue([
+      { createdAt: new Date("2026-02-18T09:00:00.000Z") },
+    ]);
 
     await trackInboundUserMessageFunnelProgress({
       userId: "user-1",
@@ -105,19 +123,11 @@ describe("analytics/funnel", () => {
         event: "funnel_first_chat",
       }),
     );
-    expect(mocks.messageFindMany).not.toHaveBeenCalled();
+    expect(mocks.messageFindMany).toHaveBeenCalledOnce();
   });
 
   it("tracks session_3 only when third valid session reaches 2 messages", async () => {
-    mocks.messageCount.mockResolvedValue(6);
-    mocks.messageFindMany.mockResolvedValue([
-      { createdAt: new Date("2026-02-18T09:00:00.000Z") },
-      { createdAt: new Date("2026-02-18T09:05:00.000Z") },
-      { createdAt: new Date("2026-02-18T09:30:00.000Z") },
-      { createdAt: new Date("2026-02-18T09:35:00.000Z") },
-      { createdAt: new Date("2026-02-18T10:00:00.000Z") },
-      { createdAt: new Date("2026-02-18T10:04:00.000Z") },
-    ]);
+    storeUserMessages(["09:00", "09:05", "09:30", "09:35", "10:00", "10:04"]);
 
     await trackInboundUserMessageFunnelProgress({
       userId: "user-1",
@@ -137,5 +147,52 @@ describe("analytics/funnel", () => {
         }),
       }),
     );
+  });
+
+  it.each([
+    [
+      "a third message in the session",
+      ["09:00", "09:05", "09:30", "09:35", "10:00", "10:04", "10:06"],
+    ],
+    [
+      "the first message of a session",
+      ["09:00", "09:05", "09:30", "09:35", "10:00"],
+    ],
+    ["only two messages in total", ["09:00", "09:05"]],
+  ])("does not load the whole history for %s", async (_name, times) => {
+    storeUserMessages(times);
+
+    await trackInboundUserMessageFunnelProgress({
+      userId: "user-1",
+      isGuest: true,
+      userRole: "USER",
+    });
+
+    expect(mocks.messageFindMany).toHaveBeenCalledOnce();
+    expect(mocks.messageFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({ take: 3 }),
+    );
+    expect(mocks.posthogCapture).not.toHaveBeenCalled();
+  });
+
+  it("does not repeat session_3 when a later session reaches 2 messages", async () => {
+    storeUserMessages([
+      "09:00",
+      "09:05",
+      "09:30",
+      "09:35",
+      "10:00",
+      "10:04",
+      "10:30",
+      "10:31",
+    ]);
+
+    await trackInboundUserMessageFunnelProgress({
+      userId: "user-1",
+      isGuest: true,
+      userRole: "USER",
+    });
+
+    expect(mocks.posthogCapture).not.toHaveBeenCalled();
   });
 });
