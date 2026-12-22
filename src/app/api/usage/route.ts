@@ -5,7 +5,7 @@
  */
 
 import { jsonOk, serverError, unauthorized } from "@/lib/api/responses";
-import { getAuthUser, getFullUser } from "@/lib/auth";
+import { getAuthUser, getUserAccount } from "@/lib/auth";
 import {
   isBillingSyncStale,
   syncPersonalSubscription,
@@ -27,21 +27,23 @@ export async function GET(_request: Request) {
   if (isOnboardingRequired(user)) return onboardingRequiredResponse();
 
   try {
-    // Get full user with subscription
-    const fullUser = await getFullUser(user.id);
-    let subscriptionStatus = fullUser?.subscription?.status;
-    let planId = fullUser?.subscription?.planId;
+    const [account, usage] = await Promise.all([
+      getUserAccount(user.id),
+      getDailyUsage(user.id),
+    ]);
+    let subscriptionStatus = account?.subscription?.status;
+    let planId = account?.subscription?.planId;
     const userRole = user.role;
     const shouldSyncSubscription =
-      Boolean(fullUser?.clerkId) &&
-      !fullUser?.isGuest &&
-      isBillingSyncStale(fullUser?.billingSyncedAt) &&
+      Boolean(account?.clerkId) &&
+      !account?.isGuest &&
+      isBillingSyncStale(account?.billingSyncedAt) &&
       (!subscriptionStatus || !planId || subscriptionStatus !== "ACTIVE");
 
-    if (shouldSyncSubscription && fullUser?.clerkId) {
+    if (shouldSyncSubscription && account?.clerkId) {
       const syncedSubscription = await syncPersonalSubscription({
         userId: user.id,
-        clerkUserId: fullUser.clerkId,
+        clerkUserId: account.clerkId,
         current: {
           status: subscriptionStatus,
           planId,
@@ -52,15 +54,12 @@ export async function GET(_request: Request) {
       planId = syncedSubscription?.planId ?? planId;
     }
 
-    // Get daily usage
-    const usage = await getDailyUsage(user.id);
-
     const effectiveEntitlements = await resolveEffectiveEntitlements({
       userId: user.id,
       subscriptionStatus,
       userRole,
       planId,
-      isGuest: fullUser?.isGuest,
+      isGuest: account?.isGuest,
     });
 
     const tier = effectiveEntitlements.plan;

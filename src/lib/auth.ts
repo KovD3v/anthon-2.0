@@ -7,6 +7,7 @@ import { clerkClient } from "@clerk/nextjs/server";
 import { waitUntil } from "@vercel/functions";
 import { unstable_cache } from "next/cache";
 import { unstable_rethrow } from "next/navigation";
+import { cache } from "react";
 import type { UserRole } from "@/generated/prisma";
 import { resolveAuthenticatedClerkId } from "@/lib/auth-identity";
 import { prisma } from "@/lib/db";
@@ -81,8 +82,9 @@ const getCachedUserByClerkId = unstable_cache(
  * PERFORMANCE: This function is optimized to avoid slow Clerk API calls.
  * Profile syncing is now done asynchronously in the background.
  * User lookups are cached for 60 seconds to reduce database queries.
+ * React cache shares one lookup between the layout and page of a render.
  */
-export async function getAuthUser(): Promise<AuthResult> {
+export const getAuthUser = cache(async (): Promise<AuthResult> => {
   try {
     const clerkId = await resolveAuthenticatedClerkId();
 
@@ -182,7 +184,7 @@ export async function getAuthUser(): Promise<AuthResult> {
     });
     return { user: null, error: "Authentication error" };
   }
-}
+});
 
 /**
  * Sync missing user data from Clerk asynchronously.
@@ -257,18 +259,29 @@ async function syncUserFromClerk(
 }
 
 /**
- * Get the full user record with all relations.
+ * Current account state, read fresh on every request and shared between the
+ * layout and page of one render.
  */
-export async function getFullUser(userId: string) {
-  return prisma.user.findUnique({
-    where: { id: userId },
-    include: {
-      profile: true,
-      preferences: true,
-      subscription: true,
-    },
-  });
-}
+export const getUserAccount = cache(async (userId: string) => {
+  const [user, subscription] = await Promise.all([
+    prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        clerkId: true,
+        role: true,
+        isGuest: true,
+        billingSyncedAt: true,
+        // The soft-delete extension can only hide rows that select this field.
+        deletedAt: true,
+      },
+    }),
+    prisma.subscription.findUnique({
+      where: { userId },
+      select: { status: true, planId: true },
+    }),
+  ]);
+  return user ? { ...user, subscription } : null;
+});
 
 /**
  * Check if user is an admin (ADMIN or SUPER_ADMIN).

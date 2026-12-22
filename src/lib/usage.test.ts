@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-  getFullUser: vi.fn(),
+  getUserAccount: vi.fn(),
   getDailyUsage: vi.fn(),
   resolveEffectiveEntitlements: vi.fn(),
 }));
@@ -11,7 +11,7 @@ vi.mock("react", () => ({
 }));
 
 vi.mock("@/lib/auth", () => ({
-  getFullUser: mocks.getFullUser,
+  getUserAccount: mocks.getUserAccount,
 }));
 
 vi.mock("@/lib/rate-limit", () => ({
@@ -26,7 +26,7 @@ import { getSharedUsageData } from "./usage";
 
 describe("lib/usage", () => {
   beforeEach(() => {
-    mocks.getFullUser.mockReset();
+    mocks.getUserAccount.mockReset();
     mocks.getDailyUsage.mockReset();
     mocks.resolveEffectiveEntitlements.mockReset();
 
@@ -58,7 +58,7 @@ describe("lib/usage", () => {
   });
 
   it("returns ADMIN tier for admin roles", async () => {
-    mocks.getFullUser.mockResolvedValue({
+    mocks.getUserAccount.mockResolvedValue({
       id: "user-1",
       isGuest: false,
       subscription: {
@@ -98,7 +98,7 @@ describe("lib/usage", () => {
   });
 
   it("returns BASIC_PLUS tier when user has active subscription", async () => {
-    mocks.getFullUser.mockResolvedValue({
+    mocks.getUserAccount.mockResolvedValue({
       id: "user-2",
       isGuest: false,
       subscription: {
@@ -148,7 +148,7 @@ describe("lib/usage", () => {
   });
 
   it("returns GUEST tier for guest users", async () => {
-    mocks.getFullUser.mockResolvedValue({
+    mocks.getUserAccount.mockResolvedValue({
       id: "guest-1",
       isGuest: true,
       subscription: null,
@@ -180,7 +180,7 @@ describe("lib/usage", () => {
   });
 
   it("returns the organization plan when personal access is expired", async () => {
-    mocks.getFullUser.mockResolvedValue({
+    mocks.getUserAccount.mockResolvedValue({
       id: "user-3",
       isGuest: false,
       subscription: {
