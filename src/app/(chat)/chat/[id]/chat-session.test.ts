@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatUIMessage } from "@/lib/chat-client";
 import type { DeferredModule } from "../../lib/deferred-module";
-import { ChatSession, type ChatSessionOptions } from "./chat-session";
+import {
+  ChatSession,
+  type ChatSessionOptions,
+  MessageNotSentError,
+} from "./chat-session";
 
 // These tests run the real AI SDK. Only the network is replaced.
 type Engine = typeof import("./chat-engine");
@@ -154,10 +158,14 @@ describe("ChatSession", () => {
   it("does not send a message stopped before the engine arrives", async () => {
     const { engine, options, session } = createSession();
     const stopped = session.sendMessage(userMessage("web-1", "Domanda"));
+    // The composer unlocks now, not when the engine arrives, and the caller
+    // learns that it still owns the text.
+    const rejected =
+      expect(stopped).rejects.toBeInstanceOf(MessageNotSentError);
     await session.stop();
-    // The composer unlocks now, not when the engine arrives.
-    await stopped;
+    await rejected;
 
+    expect(session.state.messages).toEqual([]);
     expect(session.state.status).toBe("ready");
     expect(options.onFinish).toHaveBeenCalledOnce();
 

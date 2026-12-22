@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { PageWrapper } from "@/components/ui/page-wrapper";
 import { useConfirm } from "@/hooks/use-confirm";
@@ -241,6 +242,8 @@ export default function ChatPage() {
   const checkIn = useDeferredModule(
     routineCheckInForm,
     landingCheckInRoutine !== null,
+    () =>
+      toast.error("Connessione non disponibile. Controlla la rete e riprova."),
   );
   const hasReturningPath =
     mostRecentChat !== null || returningActiveRoutine !== null;

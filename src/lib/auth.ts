@@ -258,11 +258,8 @@ async function syncUserFromClerk(
   }
 }
 
-/**
- * Current account state, read fresh on every request and shared between the
- * layout and page of one render.
- */
-export const getUserAccount = cache(async (userId: string) => {
+/** Current account state, read again on every call. */
+export async function readUserAccount(userId: string) {
   const [user, subscription] = await Promise.all([
     prisma.user.findUnique({
       where: { id: userId },
@@ -281,7 +278,13 @@ export const getUserAccount = cache(async (userId: string) => {
     }),
   ]);
   return user ? { ...user, subscription } : null;
-});
+}
+
+/**
+ * Current account state, read fresh on every request and shared between the
+ * layout and page of one render.
+ */
+export const getUserAccount = cache(readUserAccount);
 
 /**
  * Check if user is an admin (ADMIN or SUPER_ADMIN).

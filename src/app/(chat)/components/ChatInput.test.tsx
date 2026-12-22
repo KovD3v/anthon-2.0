@@ -378,6 +378,35 @@ describe("ChatInput audio attachments", () => {
 
     expect(props.onSubmit).toHaveBeenCalledOnce();
     expect(props.onSubmit.mock.calls[0]?.[1]).toEqual([uploadedAudio]);
+    expect(screen.queryByTestId("audio-preview")).toBeNull();
+  });
+
+  it("gives the attachment back when nothing was sent", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        Response.json({
+          id: "audio-1",
+          name: "nota-vocale.wav",
+          contentType: "audio/wav",
+          size: 4096,
+          url: "/nota-vocale.wav",
+        }),
+      ),
+    );
+    const { props } = renderChatInput();
+    props.onSubmit.mockResolvedValue(false);
+    fireEvent.change(screen.getByLabelText("Scegli un file da allegare"), {
+      target: {
+        files: [new File(["audio"], "nota-vocale.wav", { type: "audio/wav" })],
+      },
+    });
+    await screen.findByTestId("audio-preview");
+
+    fireEvent.click(screen.getByRole("button", { name: "Invia messaggio" }));
+
+    expect(screen.queryByTestId("audio-preview")).toBeNull();
+    expect(await screen.findByTestId("audio-preview")).toBeTruthy();
   });
 
   it("uses the same inline composer state for a completed recording", async () => {

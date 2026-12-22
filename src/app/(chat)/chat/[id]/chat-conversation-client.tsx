@@ -54,6 +54,7 @@ import {
 import { SuggestedActions } from "../../../(chat)/components/SuggestedActions";
 import { createChatInputWarmup } from "../chat-input-warmup";
 import { useChatContext } from "../layout-client";
+import { MessageNotSentError } from "./chat-session";
 import { useChatSession } from "./use-chat-session";
 
 interface DeleteSnapshot {
@@ -70,6 +71,7 @@ function createWebClientMessageId() {
 }
 
 function isExpectedChatRejection(error: Error, isGuest: boolean) {
+  if (error instanceof MessageNotSentError) return true;
   try {
     const payload = JSON.parse(error.message);
 
@@ -1130,6 +1132,7 @@ export function ChatConversationClient({
       if (draftVersionRef.current === initialDraftVersion) {
         setInput(pendingInitialMessage ?? "");
       }
+      if (error instanceof MessageNotSentError) return;
       reportClientError(error, { source: "chat.send_initial_message" });
       toast.error("Invio messaggio fallito");
     });
@@ -1381,10 +1384,11 @@ export function ChatConversationClient({
         setInput(submittedInput);
       }
       if (error instanceof Error && isExpectedChatRejection(error, isGuest)) {
-        return;
+        return false;
       }
       reportClientError(error, { source: "chat.send_message" });
       toast.error("Invio messaggio fallito");
+      return false;
     } finally {
       submitInFlightRef.current = false;
       setIsSubmitInFlight(false);
@@ -1500,6 +1504,7 @@ export function ChatConversationClient({
             messageId: editedMessageId,
           }).catch((error) => {
             releaseClientTrace(editedMessageId, { abandon: true });
+            if (error instanceof MessageNotSentError) return;
             reportClientError(error, { source: "chat.resend_edited_message" });
             toast.error("Invio messaggio fallito");
           });

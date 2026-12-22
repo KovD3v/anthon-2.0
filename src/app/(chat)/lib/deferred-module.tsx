@@ -145,12 +145,17 @@ export function useDeferredModule<T>(
   isNeeded: boolean,
   onLoadError?: () => void,
 ): T | null {
+  // The module can arrive between two renders, so nothing here is cacheable.
+  "use no memo";
   const [, setLoaded] = useState(false);
+  const isMissing = isNeeded && module.peek() === null;
   const onLoadErrorRef = useRef(onLoadError);
   onLoadErrorRef.current = onLoadError;
 
   useEffect(() => {
-    if (!isNeeded || module.peek()) return;
+    // Do not check the module again: when it arrived after this render, only
+    // the state update below shows it.
+    if (!isMissing) return;
     let isCurrent = true;
     module.load().then(
       () => {
@@ -164,7 +169,7 @@ export function useDeferredModule<T>(
     return () => {
       isCurrent = false;
     };
-  }, [isNeeded, module]);
+  }, [isMissing, module]);
 
   return isNeeded ? module.peek() : null;
 }

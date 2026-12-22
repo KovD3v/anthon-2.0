@@ -5,7 +5,7 @@ import {
   getTurnMemoryChanges,
 } from "@/lib/ai/memory-changes";
 import { redactToolCalls } from "@/lib/ai/tool-privacy";
-import { getUserAccount } from "@/lib/auth";
+import { getUserAccount, readUserAccount } from "@/lib/auth";
 import { getFeedbackReasonFromMetadata } from "@/lib/chat-feedback";
 import { findChatMessagePage, withMessageRelations } from "@/lib/chat-messages";
 import { toRoutineCardData } from "@/lib/coaching/routine";
@@ -109,6 +109,7 @@ async function getSharedChatUncached(
   userId: string,
   cursor?: string,
   limit = 20,
+  readAccount: typeof readUserAccount = getUserAccount,
 ): Promise<ChatData | null> {
   // Verify access before reading anything that belongs to the chat.
   const [chat, viewer, preferences] = await Promise.all([
@@ -129,7 +130,7 @@ async function getSharedChatUncached(
         routineContextRoutineId: true,
       },
     }),
-    getUserAccount(userId),
+    readAccount(userId),
     prisma.preferences.findUnique({
       where: { userId },
       select: { voiceEnabled: true, showTechnicalMetrics: true },
@@ -467,7 +468,14 @@ export async function getSharedChatWithRetry(
     await new Promise<void>((resolve) => {
       setTimeout(resolve, delayMs);
     });
-    const retry = await getSharedChatUncached(chatId, userId, cursor, limit);
+    // The account can be as late as the chat, so do not reuse the first read.
+    const retry = await getSharedChatUncached(
+      chatId,
+      userId,
+      cursor,
+      limit,
+      readUserAccount,
+    );
     if (retry) return retry;
   }
 

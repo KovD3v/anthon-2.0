@@ -12,6 +12,9 @@ interface OutgoingMessage extends Pick<ChatUIMessage, "role" | "parts"> {
 }
 type Listener = () => void;
 
+/** The visitor pressed stop before the message left the browser. */
+export class MessageNotSentError extends Error {}
+
 export interface ChatSessionOptions {
   isGuest: boolean;
   getTraceCollector: (
@@ -140,16 +143,16 @@ export class ChatSession {
     try {
       module = await Promise.race([this.engineModule.load(), cancelled]);
     } catch (error) {
-      if (isCancelled()) return;
-      this.#cancelWaiting = null;
       removePreview();
+      if (isCancelled()) throw new MessageNotSentError();
+      this.#cancelWaiting = null;
       state.status = "ready";
       throw error;
     }
 
-    if (!module || isCancelled()) return;
-    this.#cancelWaiting = null;
     removePreview();
+    if (!module || isCancelled()) throw new MessageNotSentError();
+    this.#cancelWaiting = null;
     return this.#start(module).sendMessage(outgoing);
   };
 
@@ -162,7 +165,8 @@ export class ChatSession {
 
   stop = async () => {
     if (!this.#cancelWaiting) return this.#engine?.stop();
-    // Nothing was sent yet. End as the engine does after an abort.
+    // Nothing was sent yet. End as the engine does after an abort. The pending
+    // `sendMessage` rejects, so its caller can give the text back.
     this.#cancelWaiting();
     this.#cancelWaiting = null;
     this.state.status = "ready";

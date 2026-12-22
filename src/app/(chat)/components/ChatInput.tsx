@@ -25,7 +25,8 @@ interface ChatInputProps {
   focusRequestId?: number;
   onInputWarmup?: (value: string) => void;
   setInput: (value: string) => void;
-  onSubmit: (e: React.FormEvent, attachments?: AttachmentData[]) => void;
+  /** Resolves to false when nothing was sent, to keep the attachments. */
+  onSubmit: (e: React.FormEvent, attachments?: AttachmentData[]) => unknown;
   onStop: () => void;
 }
 
@@ -105,14 +106,18 @@ export function ChatInput({
     e.currentTarget.form?.requestSubmit();
   };
 
-  const handleFormSubmit = (e: React.FormEvent) => {
+  const handleFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (cannotSubmit) {
       return;
     }
 
-    onSubmit(e, attachments.length > 0 ? attachments : undefined);
+    const submitted = attachments;
+    const result = onSubmit(e, submitted.length > 0 ? submitted : undefined);
     setAttachments([]); // Clear attachments after submit
+    if (submitted.length > 0 && (await result) === false) {
+      setAttachments((current) => [...submitted, ...current]);
+    }
   };
 
   const resetFileUploadState = () => {

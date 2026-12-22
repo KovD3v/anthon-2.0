@@ -8,7 +8,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { Suspense, useState } from "react";
+import { Suspense, useLayoutEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ toastError: vi.fn() }));
@@ -171,6 +171,29 @@ describe("deferDialog", () => {
     await waitFor(() =>
       expect(screen.getByTestId("dialog").dataset.open).toBe("true"),
     );
+  });
+});
+
+describe("useDeferredModule", () => {
+  it("shows a module that arrives after the render but before its effect", async () => {
+    let value: string | null = null;
+    const module = {
+      load: async () => "pronto",
+      peek: () => value,
+      whenSettled: async () => {},
+      isSettled: () => value !== null,
+    };
+    function Card() {
+      const loaded = deferred.useDeferredModule<string>(module, true);
+      useLayoutEffect(() => {
+        value = "pronto";
+      }, []);
+      return <p>{loaded ?? "in attesa"}</p>;
+    }
+
+    await act(async () => render(<Card />));
+
+    expect(document.body.textContent).toBe("pronto");
   });
 });
 
