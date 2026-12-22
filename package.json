@@ -120,5 +120,8 @@
     "smol-toml": "1.7.1",
     "underscore": "1.13.8",
     "vite": "8.2.0"
+  },
+  "patchedDependencies": {
+    "next-themes@0.4.6": "patches/next-themes@0.4.6.patch"
   }
 }

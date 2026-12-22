@@ -77,6 +77,9 @@
       },
     },
   },
+  "patchedDependencies": {
+    "next-themes@0.4.6": "patches/next-themes@0.4.6.patch",
+  },
   "overrides": {
     "@types/react": "19.2.18",
     "@types/react-dom": "19.2.4",
