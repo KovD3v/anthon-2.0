@@ -16,10 +16,14 @@ vi.mock("@/lib/onboarding/persistence", () => ({
   confirmOnboarding: mocks.confirm,
   OnboardingAlreadyCompleteError: class extends Error {},
   OnboardingModelUnavailableError: class extends Error {},
+  OnboardingNotReadyError: class extends Error {},
   OnboardingStepStaleError: class extends Error {},
 }));
 
-import { OnboardingStepStaleError } from "@/lib/onboarding/persistence";
+import {
+  OnboardingAlreadyCompleteError,
+  OnboardingStepStaleError,
+} from "@/lib/onboarding/persistence";
 import { POST as ANSWER } from "./answer/route";
 import { POST as CONFIRM } from "./confirm/route";
 import { POST as EDIT } from "./edit/route";
@@ -116,12 +120,45 @@ describe("onboarding API", () => {
     expect(mocks.confirm).toHaveBeenCalledWith("user-1");
   });
 
-  it("reports a conflict when another request changed the session first", async () => {
-    const post = (path: string, body: object) =>
-      new Request(`http://localhost/api/onboarding/${path}`, {
-        method: "POST",
-        body: JSON.stringify(body),
+  const post = (path: string, body: object) =>
+    new Request(`http://localhost/api/onboarding/${path}`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+
+  it("tells every request that the onboarding is already complete", async () => {
+    for (const mock of [
+      mocks.getSession,
+      mocks.answer,
+      mocks.edit,
+      mocks.confirm,
+    ]) {
+      mock.mockRejectedValueOnce(new OnboardingAlreadyCompleteError());
+    }
+
+    const responses = await Promise.all([
+      GET(),
+      ANSWER(
+        post("answer", {
+          expectedStep: 0,
+          text: "Giulia",
+          skip: false,
+          requestId: crypto.randomUUID(),
+        }),
+      ),
+      EDIT(post("edit", { field: "name" })),
+      CONFIRM(),
+    ]);
+
+    for (const response of responses) {
+      expect(response?.status).toBe(409);
+      await expect(response?.json()).resolves.toEqual({
+        code: "ONBOARDING_ALREADY_COMPLETE",
       });
+    }
+  });
+
+  it("reports a conflict when another request changed the session first", async () => {
     mocks.answer.mockRejectedValue(new OnboardingStepStaleError());
     mocks.edit.mockRejectedValue(new OnboardingStepStaleError());
 
