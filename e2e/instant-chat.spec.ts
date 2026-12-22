@@ -25,6 +25,20 @@ test.describe("instant navigation: guest chat conversation", () => {
     page,
   }) => {
     const chatId = await createGuestChat(page);
+    // Next 16.3 rejects a shell prefetched before the lock and then requests it
+    // forever, so hold the prefetch until the lock owns it.
+    let releasePrefetch: () => void = () => undefined;
+    const locked = new Promise<void>((resolve) => {
+      releasePrefetch = resolve;
+    });
+    await page.route(
+      (url) =>
+        url.pathname === `/chat/${chatId}` && url.searchParams.has("_rsc"),
+      async (route) => {
+        await locked;
+        await route.continue();
+      },
+    );
     await page.goto("/chat");
 
     const openSidebar = page.getByRole("button", {
@@ -39,6 +53,7 @@ test.describe("instant navigation: guest chat conversation", () => {
 
     await instant(page, async () => {
       await trigger.click();
+      releasePrefetch();
       await expect(page.locator(CHAT_CONVERSATION_SHELL)).toBeVisible();
       await expect(page.getByTestId("chat-conversation-content")).toHaveCount(
         0,
@@ -62,11 +77,18 @@ test.describe("instant navigation: guest chat conversation", () => {
     await instant(
       page,
       async () => {
+        // The document also carries the conversation, and React may keep it on
+        // screen. The shell that the browser reads on its own must not.
+        const shellResponse = page.waitForResponse(
+          (response) =>
+            response.request().headers()["next-router-segment-prefetch"] ===
+            "/_full",
+        );
         await page.goto(`/chat/${chatId}`);
         await expect(page.locator(CHAT_LAYOUT_SHELL)).toBeVisible();
-        await expect(page.getByTestId("chat-conversation-content")).toHaveCount(
-          0,
-        );
+        const shell = await (await shellResponse).text();
+        expect(shell).toContain("chat-conversation-shell");
+        expect(shell).not.toContain("chat-conversation-content");
       },
       { baseURL },
     );
