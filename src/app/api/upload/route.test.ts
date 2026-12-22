@@ -315,6 +315,27 @@ describe("/api/upload POST", () => {
     );
   });
 
+  it("reads the billing state while the chat ownership read is pending", async () => {
+    const chat = Promise.withResolvers<{ id: string } | null>();
+    mocks.chatFindFirst.mockReturnValue(chat.promise);
+    const form = new FormData();
+    form.append(
+      "file",
+      new File(["hello"], "note.txt", { type: "text/plain" }),
+    );
+    form.append("chatId", "chat-404");
+
+    const responsePromise = POST(buildUploadRequest(form));
+    await vi.waitFor(() => expect(mocks.userFindUnique).toHaveBeenCalled());
+    expect(mocks.reserveUploadQuota).not.toHaveBeenCalled();
+    // A chat of another user wins over a missing billing record.
+    chat.resolve(null);
+
+    expect((await responsePromise).status).toBe(404);
+    expect(mocks.reserveUploadQuota).not.toHaveBeenCalled();
+    expect(mocks.put).not.toHaveBeenCalled();
+  });
+
   it("returns 404 when chatId ownership check fails", async () => {
     mocks.chatFindFirst.mockResolvedValue(null);
 
