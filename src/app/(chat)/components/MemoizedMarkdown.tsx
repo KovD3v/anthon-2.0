@@ -1,16 +1,13 @@
 "use client";
 
-import { memo, useEffect, useState } from "react";
+import { memo, useState } from "react";
 import {
   ServerHtml,
   useModuleForRender,
   useMountedFromServerHtml,
+  useRetainedHtml,
 } from "../lib/deferred-module";
-import {
-  forgetServerMarkdown,
-  getMarkdownKey,
-  getServerMarkdown,
-} from "../lib/server-markdown";
+import { getContentKey, retainHtml } from "../lib/retained-html";
 import { markdownRenderer } from "./deferred-modules";
 
 interface MemoizedMarkdownProps {
@@ -31,44 +28,24 @@ export const MemoizedMarkdown = memo(function MemoizedMarkdown({
 }: MemoizedMarkdownProps) {
   const isFromServerHtml = useMountedFromServerHtml();
   const [initialContent] = useState(content);
-  const [retainedHtml] = useState(() =>
-    isFromServerHtml ? undefined : getServerMarkdown(content),
-  );
-  // Runs after every message of the conversation has read its own HTML.
-  useEffect(forgetServerMarkdown, []);
+  const key = getContentKey("markdown", content);
+  const retained = useRetainedHtml(key);
   const hasServerHtml =
-    (isFromServerHtml || retainedHtml !== undefined) &&
+    (isFromServerHtml || retained !== undefined) &&
     typeof window !== "undefined" &&
     content === initialContent;
   const renderer = useModuleForRender(markdownRenderer, !hasServerHtml);
 
   if (renderer) {
     return (
-      <div
-        key="rendered"
-        className={className}
-        data-markdown-key={
-          typeof window === "undefined" ? getMarkdownKey(content) : undefined
-        }
-      >
+      <div key="rendered" className={className} {...retainHtml(key)}>
         <renderer.MarkdownRenderer content={content} />
       </div>
     );
   }
 
-  if (isFromServerHtml) {
-    return <ServerHtml key="server" className={className} />;
-  }
-
-  if (retainedHtml) {
-    return (
-      <div
-        key="retained"
-        className={className}
-        // biome-ignore lint/security/noDangerouslySetInnerHtml: our own server HTML
-        dangerouslySetInnerHTML={retainedHtml}
-      />
-    );
+  if (isFromServerHtml || retained) {
+    return <ServerHtml key="server" className={className} html={retained} />;
   }
 
   return (

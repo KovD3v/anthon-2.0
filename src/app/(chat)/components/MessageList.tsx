@@ -68,6 +68,11 @@ import {
   useModuleForRender,
   useMountedFromServerHtml,
 } from "../lib/deferred-module";
+import {
+  getContentKey,
+  getRetainedHtml,
+  getRoutineKey,
+} from "../lib/retained-html";
 import { AttachmentPreview } from "./Attachments";
 import { AudioPlayer } from "./AudioPlayer";
 import { routineProposal, technicalMetrics } from "./deferred-modules";
@@ -87,10 +92,12 @@ type ExtendedMessage = ChatUIMessage;
 const RoutineCard = deferServerRendered(
   routineProposal,
   (loaded) => loaded.RoutineCard,
+  (props) => getRoutineKey(props.sourceAssistantMessageId),
 );
 const TechnicalMetrics = deferServerRendered(
   technicalMetrics,
   (loaded) => loaded.TechnicalMetricsDetails,
+  (props) => getContentKey("metrics", JSON.stringify(props.usage)),
 );
 
 function TechnicalMetricsDetails({ usage }: { usage: Usage | undefined }) {
@@ -163,22 +170,32 @@ function getRoutineParts(parts: ExtendedMessage["parts"]) {
 /** Validates the routine a message proposes. The validators load on demand. */
 function useRoutineProposals(messages: ExtendedMessage[], isNeeded: boolean) {
   const isFromServerHtml = useMountedFromServerHtml();
+  const proposing = messages.filter(
+    (message) => getRoutineParts(message.parts).length === 1,
+  );
+  // The server validated what it put on screen, and its HTML is still at hand.
+  const [validated] = useState(
+    () =>
+      new Set(
+        proposing.flatMap(({ id }) =>
+          isFromServerHtml || getRetainedHtml(getRoutineKey(id)) ? [id] : [],
+        ),
+      ),
+  );
   const loaded = useModuleForRender(
     routineProposal,
-    isNeeded ||
-      messages.some((message) => getRoutineParts(message.parts).length === 1),
+    isNeeded || proposing.length > 0,
+    !isNeeded && proposing.every(({ id }) => validated.has(id)),
   );
 
   return useCallback(
-    (parts: ExtendedMessage["parts"]): RoutineProposal | null => {
+    ({ id, parts }: ExtendedMessage): RoutineProposal | null => {
       if (loaded) return loaded.getRoutineProposalFromParts(parts);
-      // The server validated what is on screen, and its HTML is still in place.
-      const [candidate, ...others] = getRoutineParts(parts);
-      return isFromServerHtml && candidate && others.length === 0
-        ? (candidate as { data: RoutineProposal }).data
-        : null;
+      if (!validated.has(id)) return null;
+      const [part] = getRoutineParts(parts) as { data: RoutineProposal }[];
+      return part?.data ?? null;
     },
-    [isFromServerHtml, loaded],
+    [loaded, validated],
   );
 }
 
@@ -354,7 +371,7 @@ export function MessageList({
             isLatest: index === messages.length - 1,
             pendingLabel: pendingAssistantLabel,
             hasRenderableAttachment: hasPersistedAudioAttachment(message),
-            hasRoutineProposal: getRoutineProposalData(message.parts) !== null,
+            hasRoutineProposal: getRoutineProposalData(message) !== null,
           }) !== "hidden",
       ),
     [getRoutineProposalData, messages, pendingAssistantLabel],
@@ -763,7 +780,7 @@ export function MessageList({
                     hasRenderableAttachment:
                       hasPersistedAudioAttachment(message),
                     hasRoutineProposal:
-                      getRoutineProposalData(message.parts) !== null,
+                      getRoutineProposalData(message) !== null,
                   });
               const assistantDisplayState = getAssistantMessageDisplayState({
                 message,
@@ -832,7 +849,7 @@ export function MessageList({
                 message.role === "assistant" &&
                 !comparisonData &&
                 !hasAudioPayload
-                  ? getRoutineProposalData(message.parts)
+                  ? getRoutineProposalData(message)
                   : null;
               const isReusedRoutineMessage =
                 reusedRoutineMessageId === message.id;

@@ -11,6 +11,12 @@ import {
 } from "react";
 import { toast } from "sonner";
 import { reportClientError } from "@/lib/client-error-reporting";
+import {
+  forgetRetainedHtml,
+  getRetainedHtml,
+  type RetainedHtml,
+  retainHtml,
+} from "./retained-html";
 
 /**
  * Code the chat needs only after the visitor does something. It stays out of
@@ -165,15 +171,28 @@ export function useMountedFromServerHtml() {
   return useState(isHydrating)[0];
 }
 
+/** The server HTML of a component that React mounts again in the browser. */
+export function useRetainedHtml(key: string) {
+  const isFromServerHtml = useMountedFromServerHtml();
+  const [html] = useState(() =>
+    isFromServerHtml ? undefined : getRetainedHtml(key),
+  );
+  // Runs after the whole conversation has read its own HTML.
+  useEffect(forgetRetainedHtml, []);
+  return html;
+}
+
 /**
  * For code that decides what is on screen. A component mounted in the browser
- * waits for the module, so nothing half-rendered appears. Null means that the
- * module is missing on a component already on screen: keep the server HTML, or
- * show a fallback when the load failed.
+ * waits for the module, so nothing half-rendered appears, unless it has
+ * something to show meanwhile. Null means that the module is missing on a
+ * component already on screen: keep the server HTML, or show a fallback when
+ * the load failed.
  */
 export function useModuleForRender<T>(
   module: DeferredModule<T>,
   isNeeded: boolean,
+  hasPlaceholder = false,
 ): T | null {
   const isFromServerHtml = useMountedFromServerHtml();
   const hasMountedRef = useRef(false);
@@ -185,6 +204,7 @@ export function useModuleForRender<T>(
   if (
     isNeeded &&
     !loaded &&
+    !hasPlaceholder &&
     !isFromServerHtml &&
     !hasMountedRef.current &&
     !module.isSettled()
@@ -201,39 +221,49 @@ export function useModuleForRender<T>(
 export function deferServerRendered<T, P extends object>(
   module: DeferredModule<T>,
   select: (loaded: T) => ComponentType<P>,
+  getKey: (props: P) => string,
 ): ComponentType<P> {
   return function DeferredServerRendered(props: P) {
+    const key = getKey(props);
     const isFromServerHtml = useMountedFromServerHtml();
-    const loaded = useModuleForRender(module, true);
+    const retained = useRetainedHtml(key);
+    const loaded = useModuleForRender(module, true, retained !== undefined);
     if (loaded) {
       const Component = select(loaded);
       return (
-        <div key="rendered" className="contents">
+        <div key="rendered" className="contents" {...retainHtml(key)}>
           <Component {...props} />
         </div>
       );
     }
-    return isFromServerHtml ? (
-      <ServerHtml key="server" className="contents" />
+    return isFromServerHtml || retained ? (
+      <ServerHtml key="server" className="contents" html={retained} />
     ) : null;
   };
 }
 
 /**
- * Adopts the server HTML of an element without rendering its children. React
- * leaves the children of an element with inner HTML alone during hydration, so
- * the empty string is never written. React compares the prop by identity: a new
+ * Adopts the server HTML of an element without rendering its children, or
+ * writes the retained HTML when React discarded the element. React leaves the
+ * children of an element with inner HTML alone during hydration, so the empty
+ * string is never written. React compares the prop by identity: a new
  * object on a later render would erase the HTML.
  */
 const NO_INNER_HTML = { __html: "" };
 
-export function ServerHtml({ className }: { className?: string }) {
+export function ServerHtml({
+  className,
+  html = NO_INNER_HTML,
+}: {
+  className?: string;
+  html?: RetainedHtml;
+}) {
   return (
     <div
       className={className}
       suppressHydrationWarning
-      // biome-ignore lint/security/noDangerouslySetInnerHtml: always empty
-      dangerouslySetInnerHTML={NO_INNER_HTML}
+      // biome-ignore lint/security/noDangerouslySetInnerHtml: empty, or our own server HTML
+      dangerouslySetInnerHTML={html}
     />
   );
 }

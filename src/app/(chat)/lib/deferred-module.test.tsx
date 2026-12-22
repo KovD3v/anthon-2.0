@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
   waitFor,
 } from "@testing-library/react";
-import { useState } from "react";
+import { Suspense, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ toastError: vi.fn() }));
@@ -153,5 +154,42 @@ describe("deferDialog", () => {
     await waitFor(() =>
       expect(screen.getByTestId("dialog").dataset.open).toBe("true"),
     );
+  });
+});
+
+describe("deferServerRendered", () => {
+  it("shows the server HTML again when React discards it", async () => {
+    document.body.innerHTML = `<div data-retained-html="card:1"><p>Dal server</p></div>`;
+    vi.resetModules();
+    const { deferModule: defer, deferServerRendered } = await import(
+      "./deferred-module"
+    );
+    document.body.innerHTML = "";
+    let arrive: () => void = () => {};
+    const module = defer(
+      () =>
+        new Promise<{ Card: typeof Card }>((resolve) => {
+          arrive = () => resolve({ Card });
+        }),
+    );
+    function Card({ id }: { id: string }) {
+      return <p>Scheda {id}</p>;
+    }
+    const Deferred = deferServerRendered(
+      module,
+      (loaded) => loaded.Card,
+      ({ id }: { id: string }) => `card:${id}`,
+    );
+
+    await act(async () =>
+      render(
+        <Suspense fallback="scheletro">
+          <Deferred id="1" />
+        </Suspense>,
+      ),
+    );
+    expect(document.body.textContent).toBe("Dal server");
+    await act(async () => arrive());
+    expect(document.body.textContent).toBe("Scheda 1");
   });
 });
