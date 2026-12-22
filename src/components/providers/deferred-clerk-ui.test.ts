@@ -88,7 +88,6 @@ describe("DeferredClerkUI", () => {
   });
 
   it("reports a failed download and tries again for the next component", async () => {
-    const log = vi.spyOn(console, "error").mockImplementation(() => {});
     mocks.loadClerkUIScript.mockRejectedValueOnce(new Error("offline"));
     const ui = createUI();
     const onFailed = vi.fn();
@@ -98,8 +97,16 @@ describe("DeferredClerkUI", () => {
     idle.openProtectCheckModal({ onFailed });
 
     await vi.waitFor(() => expect(onFailed).toHaveBeenCalledTimes(1));
-    expect(log).toHaveBeenCalledTimes(1);
     expect(await ui.ensureMounted({ preloadHint: "SignIn" })).toBe(controls);
-    log.mockRestore();
+  });
+
+  it("rejects a bot check whose interface cannot be downloaded", async () => {
+    mocks.loadClerkUIScript.mockRejectedValueOnce(new Error("offline"));
+    const idle = await createUI().ensureMounted();
+
+    // Clerk waits for this promise before it looks for the check on the page.
+    await expect(
+      Promise.resolve(idle.openModal("blankCaptcha", {})),
+    ).rejects.toThrow("offline");
   });
 });

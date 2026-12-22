@@ -82,14 +82,17 @@ export class DeferredClerkUI implements ClerkUIInstance {
         return;
       }
     }
-    this.#load()
-      .then((controls) => (controls as unknown as AnyControls)[name]?.(...args))
-      .catch((error) => {
-        console.error("[Clerk UI]", error);
-        // Clerk's bot check waits for one of these callbacks before it goes on.
-        (
-          args[0] as { onFailed?: (error: unknown) => void } | undefined
-        )?.onFailed?.(error);
-      });
+    return this.#load().then(
+      (controls) => (controls as unknown as AnyControls)[name]?.(...args),
+      (error) => {
+        // Clerk's bot checks must learn that the download failed: one waits for
+        // this callback, the other for the promise. Otherwise sign-in hangs.
+        const props = args[0] as
+          | { onFailed?: (error: unknown) => void }
+          | undefined;
+        if (!props?.onFailed) throw error;
+        props.onFailed(error);
+      },
+    );
   }
 }
