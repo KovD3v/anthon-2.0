@@ -18,17 +18,16 @@ import { runChannelFlow } from "@/lib/channel-flow";
 import {
   claimWebInboundMessage,
   createWebTextStreamResponse,
-  findExistingWebInboundMessage,
   getWebClientPayloadHash,
   isValidWebClientMessageId,
+  loadRecentWebMessages,
   parseWebTimeZone,
-  recentWebMessagesQuery,
+  resolveWebTurnScope,
   textFromPersistedAssistant,
   WebInboundConflictError,
   webRequestContext,
 } from "@/lib/channel-flow/web-inbound";
 import { isRoutineFeatureEnabled } from "@/lib/coaching/routine-feature";
-import { ensureConversationThread } from "@/lib/conversations/threads";
 import { prisma } from "@/lib/db";
 import { GuestCreationDeniedError } from "@/lib/guest-abuse";
 import { authenticateGuest } from "@/lib/guest-auth";
@@ -36,14 +35,6 @@ import { checkRateLimit } from "@/lib/rate-limit";
 
 /** @lintignore */
 export const maxDuration = 60; // Allow up to 60 seconds for streaming
-
-function hasPersistedChatMessages(chat: {
-  messages?: Array<unknown>;
-  _count?: { messages?: number };
-}): boolean {
-  if (Array.isArray(chat.messages)) return chat.messages.length > 0;
-  return (chat._count?.messages ?? 0) > 0;
-}
 
 export async function handleGuestChatPost(request: Request) {
   return (async () => {
@@ -136,37 +127,11 @@ export async function handleGuestChatPost(request: Request) {
       });
 
       // Verify chat ownership (guest user owns this chat)
-      const chat = await prisma.chat.findFirst({
-        where: { id: chatId, userId: user.id },
-        select: {
-          id: true,
-          title: true,
-          customTitle: true,
-          messages: recentWebMessagesQuery,
-        },
-      });
-
-      if (!chat) {
-        return Response.json(
-          { error: "Chat not found or access denied" },
-          { status: 404 },
-        );
-      }
-
-      const conversationThread = await ensureConversationThread({
-        userId: user.id,
-        channel: "WEB",
-        externalThreadId: chatId,
-        chatId,
-      });
-      let existingInbound: Awaited<
-        ReturnType<typeof findExistingWebInboundMessage>
-      >;
+      let scope: Awaited<ReturnType<typeof resolveWebTurnScope>>;
       try {
-        existingInbound = await findExistingWebInboundMessage({
+        scope = await resolveWebTurnScope({
           userId: user.id,
           chatId,
-          conversationThreadId: conversationThread.id,
           clientMessageId,
           payloadHash: clientPayloadHash,
         });
@@ -179,6 +144,14 @@ export async function handleGuestChatPost(request: Request) {
         }
         throw error;
       }
+
+      if (!scope) {
+        return Response.json(
+          { error: "Chat not found or access denied" },
+          { status: 404 },
+        );
+      }
+      const { chat, conversationThread, existingInbound } = scope;
 
       if (existingInbound?.generatedResponse) {
         const savedText = textFromPersistedAssistant(
@@ -195,13 +168,16 @@ export async function handleGuestChatPost(request: Request) {
 
       // Check rate limit after ownership verification so missing or
       // inaccessible chats do not consume quota.
-      const rateLimitResult = await checkRateLimit(
-        user.id,
-        user.subscription?.status,
-        user.role,
-        user.subscription?.planId,
-        true, // isGuest = true
-      );
+      const [rateLimitResult, recentMessages] = await Promise.all([
+        checkRateLimit(
+          user.id,
+          user.subscription?.status,
+          user.role,
+          user.subscription?.planId,
+          true, // isGuest = true
+        ),
+        loadRecentWebMessages(chat.id),
+      ]);
 
       if (!rateLimitResult.allowed) {
         return Response.json(
@@ -250,7 +226,7 @@ export async function handleGuestChatPost(request: Request) {
         );
       }
 
-      const requestConversationMessageCount = (chat.messages?.length ?? 0) + 1;
+      const requestConversationMessageCount = recentMessages.length + 1;
       if (inboundClaim.created) {
         waitUntil(
           trackInboundUserMessageFunnelProgress({
@@ -267,7 +243,7 @@ export async function handleGuestChatPost(request: Request) {
       }
 
       const recentContext = webRequestContext(
-        chat.messages,
+        recentMessages,
         message.id,
         userMessageText,
       );
@@ -339,7 +315,7 @@ export async function handleGuestChatPost(request: Request) {
           isGuest: true,
           hasImages: false,
           hasAudio: false,
-          skipConversationHistory: !hasPersistedChatMessages(chat),
+          skipConversationHistory: recentMessages.length === 0,
           routineProposalAllowed,
         },
         execution: {

@@ -5,19 +5,32 @@ import {
   type UIMessage,
 } from "ai";
 import type { Prisma } from "@/generated/prisma";
+import {
+  ensureConversationThread,
+  findConversationThread,
+} from "@/lib/conversations/threads";
 import { prisma } from "@/lib/db";
 
 const MAX_WEB_CLIENT_MESSAGE_ID_LENGTH = 128;
 const WEB_CLIENT_MESSAGE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
 
-// This bounded projection also supplies the early title cadence and voice
-// context, without trusting browser history or counting a growing transcript.
-export const recentWebMessagesQuery = {
-  where: { deletedAt: null, role: { in: ["USER", "ASSISTANT"] } },
-  orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-  take: 6,
-  select: { id: true, role: true, parts: true },
-} satisfies Prisma.MessageFindManyArgs;
+/**
+ * Newest messages of a chat the caller already proved to own. This bounded
+ * projection also supplies the early title cadence and voice context, without
+ * trusting browser history or counting a growing transcript.
+ */
+export function loadRecentWebMessages(ownedChatId: string) {
+  return prisma.message.findMany({
+    where: {
+      chatId: ownedChatId,
+      deletedAt: null,
+      role: { in: ["USER", "ASSISTANT"] },
+    },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    take: 6,
+    select: { id: true, role: true, parts: true },
+  });
+}
 
 export function webRequestContext(
   messages: { id: string; role: string; parts: unknown }[] | undefined,
@@ -59,13 +72,17 @@ export function parseWebTimeZone(value: unknown): string | null {
   }
 }
 
-const webInboundSelect = {
+const webInboundScalarSelect = {
   id: true,
   userId: true,
   chatId: true,
   conversationThreadId: true,
   clientMessagePayloadHash: true,
   parts: true,
+} as const;
+
+const webInboundSelect = {
+  ...webInboundScalarSelect,
   generatedResponse: {
     select: {
       id: true,
@@ -171,27 +188,56 @@ function webInboundWhere({
   };
 }
 
-export async function findExistingWebInboundMessage({
+/**
+ * Resolves the owned chat, its durable thread and a possible replay of this
+ * client message. The lookups are independent reads scoped to the caller, so
+ * they share one round trip; the thread is created only after ownership holds.
+ * Returns null when the caller does not own the chat.
+ */
+export async function resolveWebTurnScope({
   userId,
   chatId,
-  conversationThreadId,
   clientMessageId,
   payloadHash,
 }: {
   userId: string;
   chatId: string;
-  conversationThreadId: string;
   clientMessageId: string;
   payloadHash: string;
-}): Promise<WebInboundMessage | null> {
-  const existing = await prisma.message.findUnique({
-    where: webInboundWhere({ userId, clientMessageId }),
-    select: webInboundSelect,
+}) {
+  const threadScope = {
+    userId,
+    channel: "WEB" as const,
+    externalThreadId: chatId,
+  };
+  const relatedReads = Promise.all([
+    findConversationThread(threadScope),
+    prisma.message.findUnique({
+      where: webInboundWhere({ userId, clientMessageId }),
+      select: webInboundSelect,
+    }),
+  ]);
+  // A missing chat, or a failed ownership read, returns before these settle.
+  relatedReads.catch(() => undefined);
+
+  const chat = await prisma.chat.findFirst({
+    where: { id: chatId, userId },
+    select: { id: true, title: true, customTitle: true, visibility: true },
   });
-  if (existing) {
-    assertSameInbound(existing, { chatId, conversationThreadId, payloadHash });
+  if (!chat) return null;
+
+  const [existingThread, existingInbound] = await relatedReads;
+  const conversationThread =
+    existingThread ??
+    (await ensureConversationThread({ ...threadScope, chatId }));
+  if (existingInbound) {
+    assertSameInbound(existingInbound, {
+      chatId,
+      conversationThreadId: conversationThread.id,
+      payloadHash,
+    });
   }
-  return existing;
+  return { chat, conversationThread, existingInbound };
 }
 
 /**
@@ -220,48 +266,57 @@ export async function claimWebInboundMessage({
 }): Promise<{ message: WebInboundMessage; created: boolean }> {
   const where = webInboundWhere({ userId, clientMessageId });
   const uniqueAttachmentIds = [...new Set(attachmentIds)];
-  const created = await prisma
-    .$transaction(async (tx) => {
-      // The route already performed the replay preflight. A direct create is
-      // safe here: a concurrent claimant loses on the unique key and is
-      // resolved by the winner read below, avoiding a second lookup on every
-      // new message.
-      const message = await tx.message.create({
-        data: {
-          userId,
-          chatId,
-          conversationThreadId,
-          channel: "WEB",
-          direction: "INBOUND",
-          role: "USER",
-          type: "TEXT",
-          clientMessageId,
-          clientMessagePayloadHash: payloadHash,
-          parts,
-          ...(timeZone ? { metadata: { timeZone } } : {}),
-        },
-        select: webInboundSelect,
-      });
-      if (uniqueAttachmentIds.length > 0) {
-        const linked = await tx.attachment.updateMany({
-          where: {
-            id: { in: uniqueAttachmentIds },
-            userId,
-            messageId: null,
-          },
-          data: { messageId: message.id },
-        });
-        if (linked.count !== uniqueAttachmentIds.length) {
-          throw new WebInboundConflictError("attachment_claim_failed");
-        }
-      }
-      return { message, created: true };
-    })
-    .catch((error: unknown) => {
-      if (isUniqueConstraintError(error)) return null;
-      throw error;
+  const createInbound = async (
+    client: Pick<typeof prisma, "message">,
+  ): Promise<WebInboundMessage> => {
+    // The route already performed the replay preflight. A direct create is
+    // safe here: a concurrent claimant loses on the unique key and is
+    // resolved by the winner read below, avoiding a second lookup on every
+    // new message.
+    const message = await client.message.create({
+      data: {
+        userId,
+        chatId,
+        conversationThreadId,
+        channel: "WEB",
+        direction: "INBOUND",
+        role: "USER",
+        type: "TEXT",
+        clientMessageId,
+        clientMessagePayloadHash: payloadHash,
+        parts,
+        ...(timeZone ? { metadata: { timeZone } } : {}),
+      },
+      select: webInboundScalarSelect,
     });
-  if (created) return created;
+    // No response can reference a message that was just inserted.
+    return { ...message, generatedResponse: null };
+  };
+  // A lone insert is atomic by itself. Only linking attachments needs a
+  // transaction, because the message must not survive a failed link.
+  const claim =
+    uniqueAttachmentIds.length === 0
+      ? createInbound(prisma)
+      : prisma.$transaction(async (tx) => {
+          const message = await createInbound(tx);
+          const linked = await tx.attachment.updateMany({
+            where: {
+              id: { in: uniqueAttachmentIds },
+              userId,
+              messageId: null,
+            },
+            data: { messageId: message.id },
+          });
+          if (linked.count !== uniqueAttachmentIds.length) {
+            throw new WebInboundConflictError("attachment_claim_failed");
+          }
+          return message;
+        });
+  const created = await claim.catch((error: unknown) => {
+    if (isUniqueConstraintError(error)) return null;
+    throw error;
+  });
+  if (created) return { message: created, created: true };
 
   const winner = await prisma.message.findUnique({
     where,

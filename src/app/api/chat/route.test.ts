@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   transaction: vi.fn(),
   executeRaw: vi.fn().mockResolvedValue(1),
   messageFindUnique: vi.fn(),
+  messageFindMany: vi.fn(),
+  findConversationThread: vi.fn(),
   modelExperimentPairFindUnique: vi.fn(),
   messageCreate: vi.fn(),
   messageMetricsCreate: vi.fn(),
@@ -90,6 +92,7 @@ vi.mock("@/lib/db", () => ({
     },
     message: {
       findUnique: mocks.messageFindUnique,
+      findMany: mocks.messageFindMany,
       create: mocks.messageCreate,
       count: mocks.messageCount,
     },
@@ -110,6 +113,7 @@ vi.mock("@/lib/db", () => ({
 
 vi.mock("@/lib/conversations/threads", () => ({
   ensureConversationThread: mocks.ensureConversationThread,
+  findConversationThread: mocks.findConversationThread,
 }));
 
 vi.mock("@/lib/rate-limit", () => ({
@@ -378,6 +382,8 @@ describe("POST /api/chat", () => {
     mocks.transaction.mockReset();
     mocks.executeRaw.mockReset().mockResolvedValue(1);
     mocks.messageFindUnique.mockReset();
+    mocks.messageFindMany.mockReset();
+    mocks.findConversationThread.mockReset();
     mocks.modelExperimentPairFindUnique.mockReset();
     mocks.messageCreate.mockReset();
     mocks.messageMetricsCreate.mockReset();
@@ -487,9 +493,10 @@ describe("POST /api/chat", () => {
       id: "chat-1",
       title: "Chat",
       customTitle: true,
-      _count: { messages: 0 },
     });
     mocks.ensureConversationThread.mockResolvedValue({ id: "thread-1" });
+    mocks.findConversationThread.mockResolvedValue({ id: "thread-1" });
+    mocks.messageFindMany.mockResolvedValue([]);
     mocks.messageCreate.mockResolvedValue({ id: "msg-user-1" });
     mocks.messageMetricsCreate.mockResolvedValue({ id: "metrics-1" });
     mocks.messageMetricsUpdate.mockResolvedValue({ id: "metrics-1" });
@@ -629,7 +636,6 @@ describe("POST /api/chat", () => {
       title: "Chat",
       customTitle: true,
       visibility: "PRIVATE",
-      _count: { messages: 0 },
     });
 
     const response = await POST(
@@ -1254,8 +1260,13 @@ describe("POST /api/chat", () => {
       id: "chat-1",
       title: "Chat",
       customTitle: true,
-      _count: { messages: 4 },
     });
+    mocks.messageFindMany.mockResolvedValue([
+      { id: "stored-1" },
+      { id: "stored-2" },
+      { id: "stored-3" },
+      { id: "stored-4" },
+    ]);
     let streamArgs: Record<string, unknown> | undefined;
     mocks.streamChat.mockImplementation(
       async (args: Record<string, unknown>) => {
@@ -1290,8 +1301,8 @@ describe("POST /api/chat", () => {
       id: "chat-1",
       title: "Chat",
       customTitle: true,
-      messages: [{ id: "existing-message" }],
     });
+    mocks.messageFindMany.mockResolvedValue([{ id: "existing-message" }]);
     let streamArgs: Record<string, unknown> | undefined;
     mocks.streamChat.mockImplementation(
       async (args: Record<string, unknown>) => {
@@ -1314,18 +1325,16 @@ describe("POST /api/chat", () => {
     );
 
     expect(response.status).toBe(200);
-    expect(mocks.chatFindFirst).toHaveBeenCalledWith(
-      expect.objectContaining({
-        select: expect.objectContaining({
-          messages: {
-            where: { deletedAt: null, role: { in: ["USER", "ASSISTANT"] } },
-            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-            take: 6,
-            select: { id: true, role: true, parts: true },
-          },
-        }),
-      }),
-    );
+    expect(mocks.messageFindMany).toHaveBeenCalledWith({
+      where: {
+        chatId: "chat-1",
+        deletedAt: null,
+        role: { in: ["USER", "ASSISTANT"] },
+      },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: 6,
+      select: { id: true, role: true, parts: true },
+    });
     expect(streamArgs).toMatchObject({ skipConversationHistory: false });
   });
 
@@ -1368,7 +1377,6 @@ describe("POST /api/chat", () => {
       id: "chat-1",
       title: "Chat",
       customTitle: true,
-      messages: [],
     });
 
     await vi.waitFor(() => {
@@ -1566,14 +1574,14 @@ describe("POST /api/chat", () => {
       id: "chat-1",
       title: "Nuova Chat",
       customTitle: false,
-      messages: [
-        {
-          id: "stored-1",
-          role: "USER",
-          parts: [{ type: "text", text: "Real earlier prompt" }],
-        },
-      ],
     });
+    mocks.messageFindMany.mockResolvedValue([
+      {
+        id: "stored-1",
+        role: "USER",
+        parts: [{ type: "text", text: "Real earlier prompt" }],
+      },
+    ]);
     const response = await POST(
       buildRequest({
         chatId: "chat-1",
@@ -1633,7 +1641,6 @@ describe("POST /api/chat", () => {
       id: "chat-1",
       title: "Nuova Chat",
       customTitle: false,
-      _count: { messages: 0 },
     });
 
     const response = await POST(
@@ -1670,7 +1677,6 @@ describe("POST /api/chat", () => {
       id: "chat-1",
       title: "Nuova Chat",
       customTitle: false,
-      _count: { messages: 0 },
     });
     mocks.generateChatMetadata.mockRejectedValue(
       new Error("metadata service down"),
@@ -1713,15 +1719,14 @@ describe("POST /api/chat", () => {
         id: "chat-1",
         title: "Titolo stabile",
         customTitle: false,
-        messages: Array.from(
-          { length: Math.min(messageCount - 1, 6) },
-          (_, index) => ({
-            id: `stored-${index}`,
-            role: "USER",
-            parts: [{ type: "text", text: `stored prompt ${index}` }],
-          }),
-        ),
       });
+      mocks.messageFindMany.mockResolvedValue(
+        Array.from({ length: Math.min(messageCount - 1, 6) }, (_, index) => ({
+          id: `stored-${index}`,
+          role: "USER",
+          parts: [{ type: "text", text: `stored prompt ${index}` }],
+        })),
+      );
 
       const response = await POST(
         buildRequest({
