@@ -52,6 +52,15 @@ const nextConfig: NextConfig = {
   },
   turbopack: {
     root: projectRoot,
+    // Clerk also bundles its Pages Router provider, which this app never runs.
+    resolveAlias: {
+      "next/router": {
+        browser: "./src/components/providers/pages-router-stub.ts",
+      },
+      "next/script": {
+        browser: "./src/components/providers/pages-router-stub.ts",
+      },
+    },
   },
   images: {
     remotePatterns: [
