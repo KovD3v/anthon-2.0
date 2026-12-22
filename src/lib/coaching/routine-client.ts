@@ -121,14 +121,17 @@ async function requestJson(
   let schemas: typeof import("./routine-client-schemas");
   try {
     // The validators bring in zod, so they load with the first request instead
-    // of with the page.
+    // of with the page. A change waits for them: if they cannot load, it must
+    // fail before the server saves it.
+    const loadingSchemas = import("./routine-client-schemas");
+    if (init.method) await loadingSchemas;
     [response, schemas] = await Promise.all([
       fetch(url, {
         ...init,
         cache: "no-store",
         headers: { "Content-Type": "application/json", ...init.headers },
       }),
-      import("./routine-client-schemas"),
+      loadingSchemas,
     ]);
   } catch {
     throw new RoutineClientError(
