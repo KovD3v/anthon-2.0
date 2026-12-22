@@ -4,7 +4,6 @@ import { ThemeProvider } from "next-themes";
 import { Suspense } from "react";
 import { ClerkAppProvider } from "@/components/providers/clerk-app-provider";
 import { IdentifyUser } from "@/components/providers/identify-user";
-import { MotionProvider } from "@/components/providers/motion-provider";
 import { PwaServiceWorker } from "@/components/providers/pwa-service-worker";
 import { SessionTaskGuard } from "@/components/providers/session-task-guard";
 import { ToastProvider } from "@/components/providers/toast-provider";
@@ -92,7 +91,7 @@ export default function RootLayout({
             <Suspense fallback={null}>
               <SessionTaskGuard />
             </Suspense>
-            <MotionProvider>{children}</MotionProvider>
+            {children}
             <ToastProvider />
           </ThemeProvider>
         </ClerkAppProvider>
