@@ -247,6 +247,16 @@ const externalChannelIdentitySelect = {
   },
 } as const;
 
+async function findExternalChannelIdentity({
+  channel,
+  externalId,
+}: Pick<ExternalChannelInboundEnvelope, "channel" | "externalId">) {
+  return prisma.channelIdentity.findUnique({
+    where: { channel_externalId: { channel, externalId } },
+    select: externalChannelIdentitySelect,
+  });
+}
+
 /**
  * Resolves the existing channel identity or atomically creates the identity
  * together with its guest user. The update branch deliberately leaves an
@@ -255,18 +265,8 @@ const externalChannelIdentitySelect = {
  */
 async function resolveExternalChannelUser(
   envelope: ExternalChannelInboundEnvelope,
+  existingIdentity: Awaited<ReturnType<typeof findExternalChannelIdentity>>,
 ): Promise<{ user: ExternalChannelUser; createdGuest: boolean }> {
-  const where = {
-    channel_externalId: {
-      channel: envelope.channel,
-      externalId: envelope.externalId,
-    },
-  } as const;
-  const existingIdentity = await prisma.channelIdentity.findUnique({
-    where,
-    select: externalChannelIdentitySelect,
-  });
-
   if (existingIdentity?.user) {
     return { user: existingIdentity.user, createdGuest: false };
   }
@@ -295,10 +295,7 @@ async function resolveExternalChannelUser(
       if (!isUniqueConstraintError(error)) throw error;
       createdGuest = false;
 
-      return await prisma.channelIdentity.findUnique({
-        where,
-        select: externalChannelIdentitySelect,
-      });
+      return await findExternalChannelIdentity(envelope);
     });
 
   if (!identity?.user) {
@@ -322,6 +319,10 @@ export async function prepareExternalChannelInbound(
   const now = new Date();
   const claimToken = randomUUID();
   const leaseExpiresAt = getExternalInboundLeaseExpiry(now);
+  // A new message needs its sender next, so both reads share a round trip. A
+  // retried delivery ignores this one, including its failure.
+  const identityRead = findExternalChannelIdentity(envelope);
+  identityRead.catch(() => undefined);
   const existing = await prisma.message.findFirst({
     where: {
       channel: envelope.channel,
@@ -423,7 +424,10 @@ export async function prepareExternalChannelInbound(
     };
   }
 
-  const { user, createdGuest } = await resolveExternalChannelUser(envelope);
+  const { user, createdGuest } = await resolveExternalChannelUser(
+    envelope,
+    await identityRead,
+  );
   const conversationThread = await ensureConversationThread({
     userId: user.id,
     channel: envelope.channel,

@@ -197,6 +197,26 @@ describe("checkRateLimit", () => {
     await expect(resultPromise).resolves.toMatchObject({ allowed: true });
   });
 
+  it("reports a usage failure that settles before the entitlements", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      mockGetDailyUsage.mockRejectedValue(new Error("usage failed"));
+      mockResolveEffectiveEntitlements.mockImplementation(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return baseEntitlements;
+      });
+
+      await expect(
+        checkRateLimit("user-1", "ACTIVE", "USER", "basic", false),
+      ).rejects.toThrow("usage failed");
+
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+
   it("blocks when request limit is reached", async () => {
     mockGetDailyUsage.mockResolvedValue({
       requestCount: 10,

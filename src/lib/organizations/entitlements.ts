@@ -105,31 +105,36 @@ export async function resolveEffectiveEntitlements(
         status: "ACTIVE",
       },
     },
-    select: {
-      organizationId: true,
-      organization: {
-        select: {
-          name: true,
-          contract: {
-            select: {
-              basePlan: true,
-              modelTier: true,
-              maxRequestsPerDay: true,
-              maxInputTokensPerDay: true,
-              maxOutputTokensPerDay: true,
-              maxCostPerDay: true,
-              maxContextMessages: true,
+    select: { organizationId: true },
+  });
+  // Selecting the relation above would cost two more round trips even for the
+  // users who belong to no organization.
+  const organizations =
+    memberships.length === 0
+      ? []
+      : await prisma.organization.findMany({
+          where: {
+            id: { in: memberships.map(({ organizationId }) => organizationId) },
+          },
+          select: {
+            id: true,
+            name: true,
+            contract: {
+              select: {
+                basePlan: true,
+                modelTier: true,
+                maxRequestsPerDay: true,
+                maxInputTokensPerDay: true,
+                maxOutputTokensPerDay: true,
+                maxCostPerDay: true,
+                maxContextMessages: true,
+              },
             },
           },
-        },
-      },
-    },
-  });
+        });
 
   const organizationSources: PlanOrganizationEntitlementSource[] =
-    memberships.flatMap((membership) => {
-      const contract = membership.organization.contract;
-
+    organizations.flatMap(({ id, name, contract }) => {
       if (!contract) {
         return [];
       }
@@ -138,8 +143,8 @@ export async function resolveEffectiveEntitlements(
 
       return [
         {
-          sourceId: membership.organizationId,
-          sourceLabel: `organization:${membership.organization.name}:${basePlan}`,
+          sourceId: id,
+          sourceLabel: `organization:${name}:${basePlan}`,
           plan: basePlan,
           modelTier: effective.modelTier,
           limits: effective.limits,

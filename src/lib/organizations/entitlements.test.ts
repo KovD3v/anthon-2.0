@@ -4,12 +4,16 @@ import { PLAN_CATALOG } from "@/lib/plans";
 
 const mocks = vi.hoisted(() => ({
   findMany: vi.fn(),
+  organizationFindMany: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => ({
   prisma: {
     organizationMembership: {
       findMany: mocks.findMany,
+    },
+    organization: {
+      findMany: mocks.organizationFindMany,
     },
   },
 }));
@@ -19,9 +23,21 @@ import {
   resolveEffectiveEntitlements,
 } from "./entitlements";
 
+function mockMemberships(
+  memberships: Array<{ organizationId: string; organization: object }>,
+) {
+  mocks.findMany.mockResolvedValue(
+    memberships.map(({ organizationId }) => ({ organizationId })),
+  );
+  mocks.organizationFindMany.mockResolvedValue(
+    memberships.map(({ organization }) => organization),
+  );
+}
+
 describe("organizations/entitlements", () => {
   beforeEach(() => {
     mocks.findMany.mockReset();
+    mocks.organizationFindMany.mockReset();
   });
 
   it("compares model tiers in the expected direction", () => {
@@ -100,26 +116,9 @@ describe("organizations/entitlements", () => {
           status: "ACTIVE",
         },
       },
-      select: {
-        organizationId: true,
-        organization: {
-          select: {
-            name: true,
-            contract: {
-              select: {
-                basePlan: true,
-                modelTier: true,
-                maxRequestsPerDay: true,
-                maxInputTokensPerDay: true,
-                maxOutputTokensPerDay: true,
-                maxCostPerDay: true,
-                maxContextMessages: true,
-              },
-            },
-          },
-        },
-      },
+      select: { organizationId: true },
     });
+    expect(mocks.organizationFindMany).not.toHaveBeenCalled();
     expect(result.sources[0]).toMatchObject({
       type: "personal",
       sourceId: "personal-subscription",
@@ -130,7 +129,7 @@ describe("organizations/entitlements", () => {
   });
 
   it("selects the strongest organization source when contracts are present", async () => {
-    mocks.findMany.mockResolvedValue([
+    mockMemberships([
       {
         organizationId: "org-basic",
         organization: {
@@ -159,6 +158,11 @@ describe("organizations/entitlements", () => {
       userRole: "USER",
     });
 
+    expect(mocks.organizationFindMany).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        where: { id: { in: ["org-basic", "org-pro"] } },
+      }),
+    );
     expect(result).toMatchObject({
       modelTier: "PRO",
       sources: [
@@ -173,7 +177,7 @@ describe("organizations/entitlements", () => {
   });
 
   it("uses sourceId lexical tiebreaker for equivalent organization entitlements", async () => {
-    mocks.findMany.mockResolvedValue([
+    mockMemberships([
       {
         organizationId: "org-z",
         organization: {
@@ -207,7 +211,7 @@ describe("organizations/entitlements", () => {
   });
 
   it("falls back to personal source when memberships exist but none has a contract", async () => {
-    mocks.findMany.mockResolvedValue([
+    mockMemberships([
       {
         organizationId: "org-1",
         organization: {
