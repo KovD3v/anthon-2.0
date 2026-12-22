@@ -43,6 +43,8 @@ export interface WebVoiceModeParams {
   abortSignal?: AbortSignal;
   waitUntil?: (promise: Promise<unknown>) => void;
   suitabilityHint?: VoiceSuitabilityHint;
+  /** A load already requested by the caller. */
+  systemLoad?: Promise<number>;
 }
 
 export async function decideWebVoiceMode(
@@ -87,7 +89,7 @@ export async function decideWebVoiceMode(
     planConfig: params.planConfig,
     requestIntent,
     suitability,
-    systemLoad: getSystemLoad,
+    systemLoad: params.systemLoad ?? getSystemLoad,
     channel: "WEB",
     chatId: params.chatId,
   });

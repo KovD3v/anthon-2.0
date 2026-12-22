@@ -2427,7 +2427,10 @@ describe("/api/webhooks/whatsapp", () => {
       costUsd: 0.00105,
     });
     mocks.trackVoiceUsage.mockRejectedValue(new Error("usage write failed"));
+    const load = Promise.resolve(0.9);
+    mocks.getSystemLoad.mockReturnValue(load);
     mocks.streamChat.mockImplementation(async ({ onFinish }) => {
+      expect(mocks.getSystemLoad).toHaveBeenCalledTimes(1);
       await onFinish?.({
         text: "risposta vocale",
         metrics: {
@@ -2499,6 +2502,7 @@ describe("/api/webhooks/whatsapp", () => {
       expect.objectContaining({
         userMessage: "mandami un vocale",
         assistantText: "risposta vocale",
+        systemLoad: load,
         channel: "WHATSAPP",
       }),
     );

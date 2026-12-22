@@ -38,6 +38,7 @@ const mocks = vi.hoisted(() => ({
   syncPersonalSubscription: vi.fn(),
   isRoutineFeatureEnabled: vi.fn(),
   decideWebVoiceMode: vi.fn(),
+  getSystemLoad: vi.fn(),
   getVoiceUnavailability: vi.fn(),
   loadTrustedRemoteMedia: vi.fn(),
   transcribeAudio: vi.fn(),
@@ -170,6 +171,7 @@ vi.mock("@/lib/transcription", () => ({
 
 vi.mock("@/lib/voice", () => ({
   decideWebVoiceMode: mocks.decideWebVoiceMode,
+  getSystemLoad: mocks.getSystemLoad,
   generateVoice: mocks.generateVoice,
   getVoiceUnavailability: mocks.getVoiceUnavailability,
   trackVoiceUsage: mocks.trackVoiceUsage,
@@ -407,6 +409,7 @@ describe("POST /api/chat", () => {
     mocks.syncPersonalSubscription.mockReset();
     mocks.isRoutineFeatureEnabled.mockReset();
     mocks.decideWebVoiceMode.mockReset();
+    mocks.getSystemLoad.mockReset().mockResolvedValue(1);
     mocks.getVoiceUnavailability.mockReset();
     mocks.loadTrustedRemoteMedia.mockReset();
     mocks.transcribeAudio.mockReset();
@@ -2354,6 +2357,12 @@ describe("POST /api/chat", () => {
 
   it("transcribes validated bytes from the canonical Blob URL before the AI flow", async () => {
     let streamArgs: Record<string, unknown> | undefined;
+    const load = Promise.resolve(0.9);
+    mocks.getSystemLoad.mockReturnValue(load);
+    mocks.transcribeAudio.mockImplementation(async () => {
+      expect(mocks.getSystemLoad).toHaveBeenCalledTimes(1);
+      return { text: "trascrizione del vocale" };
+    });
     mocks.streamChat.mockImplementation(
       async (args: Record<string, unknown>) => {
         streamArgs = args;
@@ -2396,6 +2405,9 @@ describe("POST /api/chat", () => {
     );
 
     expect(response.status).toBe(200);
+    expect(mocks.decideWebVoiceMode).toHaveBeenCalledWith(
+      expect.objectContaining({ systemLoad: load }),
+    );
     expect(streamArgs).toMatchObject({
       userMessage:
         "Trascrizione del messaggio vocale:\ntrascrizione del vocale",

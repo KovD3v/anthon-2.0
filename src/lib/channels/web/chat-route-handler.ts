@@ -45,7 +45,11 @@ import {
   resolveTechnicalMetricsVisibility,
 } from "@/lib/technical-metrics";
 import { transcribeAudio } from "@/lib/transcription";
-import { decideWebVoiceMode, getVoiceUnavailability } from "@/lib/voice";
+import {
+  decideWebVoiceMode,
+  getSystemLoad,
+  getVoiceUnavailability,
+} from "@/lib/voice";
 import { getVoicePlanConfig } from "@/lib/voice/config";
 import {
   getVoiceGenerationExpiry,
@@ -427,6 +431,21 @@ export async function handleWebChatPost(request: Request) {
           );
         }
 
+        const voicePlanConfig = getVoicePlanConfig(
+          subscriptionStatus,
+          user.role,
+          planId,
+          user.isGuest,
+          rateLimitResult.effectiveEntitlements?.modelTier,
+        );
+        const voiceEnabled = user.preferences?.voiceEnabled ?? true;
+        // A voice note is answered by voice, so its provider load is requested
+        // while the note is still being transcribed.
+        const voiceSystemLoad =
+          hadAudioAttachment && voicePlanConfig.enabled && voiceEnabled
+            ? getSystemLoad()
+            : undefined;
+
         let aiMessageParts: ChannelMessagePart[];
         let aiUserMessageText: string;
         let aiHasAudio: boolean;
@@ -491,13 +510,6 @@ export async function handleWebChatPost(request: Request) {
           }
         }
 
-        const voicePlanConfig = getVoicePlanConfig(
-          subscriptionStatus,
-          user.role,
-          planId,
-          user.isGuest,
-          rateLimitResult.effectiveEntitlements?.modelTier,
-        );
         const voiceDecision = await decideWebVoiceMode({
           userId: user.id,
           chatId,
@@ -506,10 +518,9 @@ export async function handleWebChatPost(request: Request) {
             role,
             content: text.slice(0, 500),
           })),
-          userPreferences: {
-            voiceEnabled: user.preferences?.voiceEnabled ?? true,
-          },
+          userPreferences: { voiceEnabled },
           planConfig: voicePlanConfig,
+          systemLoad: voiceSystemLoad,
           planId,
           hasAttachments: Boolean(hasAttachments),
           abortSignal: request.signal,

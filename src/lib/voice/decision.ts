@@ -245,6 +245,12 @@ export async function decideVoiceDelivery(
       explicitVoiceRequest,
     );
   }
+  const readHistory = () => getCadenceHistory(params, params.now ?? new Date());
+  // The history is read while a provider load is still pending. A known load
+  // can end the decision without it.
+  const pendingHistory =
+    typeof params.systemLoad === "number" ? undefined : readHistory();
+  pendingHistory?.catch(() => undefined);
   const systemLoad =
     typeof params.systemLoad === "function"
       ? await params.systemLoad()
@@ -262,7 +268,7 @@ export async function decideVoiceDelivery(
     );
   }
 
-  const history = await getCadenceHistory(params, params.now ?? new Date());
+  const history = await (pendingHistory ?? readHistory());
   if (history.voiceCountInPlanWindow >= params.planConfig.maxPerWindow) {
     return result(
       false,

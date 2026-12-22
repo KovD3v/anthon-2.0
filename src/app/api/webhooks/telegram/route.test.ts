@@ -1587,7 +1587,10 @@ describe("/api/webhooks/telegram", () => {
       characterCount: 21,
       costUsd: 0.00105,
     });
+    const load = Promise.resolve(0.9);
+    mocks.getSystemLoad.mockReturnValue(load);
     mocks.streamChat.mockImplementation(async ({ onFinish }) => {
+      expect(mocks.getSystemLoad).toHaveBeenCalledTimes(1);
       await onFinish?.({
         text: "risposta vocale",
         metrics: {
@@ -1646,6 +1649,7 @@ describe("/api/webhooks/telegram", () => {
       expect.objectContaining({
         userMessage: "mandami un vocale",
         assistantText: "risposta vocale",
+        systemLoad: load,
         channel: "TELEGRAM",
       }),
     );

@@ -123,6 +123,31 @@ describe("voice/decision", () => {
     },
   );
 
+  it("reads the cadence history while the provider load is pending", async () => {
+    const load = Promise.withResolvers<number>();
+    const decision = decideVoiceDelivery({
+      ...baseParams(),
+      systemLoad: load.promise,
+    });
+
+    expect(mocks.voiceCount).toHaveBeenCalled();
+    expect(mocks.messageFindMany).toHaveBeenCalled();
+    load.resolve(1);
+    await decision;
+  });
+
+  it("reports the provider state even when the overlapping history read fails", async () => {
+    mocks.voiceCount.mockRejectedValue(new Error("history unavailable"));
+
+    const decision = await decideVoiceDelivery({
+      ...baseParams(),
+      requestIntent: "VOICE",
+      systemLoad: () => Promise.resolve(0.04),
+    });
+
+    expect(decision.reason.code).toBe("PROVIDER_RED");
+  });
+
   it("enforces the hard rolling quota", async () => {
     mocks.voiceCount.mockResolvedValue(config.maxPerWindow);
 
