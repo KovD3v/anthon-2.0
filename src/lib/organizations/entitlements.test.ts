@@ -3,18 +3,12 @@ import { PERSONAL_PLAN_LIMITS } from "@/lib/limits/personal-limits";
 import { PLAN_CATALOG } from "@/lib/plans";
 
 const mocks = vi.hoisted(() => ({
-  findMany: vi.fn(),
-  organizationFindMany: vi.fn(),
+  queryRaw: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => ({
   prisma: {
-    organizationMembership: {
-      findMany: mocks.findMany,
-    },
-    organization: {
-      findMany: mocks.organizationFindMany,
-    },
+    $queryRaw: mocks.queryRaw,
   },
 }));
 
@@ -24,20 +18,24 @@ import {
 } from "./entitlements";
 
 function mockMemberships(
-  memberships: Array<{ organizationId: string; organization: object }>,
+  memberships: Array<{
+    organizationId: string;
+    organization: { name: string; contract: { basePlan: string } | null };
+  }>,
 ) {
-  mocks.findMany.mockResolvedValue(
-    memberships.map(({ organizationId }) => ({ organizationId })),
-  );
-  mocks.organizationFindMany.mockResolvedValue(
-    memberships.map(({ organization }) => organization),
+  mocks.queryRaw.mockResolvedValue(
+    memberships.map(({ organizationId, organization }) => ({
+      organizationId,
+      organizationName: organization.name,
+      contractId: organization.contract && `contract-${organizationId}`,
+      basePlan: organization.contract?.basePlan ?? null,
+    })),
   );
 }
 
 describe("organizations/entitlements", () => {
   beforeEach(() => {
-    mocks.findMany.mockReset();
-    mocks.organizationFindMany.mockReset();
+    mocks.queryRaw.mockReset();
   });
 
   it("compares model tiers in the expected direction", () => {
@@ -54,7 +52,7 @@ describe("organizations/entitlements", () => {
       planId: "basic",
     });
 
-    expect(mocks.findMany).not.toHaveBeenCalled();
+    expect(mocks.queryRaw).not.toHaveBeenCalled();
     expect(result).toEqual({
       plan: "ADMIN",
       limits: PERSONAL_PLAN_LIMITS.ADMIN,
@@ -80,7 +78,7 @@ describe("organizations/entitlements", () => {
       planId: "pro",
     });
 
-    expect(mocks.findMany).not.toHaveBeenCalled();
+    expect(mocks.queryRaw).not.toHaveBeenCalled();
     expect(result).toEqual({
       plan: "GUEST",
       limits: PERSONAL_PLAN_LIMITS.GUEST,
@@ -99,7 +97,7 @@ describe("organizations/entitlements", () => {
   });
 
   it("falls back to personal subscription when no active memberships exist", async () => {
-    mocks.findMany.mockResolvedValue([]);
+    mocks.queryRaw.mockResolvedValue([]);
 
     const result = await resolveEffectiveEntitlements({
       userId: "u3",
@@ -108,17 +106,10 @@ describe("organizations/entitlements", () => {
       userRole: "USER",
     });
 
-    expect(mocks.findMany).toHaveBeenCalledWith({
-      where: {
-        userId: "u3",
-        status: "ACTIVE",
-        organization: {
-          status: "ACTIVE",
-        },
-      },
-      select: { organizationId: true },
-    });
-    expect(mocks.organizationFindMany).not.toHaveBeenCalled();
+    expect(mocks.queryRaw).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      "u3",
+    );
     expect(result.sources[0]).toMatchObject({
       type: "personal",
       sourceId: "personal-subscription",
@@ -133,7 +124,6 @@ describe("organizations/entitlements", () => {
       {
         organizationId: "org-basic",
         organization: {
-          id: "org-basic",
           name: "Basic Org",
           contract: {
             basePlan: "BASIC",
@@ -143,7 +133,6 @@ describe("organizations/entitlements", () => {
       {
         organizationId: "org-pro",
         organization: {
-          id: "org-pro",
           name: "Pro Org",
           contract: {
             basePlan: "PRO",
@@ -158,11 +147,7 @@ describe("organizations/entitlements", () => {
       userRole: "USER",
     });
 
-    expect(mocks.organizationFindMany).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        where: { id: { in: ["org-basic", "org-pro"] } },
-      }),
-    );
+    expect(mocks.queryRaw).toHaveBeenCalledTimes(1);
     expect(result).toMatchObject({
       modelTier: "PRO",
       sources: [
@@ -181,7 +166,6 @@ describe("organizations/entitlements", () => {
       {
         organizationId: "org-z",
         organization: {
-          id: "org-z",
           name: "Zulu Org",
           contract: {
             basePlan: "BASIC",
@@ -191,7 +175,6 @@ describe("organizations/entitlements", () => {
       {
         organizationId: "org-a",
         organization: {
-          id: "org-a",
           name: "Alpha Org",
           contract: {
             basePlan: "BASIC",
@@ -215,7 +198,6 @@ describe("organizations/entitlements", () => {
       {
         organizationId: "org-1",
         organization: {
-          id: "org-1",
           name: "No Contract 1",
           contract: null,
         },
@@ -223,7 +205,6 @@ describe("organizations/entitlements", () => {
       {
         organizationId: "org-2",
         organization: {
-          id: "org-2",
           name: "No Contract 2",
           contract: null,
         },
