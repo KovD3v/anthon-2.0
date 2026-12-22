@@ -43,14 +43,13 @@ const hasNoSessionCookie = () =>
 
 /** Shows its children to guests without waiting for Clerk to download. */
 function SignedOut({ children }: { children: ReactNode }) {
-  const { isLoaded } = useAuth();
+  const { isLoaded, isSignedIn } = useAuth();
   const isGuest = useSyncExternalStore(
     subscribe,
     hasNoSessionCookie,
     getServerSnapshot,
   );
-  if (!isLoaded) return isGuest ? children : null;
-  return <Show when="signed-out">{children}</Show>;
+  return (isLoaded ? !isSignedIn : isGuest) ? children : null;
 }
 
 export function Navbar({ stripeBilling = false }: { stripeBilling?: boolean }) {
@@ -275,7 +274,7 @@ export function Navbar({ stripeBilling = false }: { stripeBilling?: boolean }) {
           <div
             id="menu-mobile"
             data-closing={!isMenuOpen}
-            className="mobile-menu overflow-hidden border-t border-border md:hidden"
+            className="mobile-menu grid overflow-hidden border-t border-border md:hidden"
           >
             <div className="min-h-0 overflow-hidden">
               <div className="space-y-4 rounded-b-2xl bg-background/95 p-3 backdrop-blur-3xl">

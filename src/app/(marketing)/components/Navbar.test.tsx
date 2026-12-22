@@ -60,6 +60,19 @@ describe("Navbar", () => {
     expect(mocks.preloadClerkUI).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps the same sign-in link when Clerk confirms a guest", () => {
+    setCookie("__client_uat=0");
+    const view = render(<Navbar />);
+    const link = signInLink();
+    link?.focus();
+
+    mocks.auth = { isLoaded: true, isSignedIn: false };
+    view.rerender(<Navbar />);
+
+    expect(signInLink()).toBe(link);
+    expect(document.activeElement).toBe(link);
+  });
+
   it("follows Clerk once it is ready", () => {
     mocks.auth = { isLoaded: true, isSignedIn: true };
     render(<Navbar />);

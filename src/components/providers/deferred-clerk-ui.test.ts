@@ -20,11 +20,11 @@ const constructed = vi.fn();
 const browser = globalThis as { __internal_ClerkUICtor?: unknown };
 
 function createUI() {
-  const clerk = { publishableKey: "pk_test", proxyUrl: "", domain: "" };
+  const clerk = { publishableKey: "pk_test", proxyUrl: "/__clerk" };
   return new DeferredClerkUI(
     () => clerk as never,
     () => null,
-    { nonce: "n" } as never,
+    { nonce: "n", proxyUrl: "" } as never,
     {} as never,
   );
 }
@@ -64,9 +64,11 @@ describe("DeferredClerkUI", () => {
 
     expect(loaded).toBe(controls);
     expect(controls.updateProps).toHaveBeenCalledExactlyOnceWith(props);
-    expect(mocks.loadClerkUIScript).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ publishableKey: "pk_test", nonce: "n" }),
-    );
+    expect(mocks.loadClerkUIScript).toHaveBeenCalledExactlyOnceWith({
+      publishableKey: "pk_test",
+      nonce: "n",
+      proxyUrl: "",
+    });
     expect(await ui.ensureMounted()).toBe(controls);
     expect(constructed).toHaveBeenCalledTimes(1);
   });

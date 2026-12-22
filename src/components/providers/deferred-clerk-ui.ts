@@ -46,12 +46,11 @@ export class DeferredClerkUI implements ClerkUIInstance {
 
   async #mount(options?: { preloadHint?: string }) {
     const [getClerk, , clerkOptions] = this.#args;
-    const { publishableKey, proxyUrl, domain } = getClerk();
+    // The options hold the address the provider uses for its scripts. Clerk's
+    // own `proxyUrl` can name a proxy this application does not have.
     await loadClerkUIScript({
       ...clerkOptions,
-      publishableKey,
-      proxyUrl,
-      domain,
+      publishableKey: getClerk().publishableKey,
     });
     const ClerkUI = (globalThis as WindowWithClerkUI).__internal_ClerkUICtor;
     if (!ClerkUI) throw new Error("Clerk UI loaded without its constructor");

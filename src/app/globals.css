@@ -285,7 +285,6 @@
   }
 
   .mobile-menu {
-    display: grid;
     grid-template-rows: 1fr;
     margin-top: 8px;
     transition:
