@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import { QueryProvider } from "@/components/providers/query-provider";
 import { requireAdmin } from "@/lib/auth";
 import { requireCompletedOnboardingPage } from "@/lib/onboarding/gate";
 import AdminLayoutClient from "./layout-client";
@@ -22,5 +23,9 @@ export default async function AdminLayout({
 
   requireCompletedOnboardingPage(user, "/admin");
 
-  return <AdminLayoutClient>{children}</AdminLayoutClient>;
+  return (
+    <QueryProvider>
+      <AdminLayoutClient>{children}</AdminLayoutClient>
+    </QueryProvider>
+  );
 }
