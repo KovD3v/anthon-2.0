@@ -1,6 +1,6 @@
 import { auth } from "@clerk/nextjs/server";
 import { redirect } from "next/navigation";
-
+import { ToastProvider } from "@/components/providers/toast-provider";
 import { PageWrapper } from "@/components/ui/page-wrapper";
 import { getAuthUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
@@ -54,12 +54,15 @@ export default async function ChannelsPage() {
   }));
 
   return (
-    <PageWrapper>
-      <ChannelsPageClient
-        connectedChannels={serializedChannels}
-        linkTokens={serializedTokens}
-        userCreatedAt={dbUser.createdAt.toISOString()}
-      />
-    </PageWrapper>
+    <>
+      <PageWrapper>
+        <ChannelsPageClient
+          connectedChannels={serializedChannels}
+          linkTokens={serializedTokens}
+          userCreatedAt={dbUser.createdAt.toISOString()}
+        />
+      </PageWrapper>
+      <ToastProvider />
+    </>
   );
 }

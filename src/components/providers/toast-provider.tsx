@@ -2,6 +2,10 @@
 
 import { Toaster } from "@/components/ui/sonner";
 
+/**
+ * Mount it in each route group or page that calls `toast`, not in the root
+ * layout: the public and sign-in pages show no toasts and would load its code.
+ */
 export function ToastProvider() {
   return (
     <Toaster

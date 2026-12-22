@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { connection } from "next/server";
 import { displayExtrabold } from "@/components/fonts/display-extrabold";
+import { ToastProvider } from "@/components/providers/toast-provider";
 import { getAuthUser } from "@/lib/auth";
 import { isStripeBilling } from "@/lib/billing/config";
 import { requireCompletedOnboardingPage } from "@/lib/onboarding/gate";
@@ -20,6 +21,7 @@ export default async function ProfilePage() {
   return (
     <div className={`contents ${displayExtrabold.variable}`}>
       <ProfileClient stripeBilling={isStripeBilling()} />
+      <ToastProvider />
     </div>
   );
 }

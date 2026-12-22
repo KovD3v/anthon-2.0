@@ -6,7 +6,6 @@ import { ClerkAppProvider } from "@/components/providers/clerk-app-provider";
 import { IdentifyUser } from "@/components/providers/identify-user";
 import { PwaServiceWorker } from "@/components/providers/pwa-service-worker";
 import { SessionTaskGuard } from "@/components/providers/session-task-guard";
-import { ToastProvider } from "@/components/providers/toast-provider";
 import "./globals.css";
 
 // `preload` applies to a whole next/font call, so each family is split: only the
@@ -92,7 +91,6 @@ export default function RootLayout({
               <SessionTaskGuard />
             </Suspense>
             {children}
-            <ToastProvider />
           </ThemeProvider>
         </ClerkAppProvider>
       </body>
