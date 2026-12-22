@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
   requireAdmin: vi.fn(),
   messageAggregate: vi.fn(),
   messageGroupBy: vi.fn(),
+  queryRaw: vi.fn(),
   voiceUsageAggregate: vi.fn(),
   getOperationCostBreakdown: vi.fn(),
 }));
@@ -18,6 +19,7 @@ vi.mock("@/lib/auth", () => ({
 
 vi.mock("@/lib/db", () => ({
   prisma: {
+    $queryRaw: mocks.queryRaw,
     message: {
       aggregate: mocks.messageAggregate,
       groupBy: mocks.messageGroupBy,
@@ -35,6 +37,7 @@ describe("GET /api/admin/costs", () => {
     mocks.requireAdmin.mockReset();
     mocks.messageAggregate.mockReset();
     mocks.messageGroupBy.mockReset();
+    mocks.queryRaw.mockReset();
     mocks.voiceUsageAggregate.mockReset();
     mocks.getOperationCostBreakdown.mockReset();
     mocks.getOperationCostBreakdown.mockResolvedValue({
@@ -51,25 +54,14 @@ describe("GET /api/admin/costs", () => {
         outputTokens: 3000,
       },
     });
-    mocks.messageGroupBy
-      .mockResolvedValueOnce([
-        { model: "gpt-4", _sum: { costUsd: 8 }, _count: 4 },
-        { model: "gpt-3.5", _sum: { costUsd: 4.5 }, _count: 6 },
-      ])
-      .mockResolvedValueOnce([
-        {
-          createdAt: new Date("2026-02-15T01:00:00.000Z"),
-          _sum: { costUsd: 1 },
-        },
-        {
-          createdAt: new Date("2026-02-15T05:00:00.000Z"),
-          _sum: { costUsd: 2 },
-        },
-        {
-          createdAt: new Date("2026-02-16T04:00:00.000Z"),
-          _sum: { costUsd: 3 },
-        },
-      ]);
+    mocks.messageGroupBy.mockResolvedValue([
+      { model: "gpt-4", _sum: { costUsd: 8 }, _count: 4 },
+      { model: "gpt-3.5", _sum: { costUsd: 4.5 }, _count: 6 },
+    ]);
+    mocks.queryRaw.mockResolvedValue([
+      { date: "2026-02-15", cost: 3 },
+      { date: "2026-02-16", cost: 3 },
+    ]);
     mocks.voiceUsageAggregate.mockResolvedValue({
       _sum: {
         costUsd: 1.25,

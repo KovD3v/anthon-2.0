@@ -2,8 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   userCount: vi.fn(),
-  messageCount: vi.fn(),
-  messageAggregate: vi.fn(),
   ragDocumentCount: vi.fn(),
   queryRaw: vi.fn(),
 }));
@@ -12,10 +10,6 @@ vi.mock("@/lib/db", () => ({
   prisma: {
     user: {
       count: mocks.userCount,
-    },
-    message: {
-      count: mocks.messageCount,
-      aggregate: mocks.messageAggregate,
     },
     ragDocument: {
       count: mocks.ragDocumentCount,
@@ -31,8 +25,6 @@ describe("admin", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-02-16T12:00:00.000Z"));
     mocks.userCount.mockReset();
-    mocks.messageCount.mockReset();
-    mocks.messageAggregate.mockReset();
     mocks.ragDocumentCount.mockReset();
     mocks.queryRaw.mockReset();
   });
@@ -55,10 +47,9 @@ describe("admin", () => {
   it("returns overview stats with rounded averages and period filters", async () => {
     const startDate = new Date("2026-02-01T00:00:00.000Z");
     mocks.userCount.mockResolvedValueOnce(100).mockResolvedValueOnce(20);
-    mocks.messageCount.mockResolvedValueOnce(1000).mockResolvedValueOnce(250);
-    mocks.messageAggregate.mockResolvedValue({
-      _sum: { costUsd: 12.3456789 },
-    });
+    mocks.queryRaw.mockResolvedValue([
+      { total: BigInt(1000), inPeriod: BigInt(250), costUsd: 12.3456789 },
+    ]);
     mocks.ragDocumentCount.mockResolvedValue(7);
 
     const result = await getOverviewStats(startDate);
@@ -67,17 +58,11 @@ describe("admin", () => {
     expect(mocks.userCount).toHaveBeenNthCalledWith(2, {
       where: { createdAt: { gte: startDate } },
     });
-    expect(mocks.messageCount).toHaveBeenNthCalledWith(1);
-    expect(mocks.messageCount).toHaveBeenNthCalledWith(2, {
-      where: { createdAt: { gte: startDate } },
-    });
-    expect(mocks.messageAggregate).toHaveBeenCalledWith({
-      _sum: { costUsd: true },
-      where: {
-        createdAt: { gte: startDate },
-        costUsd: { not: null },
-      },
-    });
+    expect(mocks.queryRaw).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      startDate,
+      startDate,
+    );
 
     expect(result).toEqual({
       totalUsers: 100,
@@ -94,20 +79,14 @@ describe("admin", () => {
 
   it("returns safe zeroed metrics when totals are empty", async () => {
     mocks.userCount.mockResolvedValueOnce(0).mockResolvedValueOnce(0);
-    mocks.messageCount.mockResolvedValueOnce(0).mockResolvedValueOnce(0);
-    mocks.messageAggregate.mockResolvedValue({
-      _sum: { costUsd: null },
-    });
+    mocks.queryRaw.mockResolvedValue([
+      { total: BigInt(0), inPeriod: BigInt(0), costUsd: null },
+    ]);
     mocks.ragDocumentCount.mockResolvedValue(0);
 
     const result = await getOverviewStats(null);
 
     expect(mocks.userCount).toHaveBeenNthCalledWith(2, { where: {} });
-    expect(mocks.messageCount).toHaveBeenNthCalledWith(2, { where: {} });
-    expect(mocks.messageAggregate).toHaveBeenCalledWith({
-      _sum: { costUsd: true },
-      where: { costUsd: { not: null } },
-    });
     expect(result.avgMessagesPerUser).toBe(0);
     expect(result.costPerUser).toBe(0);
     expect(result.totalCostUsd).toBe(0);
