@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   getAuthUser: vi.fn(),
   userFindUnique: vi.fn(),
+  profileFindUnique: vi.fn(),
   listActiveFacts: vi.fn(),
   updateCanonicalProfile: vi.fn(),
   invalidate: vi.fn(),
@@ -12,6 +13,7 @@ vi.mock("@/lib/auth", () => ({ getAuthUser: mocks.getAuthUser }));
 vi.mock("@/lib/db", () => ({
   prisma: {
     user: { findUnique: mocks.userFindUnique },
+    profile: { findUnique: mocks.profileFindUnique },
   },
 }));
 vi.mock("@/lib/ai/memory-facts", () => ({
@@ -40,14 +42,13 @@ describe("/api/coaching-context", () => {
       user: { id: "user-1" },
       error: null,
     });
-    mocks.userFindUnique.mockResolvedValue({
-      profile: {
-        age: 24,
-        occupation: "Studentessa di medicina",
-        sport: "Tennis",
-        goal: "Più fiducia",
-        experience: null,
-      },
+    mocks.userFindUnique.mockResolvedValue({ id: "user-1" });
+    mocks.profileFindUnique.mockResolvedValue({
+      age: 24,
+      occupation: "Studentessa di medicina",
+      sport: "Tennis",
+      goal: "Più fiducia",
+      experience: null,
     });
     mocks.listActiveFacts.mockResolvedValue({
       degraded: false,
@@ -93,6 +94,7 @@ describe("/api/coaching-context", () => {
       code: "ONBOARDING_REQUIRED",
     });
     expect(mocks.userFindUnique).not.toHaveBeenCalled();
+    expect(mocks.profileFindUnique).not.toHaveBeenCalled();
   });
 
   it("returns only user-facing profile and memory fields", async () => {
@@ -118,9 +120,8 @@ describe("/api/coaching-context", () => {
   });
 
   it("skips malformed memory values", async () => {
-    mocks.userFindUnique.mockResolvedValue({
-      profile: null,
-    });
+    mocks.userFindUnique.mockResolvedValue({ id: "user-1" });
+    mocks.profileFindUnique.mockResolvedValue(null);
     mocks.listActiveFacts.mockResolvedValue({ degraded: false, facts: [] });
 
     const response = await GET();

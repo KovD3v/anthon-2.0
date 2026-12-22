@@ -46,7 +46,6 @@ describe("GET /api/admin/users/[userId]", () => {
       profile: { name: "Test User" },
       preferences: { language: "IT" },
       subscription: { status: "ACTIVE", planName: "Basic" },
-      _count: { messages: 3 },
     });
 
     mocks.messageAggregate.mockResolvedValue({
@@ -133,11 +132,6 @@ describe("GET /api/admin/users/[userId]", () => {
         profile: true,
         preferences: true,
         subscription: true,
-        _count: {
-          select: {
-            messages: true,
-          },
-        },
       },
     });
     expect(mocks.messageAggregate).toHaveBeenCalledWith({
