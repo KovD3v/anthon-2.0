@@ -52,6 +52,7 @@ vi.mock("@/lib/logger", () => ({
 
 import {
   buildThreadContext,
+  loadThreadHistory,
   processThreadSummaryJob,
   safelyRefreshConversationThreadSummary,
   type ThreadSummaryJob,
@@ -194,6 +195,58 @@ describe("ai/thread-context", () => {
         take: 40,
       }),
     );
+  });
+
+  it("selects the same context from a wider preloaded read without reading again", async () => {
+    // A fresh read honours its row limit; the wider one returns more rows.
+    mocks.messageFindMany.mockImplementation(async ({ take }) =>
+      rows(120).reverse().slice(0, take),
+    );
+    mocks.summaryFindUnique.mockResolvedValue(snapshot());
+    const policy = {
+      includeSummary: false,
+      maxRawTurns: 2,
+      maxRawChars: 1_000,
+    };
+    const fresh = await buildThreadContext("thread-1", policy);
+    const preloaded = loadThreadHistory("thread-1", {
+      includeSummary: true,
+      maxRawTurns: 10,
+    });
+    mocks.messageFindMany.mockClear();
+    expect(
+      await buildThreadContext("thread-1", policy, undefined, preloaded),
+    ).toEqual(fresh);
+    expect(mocks.messageFindMany).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { includeSummary: true, maxRawTurns: 10 },
+    { includeSummary: false, maxRawTurns: 20 },
+  ])("reads again when the preloaded rows do not cover %o", async (needed) => {
+    const preloaded = loadThreadHistory("thread-1", {
+      includeSummary: false,
+      maxRawTurns: 10,
+    });
+    await buildThreadContext(
+      "thread-1",
+      { ...needed, maxRawChars: 1_000 },
+      "current",
+      preloaded,
+    );
+    expect(mocks.messageFindMany).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports a failed preloaded read instead of answering without history", async () => {
+    const failure = new Error("read failed");
+    await expect(
+      buildThreadContext(
+        "thread-1",
+        { includeSummary: false, maxRawTurns: 1, maxRawChars: 1_000 },
+        undefined,
+        Promise.reject(failure),
+      ),
+    ).rejects.toBe(failure);
   });
 
   it("includes a valid summary preceding raw messages with the same timestamp", async () => {

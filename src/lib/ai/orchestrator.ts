@@ -62,6 +62,7 @@ import {
   type AiGenerationTelemetryContext,
   captureAiGenerationMetadata,
 } from "@/lib/ai/telemetry";
+import type { ThreadHistory } from "@/lib/ai/thread-context";
 import { ToolOutcomeTracker } from "@/lib/ai/tool-outcomes";
 import { resolveToolPolicy, type ToolPolicy } from "@/lib/ai/tool-policy";
 import { redactToolCalls, type SafeToolCall } from "@/lib/ai/tool-privacy";
@@ -444,6 +445,8 @@ interface StreamChatOptions {
   skipConversationHistory?: boolean;
   conversationThreadId?: string;
   userMessageId?: string;
+  /** History rows of this thread, already being read by the caller. */
+  threadHistory?: Promise<ThreadHistory>;
   pendingMemoryApproval?: PendingMemoryApproval;
   inputOrigin?: "text" | "transcribed_voice" | "direct_media";
   resolvedMemoryTarget?: string | null;
@@ -1588,6 +1591,7 @@ export async function streamChat({
   skipConversationHistory = false,
   conversationThreadId,
   userMessageId,
+  threadHistory,
   pendingMemoryApproval,
   inputOrigin: requestedInputOrigin,
   resolvedMemoryTarget = null,
@@ -1770,6 +1774,7 @@ export async function streamChat({
                     maxRawChars: turnPlan.history.maxRawChars,
                   },
                   userMessageId,
+                  threadHistory,
                 );
                 return context.messages;
               }
@@ -2461,7 +2466,6 @@ export async function streamChat({
         totalTokens?: number;
       };
     }) => {
-      await Promise.all(costTasks);
       const meteredUsage = totalUsage ?? usage;
       const selectedProvider = extractSelectedProvider(
         providerMetadata as Record<string, unknown>,
@@ -2547,6 +2551,9 @@ export async function streamChat({
           memoryRecallDecision,
         });
       }
+      // Cost counters start at each step end and never reject. Persistence
+      // overlaps them; callers without waitUntil still see them recorded.
+      await Promise.all(costTasks);
     },
     onStepEnd: (step: StepResult<ToolSet>) => {
       const stepFinishedAt = Date.now();

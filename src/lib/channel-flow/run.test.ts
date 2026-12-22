@@ -9,6 +9,11 @@ const mocks = vi.hoisted(() => ({
   getImmediatelyAttributableApproval: vi.fn(),
   mightResolvePendingMemoryApproval: vi.fn(),
   resolveExactMemoryDeleteTarget: vi.fn(),
+  loadThreadHistory: vi.fn(),
+}));
+
+vi.mock("@/lib/ai/thread-context", () => ({
+  loadThreadHistory: mocks.loadThreadHistory,
 }));
 
 vi.mock("@/lib/ai/orchestrator", () => ({
@@ -127,6 +132,8 @@ describe("channel-flow/run", () => {
     mocks.getImmediatelyAttributableApproval.mockReset();
     mocks.mightResolvePendingMemoryApproval.mockReset();
     mocks.resolveExactMemoryDeleteTarget.mockReset();
+    mocks.loadThreadHistory.mockReset();
+    mocks.loadThreadHistory.mockResolvedValue({ recentMessages: [] });
     mocks.reserveAiUsage.mockResolvedValue(undefined);
     mocks.releaseAiUsageReservation.mockResolvedValue(true);
     mocks.reconcileAiUsageForRecovery.mockResolvedValue({ charged: true });
@@ -251,6 +258,195 @@ describe("channel-flow/run", () => {
     expect(mocks.persistAssistantOutput).toHaveBeenCalledWith(
       expect.objectContaining({ traceCollector }),
     );
+  });
+
+  it.each([
+    ["approval", mocks.getImmediatelyAttributableApproval],
+    ["delete target", mocks.resolveExactMemoryDeleteTarget],
+  ])(
+    "releases the reservation when the memory %s lookup fails",
+    async (_name, lookup) => {
+      const failure = new Error("memory lookup failed");
+      lookup.mockRejectedValue(failure);
+      mocks.reserveAiUsage.mockResolvedValue({
+        allowed: true,
+        reservationId: "reservation-1",
+        claimToken: "claim-1",
+      });
+
+      await expect(
+        runChannelFlow({
+          channel: "WEB",
+          userId: "user-1",
+          conversationThreadId: "thread-1",
+          userMessageId: "inbound-1",
+          userMessageText: "salvalo",
+          parts: [{ type: "text", text: "salvalo" }],
+          rateLimit: {
+            allowed: true,
+            effectiveEntitlements: {
+              plan: "BASIC",
+              modelTier: "BASIC",
+              uploadLimits: { maxUploadsPerDay: 1, maxUploadBytesPerDay: 1 },
+              limits: {
+                maxRequestsPerDay: 10,
+                maxInputTokensPerDay: 1_000,
+                maxOutputTokensPerDay: 1_000,
+                maxCostPerDay: 1,
+                maxContextMessages: 20,
+              },
+              sources: [],
+            },
+          },
+          options: {
+            allowAttachments: false,
+            allowMemoryExtraction: true,
+            allowVoiceOutput: false,
+          },
+          execution: { mode: "stream" },
+        }),
+      ).rejects.toBe(failure);
+
+      expect(mocks.releaseAiUsageReservation).toHaveBeenCalledExactlyOnceWith({
+        reservationId: "reservation-1",
+        claimToken: "claim-1",
+        userId: "user-1",
+      });
+      expect(mocks.streamChat).not.toHaveBeenCalled();
+    },
+  );
+
+  describe("history read overlapping the reservation", () => {
+    const granted = {
+      allowed: true,
+      reservationId: "reservation-1",
+      claimToken: "claim-1",
+    };
+    const runTurn = (overrides: { isGuest?: boolean; skip?: boolean } = {}) =>
+      runChannelFlow({
+        channel: "WEB",
+        userId: "user-1",
+        conversationThreadId: "thread-1",
+        userMessageId: "inbound-1",
+        userMessageText: "ciao",
+        parts: [{ type: "text", text: "ciao" }],
+        rateLimit: {
+          allowed: true,
+          effectiveEntitlements: {
+            plan: "BASIC",
+            modelTier: "BASIC",
+            uploadLimits: { maxUploadsPerDay: 1, maxUploadBytesPerDay: 1 },
+            limits: {
+              maxRequestsPerDay: 10,
+              maxInputTokensPerDay: 1_000,
+              maxOutputTokensPerDay: 1_000,
+              maxCostPerDay: 1,
+              maxContextMessages: 20,
+            },
+            sources: [],
+          },
+        },
+        options: {
+          allowAttachments: false,
+          allowMemoryExtraction: false,
+          allowVoiceOutput: false,
+        },
+        ai: {
+          planId: "basic",
+          userRole: "USER",
+          isGuest: overrides.isGuest ?? false,
+          skipConversationHistory: overrides.skip ?? false,
+        },
+        execution: { mode: "stream" },
+      });
+    const lockThen = (outcome: () => unknown) =>
+      mocks.reserveAiUsage.mockImplementation(async ({ onUserLocked }) => {
+        expect(mocks.loadThreadHistory).not.toHaveBeenCalled();
+        onUserLocked?.();
+        return outcome();
+      });
+
+    it.each([
+      [false, { includeSummary: true, maxRawTurns: 10 }],
+      [true, { includeSummary: false, maxRawTurns: 2 }],
+    ])(
+      "starts at the user lock and hands the read over (guest: %s)",
+      async (isGuest, scope) => {
+        const history = Promise.resolve({ recentMessages: [] });
+        mocks.loadThreadHistory.mockReturnValue(history);
+        lockThen(() => granted);
+        mocks.streamChat.mockResolvedValue({});
+
+        await runTurn({ isGuest });
+
+        expect(mocks.loadThreadHistory).toHaveBeenCalledExactlyOnceWith(
+          "thread-1",
+          scope,
+          "inbound-1",
+        );
+        expect(mocks.streamChat.mock.calls[0]?.[0].threadHistory).toBe(history);
+      },
+    );
+
+    it("reads nothing when the turn skips its history", async () => {
+      lockThen(() => granted);
+      mocks.streamChat.mockResolvedValue({});
+
+      await runTurn({ skip: true });
+
+      expect(mocks.loadThreadHistory).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [
+        "denied",
+        () => ({ allowed: false, reason: "Daily limit", retryable: false }),
+      ],
+      [
+        "failed",
+        () => {
+          throw new Error("reservation failed");
+        },
+      ],
+    ])(
+      "leaves no unhandled rejection when the reservation is %s",
+      async (_name, outcome) => {
+        const unhandled = vi.fn();
+        process.on("unhandledRejection", unhandled);
+        try {
+          mocks.loadThreadHistory.mockRejectedValue(
+            new Error("history failed"),
+          );
+          lockThen(outcome);
+
+          await runTurn().catch(() => undefined);
+          await new Promise((resolve) => setTimeout(resolve, 0));
+
+          expect(mocks.loadThreadHistory).toHaveBeenCalledOnce();
+          expect(unhandled).not.toHaveBeenCalled();
+          expect(mocks.streamChat).not.toHaveBeenCalled();
+        } finally {
+          process.off("unhandledRejection", unhandled);
+        }
+      },
+    );
+
+    it("releases the reservation when the history read fails", async () => {
+      const failure = new Error("history failed");
+      mocks.loadThreadHistory.mockRejectedValue(failure);
+      lockThen(() => granted);
+      mocks.streamChat.mockImplementation(async ({ threadHistory }) => {
+        await threadHistory;
+      });
+
+      await expect(runTurn()).rejects.toBe(failure);
+
+      expect(mocks.releaseAiUsageReservation).toHaveBeenCalledExactlyOnceWith({
+        reservationId: "reservation-1",
+        claimToken: "claim-1",
+        userId: "user-1",
+      });
+    });
   });
 
   it("records the atomic usage reservation separately from the limit check", async () => {

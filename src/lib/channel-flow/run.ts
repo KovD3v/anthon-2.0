@@ -16,6 +16,7 @@ import {
 import type { MemoryRecallDecision } from "@/lib/ai/memory-recall-release";
 import { resolveExactMemoryDeleteTarget } from "@/lib/ai/memory-target";
 import { streamChat } from "@/lib/ai/orchestrator";
+import { loadThreadHistory, type ThreadHistory } from "@/lib/ai/thread-context";
 import { createToolStreamRedactor } from "@/lib/ai/tool-privacy";
 import { freezeTurnDecision, type TurnDecision } from "@/lib/ai/turn-decision";
 import { serializeSafeTurnDecision } from "@/lib/ai/turn-decision-metadata";
@@ -455,13 +456,38 @@ export async function runChannelFlow(
 
   const reservationEntitlements = ctx.rateLimit.effectiveEntitlements;
   let usageReservation: Awaited<ReturnType<typeof reserveAiUsage>> | undefined;
+  let threadHistory: Promise<ThreadHistory> | undefined;
   if (ctx.userMessageId && reservationEntitlements) {
     const requestKey = ctx.userMessageId;
+    const { conversationThreadId } = ctx;
+    const startThreadHistory =
+      conversationThreadId && !ctx.ai?.skipConversationHistory
+        ? () => {
+            threadHistory = loadThreadHistory(
+              conversationThreadId,
+              {
+                includeSummary: !isGuest,
+                maxRawTurns: isGuest
+                  ? 2
+                  : Math.max(
+                      1,
+                      Math.floor(
+                        reservationEntitlements.limits.maxContextMessages / 2,
+                      ),
+                    ),
+              },
+              requestKey,
+            );
+            // A denied, replayed or failed reservation never awaits it.
+            threadHistory.catch(() => undefined);
+          }
+        : undefined;
     const reserve = () =>
       reserveAiUsage({
         userId: ctx.userId,
         requestKey,
         limits: reservationEntitlements.limits,
+        ...(startThreadHistory ? { onUserLocked: startThreadHistory } : {}),
       });
     usageReservation = ctx.execution?.traceCollector
       ? await ctx.execution.traceCollector.measure("usage_reservation", reserve)
@@ -773,33 +799,40 @@ export async function runChannelFlow(
     requestAbortSignal?.removeEventListener("abort", forwardRequestAbort);
 
   const memoryAvailable = !isGuest && memoryEnabled;
-  const [pendingMemoryApproval, resolvedMemoryTarget] = await Promise.all([
-    memoryAvailable &&
-    ctx.conversationThreadId &&
-    ctx.userMessageId &&
-    mightResolvePendingMemoryApproval(ctx.userMessageText)
-      ? getImmediatelyAttributableApproval({
-          userId: ctx.userId,
-          conversationId: ctx.conversationThreadId,
-          currentUserMessageId: ctx.userMessageId,
-        })
-      : Promise.resolve(null),
-    memoryAvailable
-      ? resolveExactMemoryDeleteTarget({
-          userId: ctx.userId,
-          userMessage: ctx.userMessageText,
-          conversationThreadId: ctx.conversationThreadId,
-          currentUserMessageId: ctx.userMessageId,
-        })
-      : Promise.resolve(null),
-  ]);
+  const loadMemoryTargets = () =>
+    Promise.all([
+      memoryAvailable &&
+      ctx.conversationThreadId &&
+      ctx.userMessageId &&
+      mightResolvePendingMemoryApproval(ctx.userMessageText)
+        ? getImmediatelyAttributableApproval({
+            userId: ctx.userId,
+            conversationId: ctx.conversationThreadId,
+            currentUserMessageId: ctx.userMessageId,
+          })
+        : Promise.resolve(null),
+      memoryAvailable
+        ? resolveExactMemoryDeleteTarget({
+            userId: ctx.userId,
+            userMessage: ctx.userMessageText,
+            conversationThreadId: ctx.conversationThreadId,
+            currentUserMessageId: ctx.userMessageId,
+          })
+        : Promise.resolve(null),
+    ]);
+  let pendingMemoryApproval: Awaited<ReturnType<typeof loadMemoryTargets>>[0];
+  let resolvedMemoryTarget: string | null;
 
   const startStreamChat = async () => {
+    // A retry reads the history again instead of reusing an early failure.
+    const preloadedHistory = threadHistory;
+    threadHistory = undefined;
     const result = await streamChat({
       userId: ctx.userId,
       chatId: ctx.chatId,
       conversationThreadId: ctx.conversationThreadId,
       userMessageId: ctx.userMessageId,
+      ...(preloadedHistory ? { threadHistory: preloadedHistory } : {}),
       ...(pendingMemoryApproval ? { pendingMemoryApproval } : {}),
       resolvedMemoryTarget,
       userMessage: ctx.userMessageText,
@@ -905,6 +938,7 @@ export async function runChannelFlow(
 
   let streamResult: Awaited<ReturnType<typeof streamChat>>;
   try {
+    [pendingMemoryApproval, resolvedMemoryTarget] = await loadMemoryTargets();
     streamResult = await startStreamChat();
   } catch (error) {
     detachRequestAbort();

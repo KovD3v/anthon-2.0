@@ -83,22 +83,25 @@ export type ThreadContext = {
   summaryMessageId?: string;
 };
 
-export async function buildThreadContext(
-  conversationThreadId: string,
-  policy: ThreadContextPolicy,
-  excludeMessageId?: string,
-): Promise<ThreadContext> {
-  if (policy.maxRawTurns <= 0 || policy.maxRawChars <= 0) {
-    return {
-      messages: [],
-      includedMessageIds: [],
-      rawTurnCount: 0,
-      rawChars: 0,
-    };
-  }
+type ThreadHistoryScope = Pick<
+  ThreadContextPolicy,
+  "includeSummary" | "maxRawTurns"
+>;
 
+export type ThreadHistory = Awaited<ReturnType<typeof loadThreadHistory>>;
+
+function historyRowLimit(maxRawTurns: number) {
+  return Math.max(maxRawTurns * 8, 40);
+}
+
+/** The rows buildThreadContext selects from, newest first. */
+export async function loadThreadHistory(
+  conversationThreadId: string,
+  scope: ThreadHistoryScope,
+  excludeMessageId?: string,
+) {
   const [summary, recentMessages] = await Promise.all([
-    policy.includeSummary
+    scope.includeSummary
       ? prisma.conversationThreadSummary.findUnique({
           where: {
             conversationThreadId,
@@ -120,10 +123,44 @@ export async function buildThreadContext(
         ...(excludeMessageId ? { id: { not: excludeMessageId } } : {}),
       },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      take: Math.max(policy.maxRawTurns * 8, 40),
+      take: historyRowLimit(scope.maxRawTurns),
       select: messageSelect,
     }),
   ]);
+  return { scope, summary, recentMessages };
+}
+
+/**
+ * `preloaded` must come from the same thread and exclusion. It is used only
+ * when it covers the policy, and is cut to what a fresh read would return.
+ */
+export async function buildThreadContext(
+  conversationThreadId: string,
+  policy: ThreadContextPolicy,
+  excludeMessageId?: string,
+  preloaded?: Promise<ThreadHistory>,
+): Promise<ThreadContext> {
+  if (policy.maxRawTurns <= 0 || policy.maxRawChars <= 0) {
+    return {
+      messages: [],
+      includedMessageIds: [],
+      rawTurnCount: 0,
+      rawChars: 0,
+    };
+  }
+
+  const early = await preloaded;
+  const history =
+    early &&
+    early.scope.maxRawTurns >= policy.maxRawTurns &&
+    (early.scope.includeSummary || !policy.includeSummary)
+      ? early
+      : await loadThreadHistory(conversationThreadId, policy, excludeMessageId);
+  const summary = policy.includeSummary ? history.summary : null;
+  const recentMessages = history.recentMessages.slice(
+    0,
+    historyRowLimit(policy.maxRawTurns),
+  );
 
   const turns = toCompleteTurns(recentMessages.reverse());
   const selected = selectRecentTurns(turns, policy);
