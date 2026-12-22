@@ -207,13 +207,16 @@ test("preserves the visible row while loading an older page", async ({
     await responseGate;
     await route.continue();
   });
-  await scroll.evaluate((node) => {
-    node.scrollTop = 40;
-    node.dispatchEvent(new Event("scroll"));
-  });
-  await expect(
-    page.getByText("Carico i messaggi precedenti...", { exact: true }),
-  ).toBeVisible();
+  // The page can be on screen before it reacts, so scroll until it does.
+  await expect(async () => {
+    await scroll.evaluate((node) => {
+      node.scrollTop = 40;
+      node.dispatchEvent(new Event("scroll"));
+    });
+    await expect(
+      page.getByText("Carico i messaggi precedenti...", { exact: true }),
+    ).toBeVisible({ timeout: 500 });
+  }).toPass();
   const anchor = await scroll.evaluate((node) => {
     const top = node.getBoundingClientRect().top;
     const row = [
