@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { useConfirm } from "@/hooks/use-confirm";
 import {
+  type ChatUIMessage,
   convertToUIMessages,
   extractTextFromParts,
   hasPendingVoiceGeneration,
@@ -378,6 +379,31 @@ export function ChatConversationClient({
     },
     [chatData.isOwner, chatData.visibility, isGuest, releaseClientTrace],
   );
+  /**
+   * A message sent again after its old version left the server. The AI SDK
+   * reports a failed request only through `onError` and `onFinish`.
+   */
+  const resentMessageRef = useRef<{
+    id: string;
+    text: string;
+    error?: Error;
+  } | null>(null);
+  const giveBackIfLost = (
+    { id, text, error }: NonNullable<typeof resentMessageRef.current>,
+    serverMessages: ChatUIMessage[] | null,
+  ) => {
+    // Without an answer from the server, trust how the request ended.
+    const isStored = serverMessages
+      ? serverMessages.some(
+          (message) => message.id === id || message.clientMessageId === id,
+        )
+      : !error;
+    if (isStored) return;
+    returnToComposer(text, undefined);
+    if (error && !isExpectedChatRejection(error, isGuest)) {
+      toast.error("Invio messaggio fallito");
+    }
+  };
   const inputWarmup = useMemo(
     () => createChatInputWarmup({ chatId }),
     [chatId],
@@ -433,11 +459,14 @@ export function ChatConversationClient({
       const submittedAdaptation = submittedRoutineAdaptationRef.current;
       submittedRoutineAdaptationRef.current = null;
       setIsResponseSettling(false);
+      const resent = resentMessageRef.current;
+      resentMessageRef.current = null;
 
       // The streamed response is already visible. Reconcile persisted chat
       // data in the background so a slow refresh does not extend the loading
       // state or block the next interaction.
       void refreshChatData().then((newMessages) => {
+        if (resent) giveBackIfLost(resent, newMessages);
         if (!newMessages) {
           if (completedClientMessageId) {
             releaseClientTrace(completedClientMessageId, { abandon: true });
@@ -488,7 +517,8 @@ export function ChatConversationClient({
         }
       });
     },
-    onError: () => {
+    onError: (error) => {
+      if (resentMessageRef.current) resentMessageRef.current.error = error;
       setIsAssistantReasoning(false);
       const clientMessageId = activeClientTraceIdRef.current;
       if (clientMessageId) {
@@ -1310,12 +1340,33 @@ export function ChatConversationClient({
 
   /**
    * The server deletes a message with everything after it, so a message sent
-   * before a pending deletion ends would disappear too.
+   * before a pending deletion ends would disappear too. Its sender is in flight
+   * before it waits here, which keeps a new deletion from starting.
    */
-  const settlePendingDeletion = async () => {
-    const deleted = await pendingDeletionRef.current?.();
-    // The visitor has already read that the deletion failed.
-    if (deleted === false) throw new MessageNotSentError();
+  const settlePendingDeletions = async (
+    orStopped: ReturnType<typeof createStoppableWait>,
+  ) => {
+    while (pendingDeletionRef.current) {
+      const deleted = await orStopped(pendingDeletionRef.current());
+      // The visitor has already read that the deletion failed.
+      if (!deleted) throw new MessageNotSentError();
+    }
+  };
+
+  const setSubmitInFlight = (inFlight: boolean) => {
+    submitInFlightRef.current = inFlight;
+    setIsSubmitInFlight(inFlight);
+  };
+
+  const stopWaitingRef = useRef<(() => void) | null>(null);
+  /** Ends with a rejection what a message waits for, when Stop is pressed. */
+  const createStoppableWait = () => {
+    const stopped = new Promise<never>((_, reject) => {
+      stopWaitingRef.current = () => reject(new MessageNotSentError());
+    });
+    // Stop can come while nothing waits.
+    stopped.catch(() => {});
+    return <T,>(work: Promise<T>) => Promise.race([work, stopped]);
   };
 
   const handleSubmit = async (
@@ -1331,11 +1382,11 @@ export function ChatConversationClient({
       return;
     }
 
-    submitInFlightRef.current = true;
+    setSubmitInFlight(true);
+    const orStopped = createStoppableWait();
     if (status === "error") {
       clearError();
     }
-    setIsSubmitInFlight(true);
     setIsResponseSettling(true);
     setIsAssistantReasoning(false);
     // A recording is sent alone. The composer hides a draft that waits behind
@@ -1382,7 +1433,7 @@ export function ChatConversationClient({
         });
       }
       if (!isRecording) setInput("");
-      await settlePendingDeletion();
+      await settlePendingDeletions(orStopped);
       clientMessageId = isGuest ? undefined : createWebClientMessageId();
       if (clientMessageId) beginClientTrace(clientMessageId);
       await sendMessage({
@@ -1410,8 +1461,7 @@ export function ChatConversationClient({
       reportClientError(error, { source: "chat.send_message" });
       toast.error("Invio messaggio fallito");
     } finally {
-      submitInFlightRef.current = false;
-      setIsSubmitInFlight(false);
+      setSubmitInFlight(false);
     }
   };
 
@@ -1426,7 +1476,15 @@ export function ChatConversationClient({
     });
 
     if (!confirmed) return;
-    if ((await pendingDeletionRef.current?.()) === false) return;
+    while (pendingDeletionRef.current) {
+      if (!(await pendingDeletionRef.current())) return;
+      // A message waited for the same deletion. It leaves now, and this
+      // deletion would take it away.
+      if (submitInFlightRef.current) {
+        toast.error("Messaggio non eliminato: c’è un invio in corso");
+        return;
+      }
+    }
 
     const restore = () => {
       setMessages(streamingMessages);
@@ -1504,7 +1562,8 @@ export function ChatConversationClient({
     if (!editingMessageId || !editContent.trim() || submitInFlightRef.current) {
       return;
     }
-    submitInFlightRef.current = true;
+    setSubmitInFlight(true);
+    const orStopped = createStoppableWait();
     const newContent = editContent.trim();
     const editedMessageId = editingMessageId;
     const previousMessages = streamingMessages.slice(
@@ -1512,11 +1571,13 @@ export function ChatConversationClient({
       streamingMessages.findIndex(({ id }) => id === editedMessageId),
     );
 
+    let isOldMessageDeleted = false;
+
     try {
       // The server deletes the old message, so first make sure the new one can
       // be sent.
-      await chatEngine.load();
-      await settlePendingDeletion();
+      await orStopped(chatEngine.load());
+      await settlePendingDeletions(orStopped);
       const response = await fetch("/api/chat/messages", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
@@ -1527,16 +1588,21 @@ export function ChatConversationClient({
       });
 
       if (response.ok) {
+        isOldMessageDeleted = true;
         setEditingMessageId(null);
         setEditContent("");
-        setMessages((await refreshChatData()) ?? previousMessages);
+        setMessages(previousMessages);
+        const refreshedMessages = await orStopped(refreshChatData());
+        if (refreshedMessages) setMessages(refreshedMessages);
         beginClientTrace(editedMessageId);
+        resentMessageRef.current = { id: editedMessageId, text: newContent };
         // A new message: the server has just deleted the one it replaces.
         sendMessage({
           id: editedMessageId,
           role: "user",
           parts: [{ type: "text", text: newContent }],
         }).catch((error) => {
+          resentMessageRef.current = null;
           releaseClientTrace(editedMessageId, { abandon: true });
           returnToComposer(newContent, undefined);
           if (isExpectedChatRejection(error, isGuest)) return;
@@ -1547,15 +1613,14 @@ export function ChatConversationClient({
         toast.error("Impossibile modificare il messaggio");
       }
     } catch (err) {
+      if (isOldMessageDeleted) returnToComposer(newContent, undefined);
       if (err instanceof MessageNotSentError) return;
       reportClientError(err, { source: "chat.edit_message" });
       toast.error("Impossibile modificare il messaggio");
     } finally {
-      submitInFlightRef.current = false;
+      setSubmitInFlight(false);
     }
   };
-
-  const stopRegenerationRef = useRef<(() => void) | null>(null);
 
   const handleRegenerate = async () => {
     if (
@@ -1585,18 +1650,17 @@ export function ChatConversationClient({
     );
     if (userMessageIndex === -1) return;
 
-    if (pendingDeletionRef.current) {
-      const deleted = await pendingDeletionRef.current();
-      if (!deleted || submitInFlightRef.current) return;
+    setSubmitInFlight(true);
+    const orStopped = createStoppableWait();
+    try {
+      await settlePendingDeletions(orStopped);
+    } catch {
+      setSubmitInFlight(false);
+      return;
     }
 
     const previousMessages = streamingMessages;
     let deleteSucceeded = false;
-    const stopped = new Promise<never>((_, reject) => {
-      stopRegenerationRef.current = () => reject(new MessageNotSentError());
-    });
-    submitInFlightRef.current = true;
-    setIsSubmitInFlight(true);
     setIsResponseSettling(true);
     setIsRegenerating(true);
     if (status === "error") {
@@ -1610,7 +1674,7 @@ export function ChatConversationClient({
 
     try {
       // The delete is final, so first make sure the prompt can be sent again.
-      await Promise.race([chatEngine.load(), stopped]);
+      await orStopped(chatEngine.load());
       const response = await fetch(
         `${apiBase}/chat/messages?id=${userMessage.id}`,
         {
@@ -1624,6 +1688,7 @@ export function ChatConversationClient({
       }
       deleteSucceeded = true;
       beginClientTrace(userMessage.id);
+      resentMessageRef.current = { id: userMessage.id, text: userText };
       await sendMessage({
         id: userMessage.id,
         role: "user",
@@ -1635,6 +1700,8 @@ export function ChatConversationClient({
       if (!deleteSucceeded) {
         setMessages(previousMessages);
       } else {
+        resentMessageRef.current = null;
+        returnToComposer(userText, undefined);
         const refreshedMessages = await refreshChatData();
         if (refreshedMessages) {
           setMessages(refreshedMessages);
@@ -1648,8 +1715,7 @@ export function ChatConversationClient({
       reportClientError(err, { source: "chat.regenerate" });
       toast.error("Impossibile rigenerare la risposta");
     } finally {
-      submitInFlightRef.current = false;
-      setIsSubmitInFlight(false);
+      setSubmitInFlight(false);
       setIsRegenerating(false);
     }
   };
@@ -1822,7 +1888,7 @@ export function ChatConversationClient({
         onSubmit={handleSubmit}
         isLoading={isLoading}
         onStop={() => {
-          stopRegenerationRef.current?.();
+          stopWaitingRef.current?.();
           stop();
           setIsResponseSettling(false);
         }}

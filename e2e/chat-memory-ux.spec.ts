@@ -227,6 +227,37 @@ test("replaces an edited message and answers it", async ({ page }) => {
   ).toBe(0);
 });
 
+test("gives back an edited message when the connection fails", async ({
+  page,
+}) => {
+  const { chat, sourceId } = await seedChat();
+  await authenticateE2EPage(page);
+  await page.goto(`/chat/${chat.id}`);
+  const row = page
+    .locator("[data-message-key]")
+    .filter({ hasText: "Messaggio 69." });
+  await row.getByRole("button", { name: "Altre azioni sul messaggio" }).click();
+  await page.getByRole("menuitem", { name: "Modifica messaggio" }).click();
+  await page
+    .getByRole("textbox", { name: "Modifica messaggio" })
+    .fill("Domanda corretta");
+  await page.route("**/api/chat", (route) => route.abort(), { times: 1 });
+  await page.getByRole("button", { name: "Salva", exact: true }).click();
+
+  // The old message is already gone, so the new text must not get lost.
+  const composer = page.getByRole("textbox", { name: "Scrivi un messaggio" });
+  await expect(composer).toHaveValue("Domanda corretta");
+  expect(await prisma.message.count({ where: { id: sourceId } })).toBe(0);
+
+  await page.getByRole("button", { name: "Invia messaggio" }).click();
+  const conversation = page.getByRole("main");
+  await expect(conversation.getByText("Risposta E2E completata.")).toBeVisible({
+    timeout: 20_000,
+  });
+  await page.reload();
+  await expect(conversation.getByText("Domanda corretta")).toHaveCount(1);
+});
+
 test("deletes a message even when the visitor opens another section", async ({
   page,
   isMobile,

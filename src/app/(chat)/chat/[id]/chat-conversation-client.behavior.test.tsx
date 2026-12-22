@@ -1629,6 +1629,87 @@ describe("ChatConversationClient pagination and recovery", () => {
     );
   });
 
+  /** What the AI SDK does when a request ends: it never rejects the send. */
+  function endRequest(error?: Error) {
+    const chatOptions = mocks.captureChatOptions.mock.calls.at(-1)?.[0] as {
+      onError: (error: Error) => void;
+      onFinish: () => void;
+    };
+    if (error) chatOptions.onError(error);
+    chatOptions.onFinish();
+  }
+
+  it.each([
+    {
+      name: "gives back an edit that the server never received",
+      actions: ["Modifica", "Salva modifica"],
+      error: new TypeError("fetch failed"),
+      stored: [],
+      composer: "Domanda nuova",
+    },
+    {
+      name: "gives back a prompt that could not be regenerated",
+      actions: ["Rigenera"],
+      error: new TypeError("fetch failed"),
+      stored: [],
+      composer: "Domanda nuova",
+    },
+    {
+      name: "gives back an edit when the server cannot be reached at all",
+      actions: ["Modifica", "Salva modifica"],
+      error: new TypeError("fetch failed"),
+      stored: null,
+      composer: "Domanda nuova",
+    },
+    {
+      name: "does not repeat an edit whose answer failed after it was stored",
+      actions: ["Modifica", "Salva modifica"],
+      error: new Error("stream interrupted"),
+      stored: [
+        {
+          ...initialChatData.messages[0],
+          id: "stored-user",
+          clientMessageId: "user-new",
+        },
+      ],
+      composer: "",
+    },
+    {
+      name: "does not repeat an answered edit when the chat cannot be read again",
+      actions: ["Modifica", "Salva modifica"],
+      error: undefined,
+      stored: null,
+      composer: "",
+    },
+  ])("$name", async ({ actions, error, stored, composer }) => {
+    let isSent = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        if (init?.method) return new Response(null, { status: 204 });
+        if (isSent && !stored) throw new TypeError("fetch failed");
+        return Response.json({ ...initialChatData, messages: stored ?? [] });
+      }),
+    );
+    mocks.sendMessage.mockImplementationOnce(async () => {
+      isSent = true;
+      endRequest(error);
+    });
+    const user = userEvent.setup();
+    renderConversation();
+
+    for (const name of actions) {
+      await user.click(screen.getByRole("button", { name }));
+    }
+
+    await waitFor(() => expect(mocks.sendMessage).toHaveBeenCalledOnce());
+    await act(async () => {});
+    expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe(
+      composer,
+    );
+    expect(mocks.toastError).toHaveBeenCalledTimes(composer ? 1 : 0);
+  });
+
   it("releases delete and regenerate interactions after rejected requests", async () => {
     const fetchMock = vi.fn().mockRejectedValue(new Error("offline"));
     vi.stubGlobal("fetch", fetchMock);
@@ -1794,6 +1875,125 @@ describe("ChatConversationClient pagination and recovery", () => {
       expect.objectContaining({ id: "user-new" }),
       expect.objectContaining({ id: "assistant-new" }),
     ]);
+  });
+
+  /** Opens a conversation whose first deletion lasts until `end`. */
+  async function startSlowDeletion() {
+    const deletion = deferredResponse();
+    const order: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        if (init?.method !== "DELETE") return Response.json(initialChatData);
+        order.push("delete");
+        return order.length === 1
+          ? deletion.promise
+          : new Response(null, { status: 204 });
+      }),
+    );
+    mocks.sendMessage.mockImplementationOnce(async () => {
+      order.push("send");
+    });
+    const user = userEvent.setup();
+    renderConversation();
+    const buttons = {
+      delete: screen.getByRole("button", { name: "Elimina" }),
+      send: screen.getByRole("button", { name: "Invia test" }),
+      regenerate: screen.getByRole("button", { name: "Rigenera" }),
+    };
+    await user.click(buttons.delete);
+    await user.type(screen.getByRole("textbox"), "Domanda corretta");
+    vi.useFakeTimers();
+    return {
+      order,
+      click: (name: keyof typeof buttons) =>
+        act(async () => buttons[name].click()),
+      end: () =>
+        act(async () => deletion.resolve(new Response(null, { status: 204 }))),
+      passUndoTime: () => act(async () => vi.advanceTimersByTimeAsync(10_000)),
+    };
+  }
+
+  it.each([
+    { waiting: ["send", "delete"], order: ["delete", "send"] },
+    { waiting: ["delete", "send"], order: ["delete", "send"] },
+    // A regeneration deletes the prompt that it sends again.
+    { waiting: ["regenerate", "delete"], order: ["delete", "delete", "send"] },
+    { waiting: ["delete", "regenerate"], order: ["delete", "delete", "send"] },
+  ] as const)(
+    "does not delete a message that waited with a second deletion: $waiting",
+    async ({ waiting, order }) => {
+      const slowDeletion = await startSlowDeletion();
+      for (const name of waiting) await slowDeletion.click(name);
+      await slowDeletion.end();
+      await slowDeletion.passUndoTime();
+
+      expect(slowDeletion.order).toEqual(order);
+      expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith(
+        "Messaggio non eliminato: c’è un invio in corso",
+      );
+    },
+  );
+
+  it("ends all the deletions that waited for a slow one before the next message", async () => {
+    const slowDeletion = await startSlowDeletion();
+    await slowDeletion.click("delete");
+    await slowDeletion.click("delete");
+    await slowDeletion.end();
+    // The last one can still be undone.
+    expect(slowDeletion.order).toEqual(["delete", "delete"]);
+
+    await slowDeletion.click("send");
+    await slowDeletion.passUndoTime();
+    expect(slowDeletion.order).toEqual(["delete", "delete", "delete", "send"]);
+  });
+
+  it("gives back a message that is stopped while it waits for a deletion", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockReturnValue(new Promise(() => {})));
+    const user = userEvent.setup();
+    renderConversation();
+
+    await user.click(screen.getByRole("button", { name: "Elimina" }));
+    const composer = screen.getByRole<HTMLTextAreaElement>("textbox");
+    await user.type(composer, "Domanda corretta");
+    const send = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Invia test",
+    });
+    await user.click(send);
+    expect(send.disabled).toBe(true);
+    await user.click(screen.getByRole("button", { name: "Ferma test" }));
+
+    expect(composer.value).toBe("Domanda corretta");
+    expect(send.disabled).toBe(false);
+    expect(mocks.sendMessage).not.toHaveBeenCalled();
+    expect(mocks.toastError).not.toHaveBeenCalled();
+  });
+
+  it("keeps the composer busy during an edit, and gives the text back when it is stopped", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(new Response(null, { status: 204 }))
+        .mockReturnValue(new Promise(() => {})),
+    );
+    const user = userEvent.setup();
+    renderConversation();
+    const send = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Invia test",
+    });
+
+    await user.click(screen.getByRole("button", { name: "Modifica" }));
+    await user.click(screen.getByRole("button", { name: "Salva modifica" }));
+    expect(send.disabled).toBe(true);
+    await user.click(screen.getByRole("button", { name: "Ferma test" }));
+
+    expect(send.disabled).toBe(false);
+    expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe(
+      "Domanda nuova",
+    );
+    expect(mocks.sendMessage).not.toHaveBeenCalled();
+    expect(mocks.toastError).not.toHaveBeenCalled();
   });
 
   it("keeps the old answer when a regeneration is stopped while its code loads", async () => {

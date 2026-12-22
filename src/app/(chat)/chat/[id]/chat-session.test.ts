@@ -260,6 +260,33 @@ describe("ChatSession", () => {
     expect(session.state.error).toBeUndefined();
   });
 
+  it.each([
+    ["the network fails", () => Promise.reject(new TypeError("fetch failed"))],
+    [
+      "the server refuses it",
+      async () => new Response("errore", { status: 500 }),
+    ],
+  ])(
+    "resolves a send when %s, after reporting the error and then the end",
+    async (_reason, respond) => {
+      fetchMock.mockImplementation(respond);
+      const calls: string[] = [];
+      const { engine, session } = createSession([], {
+        onError: () => calls.push("error"),
+        onFinish: () => calls.push("finish"),
+      });
+      await engine.arrive();
+
+      await expect(
+        session.sendMessage(userMessage("web-1", "Domanda")),
+      ).resolves.toBeUndefined();
+
+      expect(calls).toEqual(["error", "finish"]);
+      expect(session.state.status).toBe("error");
+      expect(session.state.messages.map(({ id }) => id)).toEqual(["web-1"]);
+    },
+  );
+
   it("uses the profiled endpoint and the collector of a signed-in user", async () => {
     const getTraceCollector = vi.fn();
     const { engine, session } = createSession([], {
