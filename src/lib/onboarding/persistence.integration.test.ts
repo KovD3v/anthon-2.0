@@ -2,8 +2,11 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { prisma } from "@/lib/db";
 import { createUser, resetIntegrationDb } from "@/test/integration/factories";
 import {
+  applyOnboardingAnswer,
+  editOnboardingField,
   getOnboardingSessionDto,
   OnboardingAlreadyCompleteError,
+  OnboardingStepStaleError,
 } from "./persistence";
 
 describe("getOnboardingSessionDto", () => {
@@ -38,5 +41,56 @@ describe("getOnboardingSessionDto", () => {
     await expect(getOnboardingSessionDto(user.id)).rejects.toThrow(
       OnboardingAlreadyCompleteError,
     );
+  });
+});
+
+describe("concurrent onboarding changes", () => {
+  beforeEach(resetIntegrationDb);
+
+  const skipStep = (userId: string, expectedStep: number) =>
+    applyOnboardingAnswer({
+      userId,
+      expectedStep,
+      userText: "Preferisco non dirlo",
+      skip: true,
+      requestId: crypto.randomUUID(),
+    });
+
+  it.each([
+    {
+      name: "another answer",
+      change: (userId: string) => skipStep(userId, 1),
+      messagesAdded: 2,
+    },
+    {
+      name: "an edit",
+      change: (userId: string) =>
+        editOnboardingField({ userId, field: "name" }),
+      messagesAdded: 1,
+    },
+  ])("never loses a saved answer to $name", async (other) => {
+    for (let round = 0; round < 10; round += 1) {
+      const user = await createUser();
+      await getOnboardingSessionDto(user.id);
+      const before = await skipStep(user.id, 0);
+
+      const [answer, change] = await Promise.allSettled([
+        skipStep(user.id, 1),
+        other.change(user.id),
+      ]);
+      const after = await getOnboardingSessionDto(user.id);
+
+      const accepted = [answer, change].map((result) => {
+        if (result.status === "fulfilled") return true;
+        expect(result.reason).toBeInstanceOf(OnboardingStepStaleError);
+        return false;
+      });
+      expect(accepted).toContain(true);
+      expect(after.messages).toHaveLength(
+        before.messages.length +
+          (accepted[0] ? 2 : 0) +
+          (accepted[1] ? other.messagesAdded : 0),
+      );
+    }
   });
 });

@@ -1,6 +1,9 @@
 import { badRequest, serverError } from "@/lib/api/responses";
 import { getOnboardingApiUser } from "@/lib/onboarding/api";
-import { editOnboardingField } from "@/lib/onboarding/persistence";
+import {
+  editOnboardingField,
+  OnboardingStepStaleError,
+} from "@/lib/onboarding/persistence";
 import { onboardingEditSchema } from "@/lib/onboarding/schemas";
 
 export async function POST(request: Request) {
@@ -21,7 +24,10 @@ export async function POST(request: Request) {
         field: parsed.data.field,
       }),
     );
-  } catch {
+  } catch (error) {
+    if (error instanceof OnboardingStepStaleError) {
+      return Response.json({ code: "ONBOARDING_STEP_STALE" }, { status: 409 });
+    }
     return serverError("Impossibile modificare il campo");
   }
 }
