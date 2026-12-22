@@ -187,7 +187,8 @@ async function getSharedChatUncached(
 
   const mappedMessages: ChatMessage[] = messagesToReturn.map((m) => {
     const voiceReasonCode = getVoiceReasonCode(m.metadata);
-    const modelComparisonCanonical = isModelComparisonCanonical(m.metadata);
+    const modelComparisonCanonical =
+      getModelComparisonPairId(m.metadata) !== undefined;
     const usage = canReceiveTechnicalMetrics
       ? buildTechnicalUsage(m, {
           includeDiagnostics:
@@ -256,7 +257,7 @@ async function getSharedChatUncached(
   for (const pair of unresolvedComparisons) {
     // The two reads overlap, so the vote may have arrived between them.
     const isAnswered = messagesToReturn.some(
-      (message) => message.sourceInboundMessageId === pair.sourceMessageId,
+      (message) => getModelComparisonPairId(message.metadata) === pair.id,
     );
     if (isAnswered) continue;
     const responseByVariant = new Map(
@@ -512,11 +513,11 @@ function getVoiceReasonCode(metadata: unknown): string | undefined {
   return typeof reasonCode === "string" ? reasonCode : undefined;
 }
 
-function isModelComparisonCanonical(metadata: unknown): boolean {
-  return Boolean(
-    metadata &&
-      typeof metadata === "object" &&
-      typeof (metadata as { modelComparisonPairId?: unknown })
-        .modelComparisonPairId === "string",
-  );
+/** Set on the answer that `resolveModelComparison` keeps after the vote. */
+function getModelComparisonPairId(metadata: unknown): string | undefined {
+  if (!metadata || typeof metadata !== "object") return undefined;
+
+  const pairId = (metadata as { modelComparisonPairId?: unknown })
+    .modelComparisonPairId;
+  return typeof pairId === "string" ? pairId : undefined;
 }

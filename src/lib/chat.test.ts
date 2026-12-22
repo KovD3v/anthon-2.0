@@ -1254,7 +1254,12 @@ describe("lib/chat", () => {
     mockPrivateChat();
     mockViewerReads(mocks, { role: "USER", isGuest: true });
     mockMessageReads(mocks, [
-      answerFixture({ id: "m2", sourceInboundMessageId: questionFixture.id }),
+      // The answer that `resolveModelComparisonPair` writes after the vote.
+      answerFixture({
+        id: "m2",
+        sourceInboundMessageId: null,
+        metadata: { modelComparisonPairId: "pair-1" },
+      }),
       questionFixture,
     ]);
     mocks.modelExperimentPairFindMany.mockResolvedValue([
