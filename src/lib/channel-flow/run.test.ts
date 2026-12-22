@@ -12,8 +12,11 @@ const mocks = vi.hoisted(() => ({
   loadThreadHistory: vi.fn(),
 }));
 
+// A mock marks the promise it returns as handled. The wrapper returns its own,
+// so a rejection nobody awaits still surfaces.
 vi.mock("@/lib/ai/thread-context", () => ({
-  loadThreadHistory: mocks.loadThreadHistory,
+  loadThreadHistory: async (...args: unknown[]) =>
+    mocks.loadThreadHistory(...args),
 }));
 
 vi.mock("@/lib/ai/orchestrator", () => ({
@@ -372,8 +375,8 @@ describe("channel-flow/run", () => {
     ])(
       "starts at the user lock and hands the read over (guest: %s)",
       async (isGuest, scope) => {
-        const history = Promise.resolve({ recentMessages: [] });
-        mocks.loadThreadHistory.mockReturnValue(history);
+        const history = { recentMessages: [] };
+        mocks.loadThreadHistory.mockResolvedValue(history);
         lockThen(() => granted);
         mocks.streamChat.mockResolvedValue({});
 
@@ -384,7 +387,9 @@ describe("channel-flow/run", () => {
           scope,
           "inbound-1",
         );
-        expect(mocks.streamChat.mock.calls[0]?.[0].threadHistory).toBe(history);
+        expect(await mocks.streamChat.mock.calls[0]?.[0].threadHistory).toBe(
+          history,
+        );
       },
     );
 
