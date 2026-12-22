@@ -192,6 +192,77 @@ test("keeps text typed while a send later fails", async ({ page }) => {
   await expect(input).toHaveValue("Bozza da conservare");
 });
 
+test("replaces an edited message and answers it", async ({ page }) => {
+  const { chat, sourceId, assistantId } = await seedChat();
+  await authenticateE2EPage(page);
+  await page.goto(`/chat/${chat.id}`);
+  const row = page
+    .locator("[data-message-key]")
+    .filter({ hasText: "Messaggio 69." });
+  await row.getByRole("button", { name: "Altre azioni sul messaggio" }).click();
+  await page.getByRole("menuitem", { name: "Modifica messaggio" }).click();
+  await page
+    .getByRole("textbox", { name: "Modifica messaggio" })
+    .fill("Domanda corretta");
+  await page.getByRole("button", { name: "Salva", exact: true }).click();
+
+  const conversation = page.getByRole("main");
+  await expect(conversation.getByText("Risposta E2E completata.")).toBeVisible({
+    timeout: 20_000,
+  });
+  await expect(conversation.getByText("Domanda corretta")).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Invia messaggio" }),
+  ).toBeVisible();
+
+  await page.reload();
+  await expect(
+    conversation.getByText("Risposta E2E completata."),
+  ).toBeVisible();
+  await expect(conversation.getByText("Domanda corretta")).toBeVisible();
+  expect(
+    await prisma.message.count({
+      where: { id: { in: [sourceId, assistantId] } },
+    }),
+  ).toBe(0);
+});
+
+test("deletes a message even when the visitor opens another section", async ({
+  page,
+  isMobile,
+}) => {
+  const { chat, sourceId, assistantId } = await seedChat();
+  await authenticateE2EPage(page);
+  await page.goto(`/chat/${chat.id}`);
+  const row = page
+    .locator("[data-message-key]")
+    .filter({ hasText: "Messaggio 69." });
+  await row.getByRole("button", { name: "Altre azioni sul messaggio" }).click();
+  await page.getByRole("menuitem", { name: "Elimina messaggio" }).click();
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "Elimina" })
+    .click();
+  await expect(page.getByText("Messaggio eliminato")).toBeVisible();
+
+  if (isMobile) {
+    await page.getByRole("button", { name: "Apri la barra laterale" }).click();
+  }
+  await page.locator('[aria-controls="account-navigation-menu"]').click();
+  await page.getByRole("menuitem", { name: "Assistenza" }).click();
+  await expect(page).toHaveURL(/\/help$/);
+
+  await expect
+    .poll(
+      () =>
+        prisma.message.count({
+          where: { id: { in: [sourceId, assistantId] } },
+        }),
+      { timeout: 15_000 },
+    )
+    .toBe(0);
+});
+
 test("preserves the visible row while loading an older page", async ({
   page,
 }) => {
