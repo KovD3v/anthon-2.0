@@ -157,7 +157,6 @@ interface ChatContextType {
   ) => Promise<string | null>;
   deleteChat: (id: string) => Promise<boolean>;
   refreshChats: () => Promise<void>;
-  preFetchChat: (id: string) => Promise<void>;
   getCachedChat: (id: string) => ChatData | null;
   navigateToChat: (id: string) => void;
   renameChat: (id: string, newTitle: string) => Promise<boolean>;
@@ -314,7 +313,6 @@ interface SidebarContentsProps {
   onCreate: (options?: CreateChatOptions) => Promise<string | null>;
   onSearch?: () => void;
   onRename: (id: string, newTitle: string) => Promise<boolean>;
-  onPreFetch: (id: string) => void;
   onClose: () => void;
   isGuest: boolean;
   routineCollection: RoutineCollectionState;
@@ -335,7 +333,6 @@ function SidebarContents({
   onCreate,
   onSearch,
   onRename,
-  onPreFetch,
   onClose,
   isGuest,
   routineCollection,
@@ -363,7 +360,6 @@ function SidebarContents({
           onSelect={onSelect}
           onCreate={onCreate}
           onRename={onRename}
-          onPreFetch={onPreFetch}
         />
       </div>
       {!isGuest &&
@@ -831,7 +827,6 @@ export function LayoutClient({
 
   // Chat data cache for avoiding redundant API calls
   const chatCacheRef = useRef<Map<string, ChatData>>(new Map());
-  const preFetchingIdsRef = useRef<Set<string>>(new Set());
   const createChatPromiseRef = useRef<Promise<string | null> | null>(null);
   const pendingInitialMessagesRef = useRef<Map<string, string>>(new Map());
   const pendingInitialAttachmentsRef = useRef<Map<string, AttachmentData[]>>(
@@ -841,7 +836,6 @@ export function LayoutClient({
     Map<string, PendingRoutineChatContext>
   >(new Map());
   const chatViewportRef = useRef<HTMLDivElement>(null);
-  const MAX_CACHE_SIZE = 20;
 
   // Get current chat ID from pathname
   const currentChatId = pathname?.split("/chat/")?.[1] || null;
@@ -873,37 +867,6 @@ export function LayoutClient({
       }
     } catch (error) {
       reportClientError(error, { source: "chat.fetch_chats" });
-    }
-  }
-
-  // Pre-fetch chat data on hover
-  async function preFetchChat(id: string) {
-    router.prefetch(`/chat/${id}`);
-
-    if (chatCacheRef.current.has(id) || preFetchingIdsRef.current.has(id)) {
-      return;
-    }
-
-    preFetchingIdsRef.current.add(id);
-
-    try {
-      const response = await fetch(`${apiBase}/chats/${id}`);
-      if (response.ok) {
-        const data = await response.json();
-
-        if (chatCacheRef.current.size >= MAX_CACHE_SIZE) {
-          const firstKey = chatCacheRef.current.keys().next().value;
-          if (firstKey) {
-            chatCacheRef.current.delete(firstKey);
-          }
-        }
-
-        chatCacheRef.current.set(id, data);
-      }
-    } catch {
-      // prefetch failures are non-critical; suppress noise
-    } finally {
-      preFetchingIdsRef.current.delete(id);
     }
   }
 
@@ -1186,7 +1149,6 @@ export function LayoutClient({
         createRoutineChat,
         deleteChat,
         refreshChats,
-        preFetchChat,
         getCachedChat,
         navigateToChat,
         renameChat,
@@ -1269,7 +1231,6 @@ export function LayoutClient({
                 onCreate={createChat}
                 onSearch={user ? () => setIsSearchOpen(true) : undefined}
                 onRename={renameChat}
-                onPreFetch={preFetchChat}
                 onClose={() => setIsMobileSidebarOpen(false)}
                 isGuest={isGuest}
                 routineCollection={routineCollection}
@@ -1306,7 +1267,6 @@ export function LayoutClient({
               onCreate={createChat}
               onSearch={user ? () => setIsSearchOpen(true) : undefined}
               onRename={renameChat}
-              onPreFetch={preFetchChat}
               onClose={() => setIsDesktopSidebarOpen(false)}
               isGuest={isGuest}
               routineCollection={routineCollection}

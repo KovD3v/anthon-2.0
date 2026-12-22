@@ -45,7 +45,6 @@ function renderChatList(chats: ComponentProps<typeof ChatList>["chats"]) {
       onSelect={vi.fn()}
       onCreate={vi.fn()}
       onRename={vi.fn(async () => true)}
-      onPreFetch={vi.fn()}
     />,
   );
 }

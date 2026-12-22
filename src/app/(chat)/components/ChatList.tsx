@@ -20,7 +20,6 @@ interface ChatListProps {
   onSelect: (id: string) => void;
   onCreate: () => void;
   onRename: (id: string, newTitle: string) => Promise<boolean>;
-  onPreFetch: (id: string) => void;
 }
 
 export function ChatList({
@@ -33,7 +32,6 @@ export function ChatList({
   onSelect,
   onCreate,
   onRename,
-  onPreFetch,
 }: ChatListProps) {
   const createChatButton = getCreateChatButtonState({
     isCreating: isCreatingChat,
@@ -109,7 +107,6 @@ export function ChatList({
                             isDeleting={deletingChatId === chat.id}
                             onDelete={() => onDelete(chat.id)}
                             onClick={() => onSelect(chat.id)}
-                            onPreFetch={() => onPreFetch(chat.id)}
                             onRename={(newTitle) => onRename(chat.id, newTitle)}
                           />
                         ))}
@@ -132,7 +129,6 @@ function ChatItem({
   isDeleting,
   onDelete,
   onClick,
-  onPreFetch,
   onRename,
 }: {
   chat: SidebarChat;
@@ -140,7 +136,6 @@ function ChatItem({
   isDeleting: boolean;
   onDelete: () => void;
   onClick: () => void;
-  onPreFetch: () => void;
   onRename: (newTitle: string) => Promise<boolean>;
 }) {
   const [showActions, setShowActions] = useState(false);
@@ -148,12 +143,6 @@ function ChatItem({
   const [renameValue, setRenameValue] = useState(chat.title);
   const [isSavingRename, setIsSavingRename] = useState(false);
   const shouldReduceMotion = useReducedMotion();
-
-  const handleMouseEnter = () => {
-    setShowActions(true);
-    // Pre-fetch chat data on hover
-    onPreFetch();
-  };
 
   const handleRename = async () => {
     if (!renameValue.trim() || renameValue === chat.title) {
@@ -201,7 +190,7 @@ function ChatItem({
       }}
       transition={{ duration: duration.fast, ease: ease.out }}
       className="group relative list-none"
-      onMouseEnter={handleMouseEnter}
+      onMouseEnter={() => setShowActions(true)}
       onMouseLeave={() => setShowActions(false)}
       onTouchEnd={handleTouchEnd}
     >
@@ -209,7 +198,6 @@ function ChatItem({
       <Link
         href={`/chat/${chat.id}`}
         data-testid={`chat-link-${chat.id}`}
-        prefetch={true}
         onClick={onClick}
         className={`flex w-full items-center gap-2 rounded-xl px-3 py-3 sm:py-2.5 text-sm transition-[background-color,color,box-shadow,transform] active:scale-[0.98] ${
           isActive
