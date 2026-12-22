@@ -6,6 +6,15 @@ const mocks = vi.hoisted(() => ({
   chatFindFirst: vi.fn(),
   userFindUnique: vi.fn(),
   messageFindMany: vi.fn(),
+  preferencesFindUnique: vi.fn(),
+  subscriptionFindUnique: vi.fn(),
+  attachmentFindMany: vi.fn(),
+  memoryRevisionFindMany: vi.fn(),
+  voiceGenerationJobFindMany: vi.fn(),
+  messageMetricsFindMany: vi.fn(),
+  routineFindUnique: vi.fn(),
+  modelExperimentResponseFindMany: vi.fn(),
+  modelExperimentParticipantFindMany: vi.fn(),
   routineFindMany: vi.fn(),
   modelExperimentPairFindMany: vi.fn(),
   resolveEffectiveEntitlements: vi.fn(),
@@ -34,10 +43,23 @@ vi.mock("@/lib/db", () => ({
     },
     routine: {
       findMany: mocks.routineFindMany,
+      findUnique: mocks.routineFindUnique,
     },
     modelExperimentPair: {
       findMany: mocks.modelExperimentPairFindMany,
     },
+    modelExperimentResponse: {
+      findMany: mocks.modelExperimentResponseFindMany,
+    },
+    modelExperimentParticipant: {
+      findMany: mocks.modelExperimentParticipantFindMany,
+    },
+    preferences: { findUnique: mocks.preferencesFindUnique },
+    subscription: { findUnique: mocks.subscriptionFindUnique },
+    attachment: { findMany: mocks.attachmentFindMany },
+    memoryRevision: { findMany: mocks.memoryRevisionFindMany },
+    voiceGenerationJob: { findMany: mocks.voiceGenerationJobFindMany },
+    messageMetrics: { findMany: mocks.messageMetricsFindMany },
   },
 }));
 
@@ -49,6 +71,7 @@ vi.mock("@/lib/voice", () => ({
   getVoicePlanConfig: mocks.getVoicePlanConfig,
 }));
 
+import { mockMessageReads, mockViewerReads } from "@/test/chat-read-mocks";
 import { getSharedChat, getSharedChats, getSharedChatWithRetry } from "./chat";
 import { PlanResolutionError } from "./plans";
 
@@ -65,6 +88,49 @@ const clientTraceFixture = {
   milestones: { requestStartedMs: 0 },
 };
 
+const traceMetrics = {
+  serverTrace: serverTraceFixture,
+  clientTrace: clientTraceFixture,
+};
+const questionFixture = {
+  id: "m1",
+  clientMessageId: null,
+  sourceInboundMessageId: null,
+  role: "USER",
+  parts: [{ type: "text", text: "Domanda" }],
+  createdAt: new Date("2026-08-08T10:01:00.000Z"),
+  model: null,
+  ragUsed: null,
+  toolCalls: null,
+  feedback: null,
+  metadata: null,
+};
+
+function answerFixture(overrides: Record<string, unknown> = {}) {
+  return {
+    ...questionFixture,
+    id: "m2",
+    role: "ASSISTANT",
+    parts: [{ type: "text", text: "Risposta" }],
+    createdAt: new Date("2026-08-08T10:02:00.000Z"),
+    model: "model-a",
+    inputTokens: 1,
+    outputTokens: 2,
+    ...overrides,
+  };
+}
+
+function mockPrivateChat() {
+  mocks.chatFindFirst.mockResolvedValue({
+    id: "chat-1",
+    title: "Session",
+    visibility: "PRIVATE",
+    userId: "user-1",
+    createdAt: new Date("2026-08-08T10:00:00.000Z"),
+    updatedAt: new Date("2026-08-08T10:00:00.000Z"),
+  });
+}
+
 describe("lib/chat", () => {
   beforeEach(() => {
     mocks.unstableCache.mockReset();
@@ -74,6 +140,9 @@ describe("lib/chat", () => {
     mocks.messageFindMany.mockReset();
     mocks.routineFindMany.mockReset();
     mocks.routineFindMany.mockResolvedValue([]);
+    mocks.memoryRevisionFindMany.mockResolvedValue([]);
+    mockMessageReads(mocks, []);
+    mockViewerReads(mocks, null);
     mocks.modelExperimentPairFindMany.mockReset();
     mocks.modelExperimentPairFindMany.mockResolvedValue([]);
     mocks.resolveEffectiveEntitlements.mockReset();
@@ -125,7 +194,7 @@ describe("lib/chat", () => {
         createdAt: true,
         updatedAt: true,
         _count: {
-          select: { messages: true },
+          select: { messages: { where: { chat: { userId: "user-1" } } } },
         },
       },
     });
@@ -153,7 +222,7 @@ describe("lib/chat", () => {
 
   it("getSharedChat returns null when chat is inaccessible", async () => {
     mocks.chatFindFirst.mockResolvedValue(null);
-    mocks.userFindUnique.mockResolvedValue(null);
+    mockViewerReads(mocks, null);
 
     const result = await getSharedChat("chat-missing", "user-1");
 
@@ -172,10 +241,9 @@ describe("lib/chat", () => {
       createdAt: new Date("2026-08-25T20:00:00.000Z"),
       updatedAt: new Date("2026-08-25T20:05:00.000Z"),
       routineContextMode: null,
-      routineContextRoutine: null,
-      messages: [{ id: "message-before-onboarding" }],
+      routineContextRoutineId: null,
     });
-    mocks.userFindUnique.mockResolvedValue({
+    mockViewerReads(mocks, {
       role: "USER",
       isGuest: false,
       preferences: { voiceEnabled: true, showTechnicalMetrics: false },
@@ -184,11 +252,11 @@ describe("lib/chat", () => {
     mocks.resolveEffectiveEntitlements.mockRejectedValue(
       new PlanResolutionError("PAID_ACCESS_REQUIRED"),
     );
-    mocks.messageFindMany.mockResolvedValue([
+    mockMessageReads(mocks, [
       {
         id: "message-before-onboarding",
         clientMessageId: null,
-        sourceInboundMessage: null,
+        sourceInboundMessageId: null,
         role: "USER",
         parts: [{ type: "text", text: "Obiettivo salvato" }],
         createdAt: new Date("2026-08-25T20:04:00.000Z"),
@@ -222,9 +290,8 @@ describe("lib/chat", () => {
       userId: "user-invalid-plan",
       createdAt: new Date("2026-08-25T20:00:00.000Z"),
       updatedAt: new Date("2026-08-25T20:05:00.000Z"),
-      messages: [],
     });
-    mocks.userFindUnique.mockResolvedValue({
+    mockViewerReads(mocks, {
       role: "USER",
       isGuest: false,
       preferences: null,
@@ -250,10 +317,9 @@ describe("lib/chat", () => {
       userId: "owner-1",
       createdAt: new Date("2026-02-14T12:00:00.000Z"),
       updatedAt: new Date("2026-02-17T12:00:00.000Z"),
-      _count: { messages: 21 },
     });
-    mocks.userFindUnique.mockResolvedValue(null);
-    mocks.messageFindMany.mockResolvedValue([]);
+    mockViewerReads(mocks, null);
+    mockMessageReads(mocks, []);
 
     await getSharedChat("chat-long", "viewer-1");
 
@@ -274,10 +340,9 @@ describe("lib/chat", () => {
         createdAt: new Date("2026-08-09T10:00:00.000Z"),
         updatedAt: new Date("2026-08-09T10:00:00.000Z"),
         routineContextMode: null,
-        routineContextRoutine: null,
-        _count: { messages: 0 },
+        routineContextRoutineId: null,
       });
-      mocks.userFindUnique.mockResolvedValue(null);
+      mockViewerReads(mocks, null);
 
       const resultPromise = getSharedChatWithRetry("chat-new", "user-1");
       await vi.advanceTimersByTimeAsync(100);
@@ -299,9 +364,8 @@ describe("lib/chat", () => {
       userId: "user-1",
       createdAt: new Date("2026-02-14T12:00:00.000Z"),
       updatedAt: new Date("2026-02-17T12:00:00.000Z"),
-      _count: { messages: 3 },
     });
-    mocks.userFindUnique.mockResolvedValue({
+    mockViewerReads(mocks, {
       role: "USER",
       isGuest: false,
       preferences: { voiceEnabled: false, showTechnicalMetrics: true },
@@ -319,11 +383,11 @@ describe("lib/chat", () => {
       sources: [],
     });
     mocks.getVoicePlanConfig.mockReturnValue({ enabled: false });
-    mocks.messageFindMany.mockResolvedValue([
+    mockMessageReads(mocks, [
       {
         id: "m3",
         clientMessageId: "client-turn-2",
-        sourceInboundMessage: null,
+        sourceInboundMessageId: null,
         role: "USER",
         parts: [{ type: "text", text: "latest question" }],
         createdAt: new Date("2026-02-17T11:00:00.000Z"),
@@ -342,7 +406,7 @@ describe("lib/chat", () => {
       {
         id: "m2",
         clientMessageId: null,
-        sourceInboundMessage: { clientMessageId: "client-turn-1" },
+        sourceInboundMessageId: "m1",
         role: "ASSISTANT",
         parts: [],
         createdAt: new Date("2026-02-17T10:59:00.000Z"),
@@ -383,7 +447,7 @@ describe("lib/chat", () => {
       {
         id: "m1",
         clientMessageId: "client-turn-1",
-        sourceInboundMessage: null,
+        sourceInboundMessageId: null,
         role: "USER",
         parts: [],
         createdAt: new Date("2026-02-17T10:58:00.000Z"),
@@ -425,9 +489,6 @@ describe("lib/chat", () => {
         id: true,
         clientMessageId: true,
         sourceInboundMessageId: true,
-        sourceInboundMessage: {
-          select: { clientMessageId: true },
-        },
         role: true,
         parts: true,
         createdAt: true,
@@ -441,41 +502,45 @@ describe("lib/chat", () => {
         ragUsed: true,
         ragChunksCount: true,
         toolCalls: true,
-        metrics: {
-          select: {
-            model: true,
-            provider: true,
-            reasoningTokens: true,
-            reasoningTimeMs: true,
-            toolCallCount: true,
-            toolResultChars: true,
-            toolTiming: true,
-            ragUsed: true,
-            ragChunksCount: true,
-            serverTrace: true,
-            clientTrace: true,
-            developerDiagnostics: true,
-          },
-        },
         feedback: true,
         metadata: true,
-        voiceGenerationJob: {
-          select: {
-            status: true,
-            errorCode: true,
-          },
-        },
-        attachments: {
-          select: {
-            id: true,
-            name: true,
-            contentType: true,
-            size: true,
-            blobUrl: true,
-          },
-        },
       },
     });
+    expect(mocks.messageMetricsFindMany).toHaveBeenCalledWith({
+      where: { messageId: { in: ["m3", "m2"] } },
+      select: {
+        messageId: true,
+        model: true,
+        provider: true,
+        reasoningTokens: true,
+        reasoningTimeMs: true,
+        toolCallCount: true,
+        toolResultChars: true,
+        ragUsed: true,
+        ragChunksCount: true,
+        toolTiming: false,
+        serverTrace: false,
+        clientTrace: false,
+        developerDiagnostics: false,
+      },
+    });
+    expect(mocks.attachmentFindMany).toHaveBeenCalledWith({
+      where: { messageId: { in: ["m3", "m2"] } },
+      select: {
+        messageId: true,
+        id: true,
+        name: true,
+        contentType: true,
+        size: true,
+        blobUrl: true,
+      },
+    });
+    expect(mocks.voiceGenerationJobFindMany).toHaveBeenCalledWith({
+      where: { messageId: { in: ["m3", "m2"] } },
+      select: { messageId: true, status: true, errorCode: true },
+    });
+    // The answered message is already loaded, so it needs no second query.
+    expect(mocks.messageFindMany).toHaveBeenCalledTimes(1);
 
     expect(result).toMatchObject({
       id: "chat-1",
@@ -601,9 +666,8 @@ describe("lib/chat", () => {
       userId: testCase.isOwner ? viewerId : "owner-1",
       createdAt: new Date("2026-08-08T10:00:00.000Z"),
       updatedAt: new Date("2026-08-08T10:00:00.000Z"),
-      _count: { messages: 1 },
     });
-    mocks.userFindUnique.mockResolvedValue({
+    mockViewerReads(mocks, {
       role: testCase.role,
       isGuest: testCase.isGuest,
       preferences: {
@@ -612,7 +676,7 @@ describe("lib/chat", () => {
       },
       subscription: null,
     });
-    mocks.messageFindMany.mockResolvedValue([
+    mockMessageReads(mocks, [
       {
         id: "assistant-1",
         role: "ASSISTANT",
@@ -690,15 +754,14 @@ describe("lib/chat", () => {
       userId: "user-1",
       createdAt: new Date("2026-08-08T10:00:00.000Z"),
       updatedAt: new Date("2026-08-08T10:05:00.000Z"),
-      _count: { messages: 1 },
     });
-    mocks.userFindUnique.mockResolvedValue({
+    mockViewerReads(mocks, {
       role: "USER",
       isGuest: false,
       preferences: null,
       subscription: null,
     });
-    mocks.messageFindMany.mockResolvedValue([
+    mockMessageReads(mocks, [
       {
         id: "assistant-1",
         role: "ASSISTANT",
@@ -754,7 +817,10 @@ describe("lib/chat", () => {
         sourceAssistantMessageId: { in: ["assistant-1"] },
       },
       include: {
-        attempts: { orderBy: { attemptedAt: "desc" }, take: 1 },
+        attempts: {
+          orderBy: [{ attemptedAt: "desc" }, { id: "desc" }],
+          take: 1,
+        },
       },
     });
     expect(result?.messages[0]?.parts).toEqual([
@@ -796,31 +862,31 @@ describe("lib/chat", () => {
       visibility: "PRIVATE",
       userId: "user-1",
       routineContextMode: "REPEAT",
-      routineContextRoutine: {
-        id: "routine-existing",
-        formatVersion: 1,
-        sourceChatId: "source-chat",
-        sourceAssistantMessageId: "source-assistant",
-        status: "ACTIVE",
-        title: proposal.title,
-        trigger: proposal.trigger,
-        durationLabel: proposal.durationLabel,
-        steps: proposal.steps,
-        completionCue: proposal.completionCue,
-        archivedAt: null,
-        attempts: [],
-      },
+      routineContextRoutineId: "routine-existing",
       createdAt: new Date("2026-08-08T10:00:00.000Z"),
       updatedAt: new Date("2026-08-08T10:05:00.000Z"),
-      _count: { messages: 1 },
     });
-    mocks.userFindUnique.mockResolvedValue({
+    mocks.routineFindUnique.mockResolvedValue({
+      id: "routine-existing",
+      formatVersion: 1,
+      sourceChatId: "source-chat",
+      sourceAssistantMessageId: "source-assistant",
+      status: "ACTIVE",
+      title: proposal.title,
+      trigger: proposal.trigger,
+      durationLabel: proposal.durationLabel,
+      steps: proposal.steps,
+      completionCue: proposal.completionCue,
+      archivedAt: null,
+      attempts: [],
+    });
+    mockViewerReads(mocks, {
       role: "USER",
       isGuest: false,
       preferences: { voiceEnabled: true, showTechnicalMetrics: false },
       subscription: null,
     });
-    mocks.messageFindMany.mockResolvedValue([
+    mockMessageReads(mocks, [
       {
         id: "assistant-repeat",
         role: "ASSISTANT",
@@ -873,15 +939,14 @@ describe("lib/chat", () => {
       userId: "guest-1",
       createdAt: new Date("2026-08-08T10:00:00.000Z"),
       updatedAt: new Date("2026-08-08T10:05:00.000Z"),
-      _count: { messages: 1 },
     });
-    mocks.userFindUnique.mockResolvedValue({
+    mockViewerReads(mocks, {
       role: "USER",
       isGuest: true,
       preferences: null,
       subscription: null,
     });
-    mocks.messageFindMany.mockResolvedValue([
+    mockMessageReads(mocks, [
       {
         id: "assistant-guest",
         role: "ASSISTANT",
@@ -925,15 +990,14 @@ describe("lib/chat", () => {
       userId: "owner-1",
       createdAt: new Date("2026-08-08T10:00:00.000Z"),
       updatedAt: new Date("2026-08-08T10:05:00.000Z"),
-      _count: { messages: 1 },
     });
-    mocks.userFindUnique.mockResolvedValue({
+    mockViewerReads(mocks, {
       role: "USER",
       isGuest: false,
       preferences: null,
       subscription: null,
     });
-    mocks.messageFindMany.mockResolvedValue([
+    mockMessageReads(mocks, [
       {
         id: "assistant-public",
         role: "ASSISTANT",
@@ -990,10 +1054,9 @@ describe("lib/chat", () => {
         userId: "owner-1",
         createdAt: new Date("2026-08-08T10:00:00.000Z"),
         updatedAt: new Date("2026-08-08T10:05:00.000Z"),
-        _count: { messages: 1 },
       });
-      mocks.userFindUnique.mockResolvedValue(null);
-      mocks.messageFindMany.mockResolvedValue([
+      mockViewerReads(mocks, null);
+      mockMessageReads(mocks, [
         {
           id: "assistant-malformed",
           role: "ASSISTANT",
@@ -1028,10 +1091,9 @@ describe("lib/chat", () => {
       userId: "owner-1",
       createdAt: new Date("2026-02-10T10:00:00.000Z"),
       updatedAt: new Date("2026-02-11T10:00:00.000Z"),
-      _count: { messages: 1 },
     });
-    mocks.userFindUnique.mockResolvedValue(null);
-    mocks.messageFindMany.mockResolvedValue([
+    mockViewerReads(mocks, null);
+    mockMessageReads(mocks, [
       {
         id: "msg-1",
         role: "ASSISTANT",
@@ -1075,7 +1137,7 @@ describe("lib/chat", () => {
     });
   });
 
-  it("getSharedChat fast-paths empty guest chats without message or entitlement queries", async () => {
+  it("getSharedChat resolves an empty guest chat without entitlement or relation queries", async () => {
     mocks.chatFindFirst.mockResolvedValue({
       id: "guest-chat",
       title: null,
@@ -1083,9 +1145,8 @@ describe("lib/chat", () => {
       userId: "guest-1",
       createdAt: new Date("2026-02-18T09:00:00.000Z"),
       updatedAt: new Date("2026-02-18T09:00:00.000Z"),
-      _count: { messages: 0 },
     });
-    mocks.userFindUnique.mockResolvedValue({
+    mockViewerReads(mocks, {
       role: "USER",
       isGuest: true,
       preferences: null,
@@ -1096,14 +1157,11 @@ describe("lib/chat", () => {
 
     expect(mocks.resolveEffectiveEntitlements).not.toHaveBeenCalled();
     expect(mocks.getVoicePlanConfig).not.toHaveBeenCalled();
-    expect(mocks.messageFindMany).not.toHaveBeenCalled();
-    expect(mocks.chatFindFirst).toHaveBeenCalledWith(
-      expect.objectContaining({
-        select: expect.objectContaining({
-          messages: { take: 1, select: { id: true } },
-        }),
-      }),
-    );
+    expect(mocks.messageFindMany).toHaveBeenCalledTimes(1);
+    expect(mocks.attachmentFindMany).not.toHaveBeenCalled();
+    expect(mocks.voiceGenerationJobFindMany).not.toHaveBeenCalled();
+    expect(mocks.messageMetricsFindMany).not.toHaveBeenCalled();
+    expect(mocks.routineFindMany).not.toHaveBeenCalled();
     expect(result).toMatchObject({
       id: "guest-chat",
       title: "Nuova Chat",
@@ -1116,5 +1174,159 @@ describe("lib/chat", () => {
       voiceEnabled: true,
       voicePlanEnabled: false,
     });
+  });
+
+  it("getSharedChat waits for the access check before reading chat content", async () => {
+    let resolveChat: (chat: null) => void = () => undefined;
+    mocks.chatFindFirst.mockReturnValue(
+      new Promise((resolve) => {
+        resolveChat = resolve;
+      }),
+    );
+
+    const pending = getSharedChat("chat-foreign", "user-1");
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(mocks.userFindUnique).toHaveBeenCalledOnce();
+    expect(mocks.preferencesFindUnique).toHaveBeenCalledOnce();
+    expect(mocks.messageFindMany).not.toHaveBeenCalled();
+
+    resolveChat(null);
+
+    await expect(pending).resolves.toBeNull();
+    expect(mocks.messageFindMany).not.toHaveBeenCalled();
+    expect(mocks.modelExperimentPairFindMany).not.toHaveBeenCalled();
+    expect(mocks.routineFindUnique).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { role: "USER", preference: null, metrics: false, diagnostics: false },
+    { role: "USER", preference: true, metrics: true, diagnostics: false },
+    { role: "ADMIN", preference: null, metrics: true, diagnostics: false },
+    { role: "SUPER_ADMIN", preference: null, metrics: true, diagnostics: true },
+  ] as const)(
+    "getSharedChat reads metrics and trace payloads only when visible: %o",
+    async ({ role, preference, metrics, diagnostics }) => {
+      mockPrivateChat();
+      mockViewerReads(mocks, {
+        role,
+        isGuest: false,
+        preferences: { voiceEnabled: true, showTechnicalMetrics: preference },
+        subscription: null,
+      });
+      mockMessageReads(mocks, [answerFixture({ metrics: traceMetrics })]);
+
+      const result = await getSharedChat("chat-1", "user-1");
+
+      expect(mocks.messageFindMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          select: expect.objectContaining({ toolCalls: metrics }),
+        }),
+      );
+      expect(mocks.messageMetricsFindMany).toHaveBeenCalledTimes(
+        metrics ? 1 : 0,
+      );
+      if (metrics) {
+        expect(mocks.messageMetricsFindMany).toHaveBeenCalledWith(
+          expect.objectContaining({
+            select: expect.objectContaining({
+              toolTiming: diagnostics,
+              serverTrace: diagnostics,
+              clientTrace: diagnostics,
+              developerDiagnostics: diagnostics,
+            }),
+          }),
+        );
+      }
+      expect(result?.messages[0]?.usage?.serverTrace).toEqual(
+        diagnostics ? serverTraceFixture : undefined,
+      );
+    },
+  );
+
+  it("getSharedChat looks up an answered message only when it is outside the page", async () => {
+    mockPrivateChat();
+    mockViewerReads(mocks, { role: "USER", isGuest: true });
+    mocks.messageFindMany.mockImplementation(
+      async ({ where }: { where: { id?: { in: string[] } } }) =>
+        where.id
+          ? [{ id: "older-question", clientMessageId: "client-older" }]
+          : [answerFixture({ sourceInboundMessageId: "older-question" })],
+    );
+
+    const result = await getSharedChat("chat-1", "user-1");
+
+    expect(mocks.messageFindMany).toHaveBeenCalledTimes(2);
+    expect(mocks.messageFindMany).toHaveBeenLastCalledWith({
+      where: { id: { in: ["older-question"] } },
+      select: { id: true, clientMessageId: true },
+    });
+    expect(result?.messages[0]?.sourceClientMessageId).toBe("client-older");
+  });
+
+  it("getSharedChat places an unresolved comparison after its source message", async () => {
+    mockPrivateChat();
+    mockViewerReads(mocks, { role: "USER", isGuest: true });
+    mockMessageReads(mocks, [answerFixture({ id: "m2" }), questionFixture]);
+    const pair = {
+      id: "pair-1",
+      status: "GENERATING",
+      participantId: "participant-1",
+      sourceMessageId: questionFixture.id,
+      slotAVariantId: "variant-a",
+      slotBVariantId: "variant-b",
+      createdAt: new Date("2026-08-08T10:03:00.000Z"),
+    };
+    mocks.modelExperimentPairFindMany.mockResolvedValue([pair]);
+    mocks.modelExperimentResponseFindMany.mockResolvedValue([
+      {
+        pairId: "pair-1",
+        variantId: "variant-b",
+        status: "COMPLETED",
+        text: "Risposta B",
+      },
+      {
+        pairId: "pair-other",
+        variantId: "variant-a",
+        status: "COMPLETED",
+        text: "Altra coppia",
+      },
+    ]);
+    mocks.modelExperimentParticipantFindMany.mockResolvedValue([
+      { id: "participant-1", noticeState: "NOT_SHOWN" },
+    ]);
+
+    const result = await getSharedChat("chat-1", "user-1");
+
+    expect(mocks.modelExperimentPairFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          chatId: "chat-1",
+          userId: "user-1",
+          status: { in: ["GENERATING", "READY"] },
+          canonicalMessageId: null,
+        },
+      }),
+    );
+    expect(result?.messages.map(({ id }) => id)).toEqual([
+      "m1",
+      "model-comparison-pair-1",
+      "m2",
+    ]);
+    expect(result?.messages[1]?.parts).toEqual([
+      {
+        type: "data-modelComparison",
+        id: "pair-1",
+        data: {
+          pairId: "pair-1",
+          noticeRequired: true,
+          status: "generating",
+          slots: {
+            A: { status: "pending", text: "" },
+            B: { status: "completed", text: "Risposta B" },
+          },
+        },
+      },
+    ]);
   });
 });

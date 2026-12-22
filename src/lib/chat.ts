@@ -5,11 +5,12 @@ import {
   getTurnMemoryChanges,
 } from "@/lib/ai/memory-changes";
 import { redactToolCalls } from "@/lib/ai/tool-privacy";
+import { getUserAccount } from "@/lib/auth";
 import { getFeedbackReasonFromMetadata } from "@/lib/chat-feedback";
+import { findChatMessagePage, withMessageRelations } from "@/lib/chat-messages";
 import { toRoutineCardData } from "@/lib/coaching/routine";
 import { prisma } from "@/lib/db";
 import type { ModelComparisonData } from "@/lib/model-experiments/types";
-import { resolveEffectiveEntitlements } from "@/lib/organizations/entitlements";
 import { PlanResolutionError } from "@/lib/plans";
 import {
   buildTechnicalUsage,
@@ -17,6 +18,7 @@ import {
   resolveTechnicalDiagnosticsVisibility,
   resolveTechnicalMetricsVisibility,
 } from "@/lib/technical-metrics";
+import { getSharedEntitlements } from "@/lib/usage";
 import { getTextFromParts } from "@/lib/utils/message-parts";
 import { getVoicePlanConfig } from "@/lib/voice";
 import type { Chat, ChatData, ChatMessage } from "@/types/chat";
@@ -25,14 +27,6 @@ function normalizeMessageFeedback(
   feedback: number | null,
 ): ChatMessage["feedback"] {
   return feedback === -1 || feedback === 0 || feedback === 1 ? feedback : null;
-}
-
-function hasPersistedChatMessages(chat: {
-  messages?: Array<unknown>;
-  _count?: { messages?: number };
-}): boolean {
-  if (Array.isArray(chat.messages)) return chat.messages.length > 0;
-  return (chat._count?.messages ?? 0) > 0;
 }
 
 function toComparisonSlot(
@@ -53,6 +47,11 @@ function toComparisonSlot(
           : "pending";
   return { status, text: response?.text ?? "" };
 }
+
+const LATEST_ROUTINE_ATTEMPT = {
+  orderBy: [{ attemptedAt: "desc" as const }, { id: "desc" as const }],
+  take: 1,
+};
 
 // -----------------------------------------------------
 // Data Fetching (Server-side with React Cache)
@@ -75,8 +74,10 @@ export const getSharedChats = cache(async (userId: string): Promise<Chat[]> => {
           visibility: true,
           createdAt: true,
           updatedAt: true,
+          // Scoped to the owner's chats: a bare count aggregates every message
+          // in the database before joining.
           _count: {
-            select: { messages: true },
+            select: { messages: { where: { chat: { userId } } } },
           },
         },
       });
@@ -109,8 +110,8 @@ async function getSharedChatUncached(
   cursor?: string,
   limit = 20,
 ): Promise<ChatData | null> {
-  // Verify access and fetch chat with user data
-  const [chat, userData] = await Promise.all([
+  // Verify access before reading anything that belongs to the chat.
+  const [chat, viewer, preferences] = await Promise.all([
     prisma.chat.findFirst({
       where: {
         id: chatId,
@@ -125,147 +126,24 @@ async function getSharedChatUncached(
         createdAt: true,
         updatedAt: true,
         routineContextMode: true,
-        routineContextRoutine: {
-          include: {
-            attempts: {
-              orderBy: [
-                { attemptedAt: "desc" as const },
-                { id: "desc" as const },
-              ],
-              take: 1,
-            },
-          },
-        },
-        messages: {
-          take: 1,
-          select: { id: true },
-        },
+        routineContextRoutineId: true,
       },
     }),
-    // Fetch user preferences and subscription for voice config
-    prisma.user.findUnique({
-      where: { id: userId },
-      select: {
-        role: true,
-        isGuest: true,
-        preferences: {
-          select: { voiceEnabled: true, showTechnicalMetrics: true },
-        },
-        subscription: { select: { status: true, planId: true } },
-      },
+    getUserAccount(userId),
+    prisma.preferences.findUnique({
+      where: { userId },
+      select: { voiceEnabled: true, showTechnicalMetrics: true },
     }),
   ]);
 
   if (!chat) return null;
 
-  let voicePlanEnabled = false;
-  if (userData && !userData.isGuest) {
-    try {
-      const entitlements = await resolveEffectiveEntitlements({
-        userId,
-        subscriptionStatus: userData.subscription?.status,
-        userRole: userData.role,
-        planId: userData.subscription?.planId,
-        isGuest: userData.isGuest,
-      });
-      voicePlanEnabled = getVoicePlanConfig(
-        userData.subscription?.status ?? undefined,
-        userData.role,
-        userData.subscription?.planId,
-        userData.isGuest,
-        entitlements?.modelTier,
-      ).enabled;
-    } catch (error) {
-      if (
-        !(error instanceof PlanResolutionError) ||
-        error.reason !== "PAID_ACCESS_REQUIRED"
-      ) {
-        throw error;
-      }
-    }
-  }
-
-  const messages =
-    !hasPersistedChatMessages(chat) && !cursor
-      ? []
-      : await prisma.message.findMany({
-          where: { chatId },
-          orderBy: { createdAt: "desc" },
-          take: limit + 1,
-          ...(cursor && {
-            cursor: { id: cursor },
-            skip: 1,
-          }),
-          select: {
-            id: true,
-            clientMessageId: true,
-            sourceInboundMessageId: true,
-            sourceInboundMessage: {
-              select: { clientMessageId: true },
-            },
-            role: true,
-            parts: true,
-            createdAt: true,
-            model: true,
-            inputTokens: true,
-            outputTokens: true,
-            reasoningTokens: true,
-            costUsd: true,
-            generationTimeMs: true,
-            reasoningTimeMs: true,
-            ragUsed: true,
-            ragChunksCount: true,
-            toolCalls: true,
-            metrics: {
-              select: {
-                model: true,
-                provider: true,
-                reasoningTokens: true,
-                reasoningTimeMs: true,
-                toolCallCount: true,
-                toolResultChars: true,
-                toolTiming: true,
-                ragUsed: true,
-                ragChunksCount: true,
-                serverTrace: true,
-                clientTrace: true,
-                developerDiagnostics: true,
-              },
-            },
-            feedback: true,
-            metadata: true,
-            voiceGenerationJob: {
-              select: {
-                status: true,
-                errorCode: true,
-              },
-            },
-            attachments: {
-              select: {
-                id: true,
-                name: true,
-                contentType: true,
-                size: true,
-                blobUrl: true,
-              },
-            },
-          },
-        });
-
-  const hasMore = messages.length > limit;
-  const messagesToReturn = hasMore ? messages.slice(0, -1) : messages;
-  const nextCursor = hasMore
-    ? messagesToReturn[messagesToReturn.length - 1]?.id
-    : null;
-
-  messagesToReturn.reverse();
-
   const canReceiveRoutineProposal =
     chat.userId === userId && chat.visibility === "PRIVATE";
   const technicalMetricsAccess = {
-    role: userData?.role ?? "USER",
-    preference: userData?.preferences?.showTechnicalMetrics,
-    isGuest: userData?.isGuest ?? true,
+    role: viewer?.role ?? "USER",
+    preference: preferences?.showTechnicalMetrics,
+    isGuest: viewer?.isGuest ?? true,
     isPrivateOwner: canReceiveRoutineProposal,
   };
   const canReceiveTechnicalMetrics = resolveTechnicalMetricsVisibility(
@@ -275,64 +153,47 @@ async function getSharedChatUncached(
     technicalMetricsAccess,
   );
   const canReceivePrivateCoachingData =
-    canReceiveRoutineProposal && userData?.isGuest === false;
-  const memoryChanges = canReceivePrivateCoachingData
-    ? await getTurnMemoryChanges(
-        userId,
-        chatId,
-        messagesToReturn.flatMap((message) =>
-          message.sourceInboundMessageId
-            ? [message.sourceInboundMessageId]
-            : [],
-        ),
-      )
-    : new Map();
-  const returnedAssistantMessageIds = messagesToReturn
-    .filter((message) => message.role === "ASSISTANT")
-    .map((message) => message.id);
-  const routines =
-    canReceivePrivateCoachingData && returnedAssistantMessageIds.length > 0
-      ? await prisma.routine.findMany({
-          where: {
-            userId,
-            sourceChatId: chat.id,
-            sourceAssistantMessageId: {
-              in: returnedAssistantMessageIds,
-            },
-          },
-          include: {
-            attempts: {
-              orderBy: { attemptedAt: "desc" },
-              take: 1,
-            },
-          },
-        })
-      : [];
-  const routineContext =
-    canReceivePrivateCoachingData &&
-    chat.routineContextMode &&
-    chat.routineContextRoutine
-      ? {
-          mode: chat.routineContextMode.toLowerCase() as "repeat" | "adapt",
-          routine: toRoutineCardData(chat.routineContextRoutine),
-        }
-      : undefined;
+    canReceiveRoutineProposal && viewer?.isGuest === false;
 
-  const unresolvedComparisons = cursor
-    ? []
-    : await prisma.modelExperimentPair.findMany({
-        where: {
-          chatId,
-          userId,
-          status: { in: ["GENERATING", "READY"] },
-          canonicalMessageId: null,
-        },
-        include: {
-          responses: true,
-          participant: { select: { noticeState: true } },
-        },
-        orderBy: { createdAt: "asc" },
-      });
+  const loadMessages = async () => {
+    const page = await findChatMessagePage({
+      chatId,
+      cursor,
+      take: limit + 1,
+      includeToolCalls: canReceiveTechnicalMetrics,
+    });
+    const hasMore = page.length > limit;
+    const pageMessages = hasMore ? page.slice(0, -1) : page;
+    const nextCursor = hasMore
+      ? pageMessages[pageMessages.length - 1]?.id
+      : null;
+    const [messages, coachingData] = await Promise.all([
+      withMessageRelations(pageMessages, {
+        loadedMessages: page,
+        includeMetrics: canReceiveTechnicalMetrics,
+        includeDiagnostics: canReceiveTechnicalDiagnostics,
+      }),
+      canReceivePrivateCoachingData
+        ? loadPrivateCoachingData(userId, chatId, pageMessages)
+        : null,
+    ]);
+
+    return { messages: messages.reverse(), hasMore, nextCursor, coachingData };
+  };
+
+  const [
+    { messages: messagesToReturn, hasMore, nextCursor, coachingData },
+    voicePlanEnabled,
+    routineContext,
+    unresolvedComparisons,
+  ] = await Promise.all([
+    loadMessages(),
+    viewer && !viewer.isGuest ? isVoicePlanEnabled(userId, viewer) : false,
+    canReceivePrivateCoachingData ? getChatRoutineContext(chat) : undefined,
+    cursor ? [] : findUnresolvedComparisons(chatId, userId),
+  ]);
+  const memoryChanges = coachingData?.memoryChanges;
+
   const mappedMessages: ChatMessage[] = messagesToReturn.map((m) => {
     const voiceReasonCode = getVoiceReasonCode(m.metadata);
     const modelComparisonCanonical = isModelComparisonCanonical(m.metadata);
@@ -340,15 +201,15 @@ async function getSharedChatUncached(
       ? buildTechnicalUsage(m, {
           includeDiagnostics:
             canReceiveTechnicalDiagnostics && !modelComparisonCanonical,
-          messageId: isAdminRole(userData?.role) ? m.id : undefined,
+          messageId: isAdminRole(viewer?.role) ? m.id : undefined,
         })
       : undefined;
 
     return {
       id: m.id,
       ...(m.clientMessageId ? { clientMessageId: m.clientMessageId } : {}),
-      ...(m.sourceInboundMessage?.clientMessageId
-        ? { sourceClientMessageId: m.sourceInboundMessage.clientMessageId }
+      ...(m.sourceClientMessageId
+        ? { sourceClientMessageId: m.sourceClientMessageId }
         : {}),
       role: m.role.toLowerCase() as "user" | "assistant",
       content: getTextFromParts(m.parts),
@@ -372,7 +233,8 @@ async function getSharedChatUncached(
       feedbackReason: getFeedbackReasonFromMetadata(m.metadata),
       ...(canReceivePrivateCoachingData && m.role === "ASSISTANT"
         ? {
-            memoryChanges: memoryChanges.get(m.sourceInboundMessageId) ?? [],
+            memoryChanges:
+              memoryChanges?.get(m.sourceInboundMessageId ?? "") ?? [],
             memoryConsolidation: getMemoryConsolidationStatus(
               m.metadata,
               m.createdAt,
@@ -406,7 +268,7 @@ async function getSharedChatUncached(
     );
     const comparisonData: ModelComparisonData = {
       pairId: pair.id,
-      noticeRequired: pair.participant.noticeState === "NOT_SHOWN",
+      noticeRequired: pair.noticeState === "NOT_SHOWN",
       status: pair.status === "READY" ? "ready" : "generating",
       slots: {
         A: toComparisonSlot(responseByVariant.get(pair.slotAVariantId)),
@@ -445,16 +307,142 @@ async function getSharedChatUncached(
     createdAt: chat.createdAt.toISOString(),
     updatedAt: chat.updatedAt.toISOString(),
     messages: mappedMessages,
-    routines: routines.map(toRoutineCardData),
+    routines: coachingData?.routines ?? [],
     ...(routineContext ? { routineContext } : {}),
     pagination: {
       hasMore,
       nextCursor,
     },
     // Include voice preferences for client-side optimization
-    voiceEnabled: userData?.preferences?.voiceEnabled ?? true,
+    voiceEnabled: preferences?.voiceEnabled ?? true,
     voicePlanEnabled,
   };
+}
+
+async function isVoicePlanEnabled(
+  userId: string,
+  viewer: NonNullable<Awaited<ReturnType<typeof getUserAccount>>>,
+): Promise<boolean> {
+  const { role, isGuest, subscription } = viewer;
+  try {
+    const entitlements = await getSharedEntitlements(
+      userId,
+      subscription?.status,
+      role,
+      subscription?.planId,
+      isGuest,
+    );
+    return getVoicePlanConfig(
+      subscription?.status,
+      role,
+      subscription?.planId,
+      isGuest,
+      entitlements?.modelTier,
+    ).enabled;
+  } catch (error) {
+    if (
+      error instanceof PlanResolutionError &&
+      error.reason === "PAID_ACCESS_REQUIRED"
+    ) {
+      return false;
+    }
+    throw error;
+  }
+}
+
+/** Unresolved comparisons are rare, so their relations load only when needed. */
+async function findUnresolvedComparisons(chatId: string, userId: string) {
+  const pairs = await prisma.modelExperimentPair.findMany({
+    where: {
+      chatId,
+      userId,
+      status: { in: ["GENERATING", "READY"] },
+      canonicalMessageId: null,
+    },
+    select: {
+      id: true,
+      status: true,
+      participantId: true,
+      sourceMessageId: true,
+      slotAVariantId: true,
+      slotBVariantId: true,
+      createdAt: true,
+    },
+    orderBy: { createdAt: "asc" },
+  });
+  if (pairs.length === 0) return [];
+
+  const [responses, participants] = await Promise.all([
+    prisma.modelExperimentResponse.findMany({
+      where: { pairId: { in: pairs.map((pair) => pair.id) } },
+      select: { pairId: true, variantId: true, status: true, text: true },
+    }),
+    prisma.modelExperimentParticipant.findMany({
+      where: { id: { in: pairs.map((pair) => pair.participantId) } },
+      select: { id: true, noticeState: true },
+    }),
+  ]);
+  return pairs.map((pair) => ({
+    ...pair,
+    responses: responses.filter((response) => response.pairId === pair.id),
+    noticeState: participants.find(({ id }) => id === pair.participantId)
+      ?.noticeState,
+  }));
+}
+
+/** Call only for the owner of this private chat. */
+export async function loadPrivateCoachingData(
+  userId: string,
+  chatId: string,
+  messages: Array<{
+    id: string;
+    role: string;
+    sourceInboundMessageId: string | null;
+  }>,
+) {
+  const assistantMessageIds = messages.flatMap((message) =>
+    message.role === "ASSISTANT" ? [message.id] : [],
+  );
+  const [memoryChanges, routines] = await Promise.all([
+    getTurnMemoryChanges(
+      userId,
+      chatId,
+      messages.flatMap((message) =>
+        message.sourceInboundMessageId ? [message.sourceInboundMessageId] : [],
+      ),
+    ),
+    assistantMessageIds.length > 0
+      ? prisma.routine.findMany({
+          where: {
+            userId,
+            sourceChatId: chatId,
+            sourceAssistantMessageId: { in: assistantMessageIds },
+          },
+          include: { attempts: LATEST_ROUTINE_ATTEMPT },
+        })
+      : [],
+  ]);
+  return { memoryChanges, routines: routines.map(toRoutineCardData) };
+}
+
+/** Call only for the owner of this private chat. */
+export async function getChatRoutineContext(chat: {
+  routineContextMode: string | null;
+  routineContextRoutineId: string | null;
+}) {
+  if (!chat.routineContextMode || !chat.routineContextRoutineId) {
+    return undefined;
+  }
+  const routine = await prisma.routine.findUnique({
+    where: { id: chat.routineContextRoutineId },
+    include: { attempts: LATEST_ROUTINE_ATTEMPT },
+  });
+  return routine
+    ? {
+        mode: chat.routineContextMode.toLowerCase() as "repeat" | "adapt",
+        routine: toRoutineCardData(routine),
+      }
+    : undefined;
 }
 
 export const getSharedChat = cache(getSharedChatUncached);

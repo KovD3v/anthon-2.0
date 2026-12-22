@@ -39,31 +39,44 @@ export async function getTurnMemoryChanges(
       id: true,
       memoryId: true,
       sourceMessageId: true,
-      sourceMessage: {
-        select: { generatedResponse: { select: { metadata: true } } },
-      },
       previousValue: true,
       nextValue: true,
-      memory: { select: { value: true, status: true, expiresAt: true } },
     },
   });
+  // Most pages have no memory change; skip the related lookups for them.
+  if (!revisions.length) return changes;
+  const [memories, responses] = await Promise.all([
+    prisma.memory.findMany({
+      where: { id: { in: [...new Set(revisions.map((r) => r.memoryId))] } },
+      select: { id: true, value: true, status: true, expiresAt: true },
+    }),
+    prisma.message.findMany({
+      where: {
+        sourceInboundMessageId: {
+          in: [...new Set(revisions.flatMap((r) => r.sourceMessageId ?? []))],
+        },
+      },
+      select: { sourceInboundMessageId: true, metadata: true },
+    }),
+  ]);
+  const memoryById = new Map(memories.map((memory) => [memory.id, memory]));
+  const responseMetadata = new Map(
+    responses.map((r) => [r.sourceInboundMessageId, r.metadata]),
+  );
   for (const revision of revisions) {
-    if (!revision.sourceMessageId) continue;
+    const memory = memoryById.get(revision.memoryId);
+    if (!revision.sourceMessageId || !memory) continue;
     // An immediate tool write can still be consolidated by the same turn.
     // Offer Undo once that writer has settled, so it cannot re-save an undone fact.
-    if (
-      hasPendingConsolidation(
-        revision.sourceMessage?.generatedResponse?.metadata,
-      )
-    )
+    if (hasPendingConsolidation(responseMetadata.get(revision.sourceMessageId)))
       continue;
     const content = (revision.nextValue as { content?: unknown } | null)
       ?.content;
     if (typeof content !== "string" || !content.trim()) continue;
     const current =
-      memoryValueRevisionId(revision.memory.value) === revision.id &&
-      revision.memory.status === "ACTIVE" &&
-      (!revision.memory.expiresAt || revision.memory.expiresAt > new Date());
+      memoryValueRevisionId(memory.value) === revision.id &&
+      memory.status === "ACTIVE" &&
+      (!memory.expiresAt || memory.expiresAt > new Date());
     // Only show the currently saved fact. Old/undone changes belong in the profile.
     if (!current) continue;
     const previous = previousMemoryState(revision.previousValue);
