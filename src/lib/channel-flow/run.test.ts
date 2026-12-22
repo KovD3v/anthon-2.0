@@ -501,6 +501,62 @@ describe("channel-flow/run", () => {
     ).toContain("usage_reservation");
   });
 
+  it("reserves usage before the routine flag resolves and forwards the result", async () => {
+    const flag = Promise.withResolvers<boolean>();
+    mocks.reserveAiUsage.mockResolvedValue({
+      allowed: true,
+      reservationId: "reservation-1",
+    });
+    mocks.streamChat.mockResolvedValue({
+      textStream: (async function* () {
+        yield "answer";
+      })(),
+    });
+
+    const flow = runChannelFlow({
+      channel: "WEB",
+      userId: "user-1",
+      userMessageId: "inbound-1",
+      userMessageText: "routine",
+      parts: [{ type: "text", text: "routine" }],
+      rateLimit: {
+        allowed: true,
+        effectiveEntitlements: {
+          plan: "BASIC",
+          modelTier: "BASIC",
+          uploadLimits: { maxUploadsPerDay: 25, maxUploadBytesPerDay: 1_000 },
+          limits: {
+            maxRequestsPerDay: 10,
+            maxInputTokensPerDay: 1_000,
+            maxOutputTokensPerDay: 1_000,
+            maxCostPerDay: 1,
+            maxContextMessages: 20,
+          },
+          sources: [],
+        },
+      },
+      options: {
+        allowAttachments: false,
+        allowMemoryExtraction: true,
+        allowVoiceOutput: false,
+      },
+      ai: { isGuest: false, routineProposalAllowed: flag.promise },
+      execution: { mode: "text" },
+      persistence: { channel: "WEB", saveAssistantMessage: false },
+    });
+
+    await vi.waitFor(() =>
+      expect(mocks.reserveAiUsage).toHaveBeenCalledTimes(1),
+    );
+    expect(mocks.streamChat).not.toHaveBeenCalled();
+    flag.resolve(false);
+    await flow;
+
+    expect(mocks.streamChat).toHaveBeenCalledWith(
+      expect.objectContaining({ routineProposalAllowed: false }),
+    );
+  });
+
   it("forwards a disabled routine flag to the orchestrator", async () => {
     mocks.streamChat.mockResolvedValue({
       textStream: (async function* () {

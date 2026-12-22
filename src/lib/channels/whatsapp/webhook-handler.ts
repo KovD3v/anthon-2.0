@@ -613,7 +613,7 @@ async function handleMessage(
       return;
     }
 
-    const routineProposalAllowedPromise = isRoutineFeatureEnabled({
+    const routineProposalAllowed = isRoutineFeatureEnabled({
       distinctId: user.id,
       role: user.role,
       isGuest: user.isGuest,
@@ -816,7 +816,6 @@ async function handleMessage(
     // Generate Response
     let assistantText = "";
     let assistantMessageId: string | undefined;
-    const routineProposalAllowed = await routineProposalAllowedPromise;
     const typingIndicatorStartedAt = performance.now();
     const typingIndicator = sendWhatsAppTypingIndicator(messageId).then(() => {
       latency.typingIndicatorMs = elapsedMs(typingIndicatorStartedAt);

@@ -120,7 +120,7 @@ export async function handleGuestChatPost(request: Request) {
       // Authenticate guest user via cookies after request-only validation.
       const { user } = await authenticateGuest(request);
 
-      const routineProposalAllowedPromise = isRoutineFeatureEnabled({
+      const routineProposalAllowed = isRoutineFeatureEnabled({
         distinctId: user.id,
         role: user.role,
         isGuest: user.isGuest,
@@ -269,8 +269,6 @@ export async function handleGuestChatPost(request: Request) {
           );
         }
       }
-
-      const routineProposalAllowed = await routineProposalAllowedPromise;
 
       const flowResult = await runChannelFlow({
         channel: "WEB_GUEST",

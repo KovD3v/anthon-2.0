@@ -223,7 +223,7 @@ export async function handleWebChatPost(request: Request) {
           return onboardingRequiredResponse(`/chat/${chatId}`);
         }
 
-        const routineProposalAllowedPromise = isRoutineFeatureEnabled({
+        const routineProposalAllowed = isRoutineFeatureEnabled({
           distinctId: clerkId,
           role: user.role,
           isGuest: user.isGuest,
@@ -531,7 +531,6 @@ export async function handleWebChatPost(request: Request) {
           });
 
         if (voiceDecision.mode === "VOICE") {
-          const routineProposalAllowed = await routineProposalAllowedPromise;
           const voiceResponse = await handleVoiceFirstWebResponse({
             userId: user.id,
             chatId,
@@ -597,8 +596,6 @@ export async function handleWebChatPost(request: Request) {
         if (comparisonResponse) {
           return comparisonResponse;
         }
-
-        const routineProposalAllowed = await routineProposalAllowedPromise;
 
         const flowResult = await runChannelFlow({
           channel: "WEB",
@@ -894,7 +891,7 @@ async function handleVoiceFirstWebResponse({
   hasAudio?: boolean;
   inputOrigin?: "text" | "transcribed_voice" | "direct_media";
   voiceDecision: Awaited<ReturnType<typeof decideWebVoiceMode>>;
-  routineProposalAllowed: boolean;
+  routineProposalAllowed: Promise<boolean>;
   abortSignal?: AbortSignal;
   includeTechnicalMetrics: boolean;
   includeTechnicalDiagnostics: boolean;

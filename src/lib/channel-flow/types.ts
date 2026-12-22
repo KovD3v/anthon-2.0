@@ -51,7 +51,8 @@ export interface InboundContext {
     voiceEnabled?: boolean;
     voiceUnavailableReason?: string;
     skipConversationHistory?: boolean;
-    routineProposalAllowed?: boolean;
+    /** A pending flag overlaps the usage reservation instead of delaying it. */
+    routineProposalAllowed?: boolean | Promise<boolean>;
     preparedTurnContext?: PreparedTurnContext;
     memoryRecallDecision?: MemoryRecallDecision;
   };

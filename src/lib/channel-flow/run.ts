@@ -822,6 +822,7 @@ export async function runChannelFlow(
     ]);
   let pendingMemoryApproval: Awaited<ReturnType<typeof loadMemoryTargets>>[0];
   let resolvedMemoryTarget: string | null;
+  let routineProposalAllowed: boolean | undefined;
 
   const startStreamChat = async () => {
     // A retry reads the history again instead of reusing an early failure.
@@ -859,7 +860,7 @@ export async function runChannelFlow(
       effectiveEntitlements: ctx.rateLimit.effectiveEntitlements,
       skipConversationHistory: ctx.ai?.skipConversationHistory,
       preparedTurnContext,
-      routineProposalAllowed: ctx.ai?.routineProposalAllowed !== false,
+      routineProposalAllowed: routineProposalAllowed !== false,
       traceCollector: ctx.execution?.traceCollector,
       includeTechnicalDiagnostics: ctx.execution?.includeTechnicalDiagnostics,
       waitUntil: ctx.execution?.waitUntil ?? ctx.persistence?.waitUntil,
@@ -938,7 +939,8 @@ export async function runChannelFlow(
 
   let streamResult: Awaited<ReturnType<typeof streamChat>>;
   try {
-    [pendingMemoryApproval, resolvedMemoryTarget] = await loadMemoryTargets();
+    [[pendingMemoryApproval, resolvedMemoryTarget], routineProposalAllowed] =
+      await Promise.all([loadMemoryTargets(), ctx.ai?.routineProposalAllowed]);
     streamResult = await startStreamChat();
   } catch (error) {
     detachRequestAbort();

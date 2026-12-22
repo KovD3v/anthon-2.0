@@ -466,7 +466,7 @@ async function handleUpdate(update: TelegramUpdate) {
       return;
     }
 
-    const routineProposalAllowedPromise = isRoutineFeatureEnabled({
+    const routineProposalAllowed = isRoutineFeatureEnabled({
       distinctId: user.id,
       role: user.role,
       isGuest: user.isGuest,
@@ -669,7 +669,6 @@ async function handleUpdate(update: TelegramUpdate) {
     // Generate assistant response.
     let assistantText = "";
     let assistantMessageId: string | undefined;
-    const routineProposalAllowed = await routineProposalAllowedPromise;
 
     try {
       const flowResult = await runChannelFlow({
