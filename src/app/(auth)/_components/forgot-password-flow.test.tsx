@@ -110,14 +110,16 @@ describe("ForgotPasswordFlow", () => {
     });
 
     const email = screen.getByLabelText("Email");
-    const linkTarget = () =>
-      screen
-        .getByRole("link", { name: "Torna all’accesso" })
-        .getAttribute("href");
-    expect(linkTarget()).toBe("/sign-in?redirect_url=%2Fchat");
+    // A link to a default page would lose the page the visitor came from.
+    expect(screen.getByText("Torna all’accesso")).toBeTruthy();
+    expect(screen.queryByRole("link")).toBeNull();
 
     await act(async () => resolve("/admin?page=2"));
-    expect(linkTarget()).toBe("/sign-in?redirect_url=%2Fadmin%3Fpage%3D2");
+    expect(
+      screen
+        .getByRole("link", { name: "Torna all’accesso" })
+        .getAttribute("href"),
+    ).toBe("/sign-in?redirect_url=%2Fadmin%3Fpage%3D2");
     expect(screen.getByLabelText("Email")).toBe(email);
   });
 
@@ -129,5 +131,17 @@ describe("ForgotPasswordFlow", () => {
       );
     });
     expect(mocks.router.replace).toHaveBeenCalledWith("/settings");
+  });
+
+  it("does not redirect a visitor who has already left the page", async () => {
+    mocks.auth.isSignedIn = true;
+    const continuation = Promise.withResolvers<string>();
+    const view = render(
+      <ForgotPasswordFlow continuation={continuation.promise} />,
+    );
+    view.unmount();
+    await act(async () => continuation.resolve("/settings"));
+
+    expect(mocks.router.replace).not.toHaveBeenCalled();
   });
 });

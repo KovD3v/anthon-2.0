@@ -3,7 +3,7 @@
 import { useAuth, useSignIn } from "@clerk/nextjs";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import {
   AuthDivider,
   AuthErrorSummary,
@@ -27,6 +27,13 @@ export function SignInFlow({ continuation }: { continuation: string }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
+
+  // Clerk replaces this object when it finishes loading, which can happen while
+  // an early submission waits for it. Only the new one knows the outcome.
+  const latestSignIn = useRef(signIn);
+  useEffect(() => {
+    latestSignIn.current = signIn;
+  }, [signIn]);
 
   useEffect(() => {
     if (isLoaded && isSignedIn) router.replace(continuation);
@@ -63,13 +70,14 @@ export function SignInFlow({ continuation }: { continuation: string }) {
       return;
     }
 
-    if (signIn.status === "complete") {
+    const { status, supportedSecondFactors } = latestSignIn.current;
+    if (status === "complete") {
       await finalize();
       return;
     }
 
-    if (signIn.status === "needs_client_trust") {
-      const hasEmailCode = signIn.supportedSecondFactors.some(
+    if (status === "needs_client_trust") {
+      const hasEmailCode = supportedSecondFactors.some(
         (factor) => factor.strategy === "email_code",
       );
       if (!hasEmailCode) {
@@ -83,7 +91,7 @@ export function SignInFlow({ continuation }: { continuation: string }) {
       return;
     }
 
-    if (signIn.status !== "needs_second_factor") {
+    if (status !== "needs_second_factor") {
       setError("L’accesso non è stato completato. Ricomincia e riprova.");
     }
   }

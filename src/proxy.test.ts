@@ -133,6 +133,26 @@ describe("application proxy", () => {
     },
   );
 
+  it("recognizes a session when another application reset the shared cookie", () => {
+    const withCookies = (cookies: Record<string, string>) =>
+      unstable_doesMiddlewareMatch({ config, url: "/pricing", cookies });
+    const ownCookie = "__client_uat_aB3-_x9z";
+    expect(withCookies({ __client_uat: "0", [ownCookie]: "1766400000" })).toBe(
+      true,
+    );
+    expect(withCookies({ theme: "dark", [ownCookie]: "0", a: "1" })).toBe(
+      false,
+    );
+  });
+
+  it.each(["__clerk_handshake", "__clerk_handshake_nonce"])(
+    "completes a session renewal that comes back with %s",
+    (parameter) => {
+      expect(runsOn(`/?${parameter}=abc`)).toBe(true);
+      expect(runsOn(`/pricing?utm_source=x&${parameter}=abc`)).toBe(true);
+    },
+  );
+
   it.each([
     "/chat",
     "/chat/abc",

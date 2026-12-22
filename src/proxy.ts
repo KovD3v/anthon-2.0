@@ -53,6 +53,28 @@ export const config = {
       source: "/((?:pricing|help|privacy|terms)?)",
       has: [{ type: "cookie", key: "__client_uat", value: "[1-9]\\d*" }],
     },
+    // Another Clerk application on the same parent domain can overwrite that
+    // cookie. The one with a suffix belongs to this application.
+    {
+      source: "/((?:pricing|help|privacy|terms)?)",
+      has: [
+        {
+          type: "header",
+          key: "cookie",
+          value: "(?:.*;\\s*)?__client_uat_[^=;]+=[1-9].*",
+        },
+      ],
+    },
+    // Clerk sends the visitor back with the result of a session renewal, also
+    // when the session has ended.
+    {
+      source: "/((?:pricing|help|privacy|terms)?)",
+      has: [{ type: "query", key: "__clerk_handshake" }],
+    },
+    {
+      source: "/((?:pricing|help|privacy|terms)?)",
+      has: [{ type: "query", key: "__clerk_handshake_nonce" }],
+    },
     // Always run for API routes
     "/(api|trpc)(.*)",
   ],

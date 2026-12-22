@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SignInFlow } from "./sign-in-flow";
@@ -30,7 +30,9 @@ vi.mock("next/navigation", () => ({ useRouter: () => mocks.router }));
 vi.mock("@clerk/nextjs", () => ({
   useAuth: () => mocks.auth,
   useSignIn: () => ({
-    signIn: mocks.signIn,
+    signIn: mocks.auth.isLoaded
+      ? mocks.signIn
+      : { ...mocks.signIn, status: "needs_identifier" },
     fetchStatus: "idle",
     errors: { fields: { identifier: null, password: null, code: null } },
   }),
@@ -40,7 +42,7 @@ vi.mock("@clerk/nextjs", () => ({
 describe("SignInFlow", () => {
   beforeEach(() => {
     mocks.signIn.status = "needs_identifier";
-    mocks.auth.isSignedIn = false;
+    mocks.auth = { isLoaded: true, isSignedIn: false };
     mocks.signIn.supportedSecondFactors = [];
     mocks.signIn.password.mockReset();
     mocks.signIn.finalize.mockReset();
@@ -88,6 +90,29 @@ describe("SignInFlow", () => {
       password: "password123",
     });
     expect(mocks.router.replace).toHaveBeenCalledWith("/admin?page=2");
+  });
+
+  it("completes a sign-in submitted before Clerk was ready", async () => {
+    mocks.auth = { isLoaded: false, isSignedIn: false };
+    const loaded = Promise.withResolvers<void>();
+    mocks.signIn.password.mockImplementation(async () => {
+      await loaded.promise;
+      mocks.signIn.status = "complete";
+      return { error: null };
+    });
+    mocks.signIn.finalize.mockResolvedValue({ error: null });
+    const user = userEvent.setup();
+    const view = render(<SignInFlow continuation="/chat" />);
+
+    await user.type(screen.getByLabelText("Email"), "coach@example.com");
+    await user.type(screen.getByLabelText("Password"), "password123");
+    await user.click(screen.getByRole("button", { name: "Accedi" }));
+    mocks.auth = { isLoaded: true, isSignedIn: false };
+    view.rerender(<SignInFlow continuation="/chat" />);
+    await act(async () => loaded.resolve());
+
+    expect(mocks.signIn.finalize).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("starts client trust verification on a new device", async () => {

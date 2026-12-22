@@ -5,7 +5,6 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type FormEvent, Suspense, use, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { DEFAULT_AUTH_CONTINUATION } from "@/lib/auth-continuation";
 import {
   AuthErrorSummary,
   AuthField,
@@ -40,9 +39,14 @@ export function ForgotPasswordFlow({
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (isLoaded && isSignedIn) {
-      void continuation.then((destination) => router.replace(destination));
-    }
+    if (!isLoaded || !isSignedIn) return;
+    let active = true;
+    void continuation.then((destination) => {
+      if (active) router.replace(destination);
+    });
+    return () => {
+      active = false;
+    };
   }, [continuation, isLoaded, isSignedIn, router]);
 
   async function finalize() {
@@ -268,10 +272,12 @@ export function ForgotPasswordFlow({
               )}
               <Suspense
                 fallback={
-                  <SignInLink continuation={DEFAULT_AUTH_CONTINUATION} />
+                  <span className="font-semibold text-muted-foreground">
+                    Torna all’accesso
+                  </span>
                 }
               >
-                <ResolvedSignInLink continuation={continuation} />
+                <SignInLink continuation={continuation} />
               </Suspense>
             </div>
           </>
@@ -281,18 +287,10 @@ export function ForgotPasswordFlow({
   );
 }
 
-function ResolvedSignInLink({
-  continuation,
-}: {
-  continuation: Promise<string>;
-}) {
-  return <SignInLink continuation={use(continuation)} />;
-}
-
-function SignInLink({ continuation }: { continuation: string }) {
+function SignInLink({ continuation }: { continuation: Promise<string> }) {
   return (
     <Link
-      href={`/sign-in?${new URLSearchParams({ redirect_url: continuation })}`}
+      href={`/sign-in?${new URLSearchParams({ redirect_url: use(continuation) })}`}
       className="font-semibold text-foreground underline-offset-4 hover:underline"
     >
       Torna all’accesso
