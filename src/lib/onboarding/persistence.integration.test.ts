@@ -9,12 +9,15 @@ import {
   OnboardingStepStaleError,
 } from "./persistence";
 
+/** Many users at once: only some of the requests of one user overlap. */
+const forTenUsers = (check: () => Promise<void>) =>
+  Promise.all(Array.from({ length: 10 }, check));
+
 describe("getOnboardingSessionDto", () => {
   beforeEach(resetIntegrationDb);
 
   it("creates one session for concurrent first loads and reuses it", async () => {
-    // Several users: the first loads only overlap once the pool is warm.
-    for (let round = 0; round < 10; round += 1) {
+    await forTenUsers(async () => {
       const user = await createUser();
 
       const [first, ...others] = await Promise.all(
@@ -27,7 +30,7 @@ describe("getOnboardingSessionDto", () => {
       await expect(
         prisma.onboardingSession.count({ where: { userId: user.id } }),
       ).resolves.toBe(1);
-    }
+    });
   });
 
   it("rejects a completed user even when a session exists", async () => {
@@ -69,7 +72,7 @@ describe("concurrent onboarding changes", () => {
       messagesAdded: 1,
     },
   ])("never loses a saved answer to $name", async (other) => {
-    for (let round = 0; round < 10; round += 1) {
+    await forTenUsers(async () => {
       const user = await createUser();
       await getOnboardingSessionDto(user.id);
       const before = await skipStep(user.id, 0);
@@ -91,6 +94,6 @@ describe("concurrent onboarding changes", () => {
           (accepted[0] ? 2 : 0) +
           (accepted[1] ? other.messagesAdded : 0),
       );
-    }
+    });
   });
 });
