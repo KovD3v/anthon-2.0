@@ -150,6 +150,14 @@ describe("application proxy", () => {
     (parameter) => {
       expect(runsOn(`/?${parameter}=abc`)).toBe(true);
       expect(runsOn(`/pricing?utm_source=x&${parameter}=abc`)).toBe(true);
+      // A production instance of Clerk answers with a cookie.
+      expect(
+        unstable_doesMiddlewareMatch({
+          config,
+          url: "/pricing",
+          cookies: { theme: "dark", __client_uat: "0", [parameter]: "abc" },
+        }),
+      ).toBe(true);
     },
   );
 

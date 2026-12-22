@@ -54,19 +54,24 @@ export const config = {
       has: [{ type: "cookie", key: "__client_uat", value: "[1-9]\\d*" }],
     },
     // Another Clerk application on the same parent domain can overwrite that
-    // cookie. The one with a suffix belongs to this application.
+    // cookie, but not the copy with the suffix of this application. The suffix
+    // is not known here, so the copy of another application matches too, which
+    // costs its visitors one session check.
+    //
+    // After a session renewal Clerk sends the visitor back with the result in a
+    // cookie, or in the address for a development instance, also when the
+    // session has ended.
     {
       source: "/((?:pricing|help|privacy|terms)?)",
       has: [
         {
           type: "header",
           key: "cookie",
-          value: "(?:.*;\\s*)?__client_uat_[^=;]+=[1-9].*",
+          value:
+            "(?:.*;\\s*)?__(?:client_uat_[^=;]+=[1-9]|clerk_handshake(?:_nonce)?=).*",
         },
       ],
     },
-    // Clerk sends the visitor back with the result of a session renewal, also
-    // when the session has ended.
     {
       source: "/((?:pricing|help|privacy|terms)?)",
       has: [{ type: "query", key: "__clerk_handshake" }],
