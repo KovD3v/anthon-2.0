@@ -2,6 +2,7 @@
 
 import { cleanup, render, screen } from "@testing-library/react";
 import type { ComponentProps, ReactNode } from "react";
+import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatList } from "./ChatList";
 
@@ -33,8 +34,8 @@ function localIso(daysAgo: number) {
   return date.toISOString();
 }
 
-function renderChatList(chats: ComponentProps<typeof ChatList>["chats"]) {
-  return render(
+function chatList(chats: ComponentProps<typeof ChatList>["chats"]) {
+  return (
     <ChatList
       chats={chats}
       isLoading={false}
@@ -45,8 +46,12 @@ function renderChatList(chats: ComponentProps<typeof ChatList>["chats"]) {
       onSelect={vi.fn()}
       onCreate={vi.fn()}
       onRename={vi.fn(async () => true)}
-    />,
+    />
   );
+}
+
+function renderChatList(chats: ComponentProps<typeof ChatList>["chats"]) {
+  return render(chatList(chats));
 }
 
 function chat(id: string, daysAgo: number) {
@@ -85,4 +90,17 @@ describe("ChatList period sections", () => {
     ).toBeTruthy();
     expect(screen.getByRole("link", { name: "vecchia" })).toBeTruthy();
   });
+});
+
+// Opening the phone sidebar mounts the whole list. The first pass has to stay
+// short, and the server render shows exactly that pass.
+it("renders the rows below the fold in a second pass", () => {
+  const chats = Array.from({ length: 80 }, (_, index) =>
+    chat(`chat-${index}`, 0),
+  );
+
+  expect(renderToString(chatList(chats)).match(/<li>/g)).toHaveLength(30);
+
+  renderChatList(chats);
+  expect(screen.getAllByRole("listitem")).toHaveLength(80);
 });

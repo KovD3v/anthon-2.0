@@ -3,12 +3,15 @@
 import { AnimatePresence, m, useReducedMotion } from "framer-motion";
 import { Check, Loader2, Pencil, Plus, Trash2, X } from "lucide-react";
 import Link from "next/link";
-import { useState } from "react";
+import { useDeferredValue, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { duration, ease } from "@/lib/motion";
 import { getCreateChatButtonState } from "../chat/create-chat-ui";
 import { ChatIcon } from "./ChatIcon";
 import { groupChatsByPeriod, type SidebarChat } from "./chat-periods";
+
+/** More rows than a phone can show, so nothing visible arrives late. */
+const FIRST_ROWS = 30;
 
 interface ChatListProps {
   chats: SidebarChat[];
@@ -40,7 +43,12 @@ export function ChatList({
     isCreating: isCreatingChat,
     idleLabel: "Nuova Chat",
   });
-  const chatGroups = groupChatsByPeriod(chats);
+  // The phone sidebar mounts this list when it opens. The rows below the fold
+  // follow in a render of their own, so they do not delay the opening.
+  const showsAllRows = useDeferredValue(true, false);
+  const chatGroups = groupChatsByPeriod(
+    showsAllRows ? chats : chats.slice(0, FIRST_ROWS),
+  );
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
