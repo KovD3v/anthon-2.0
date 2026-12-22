@@ -10,7 +10,15 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ComponentProps, useRef, useState } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import type { RoutineCardData } from "@/lib/coaching/routine";
 import type { AttachmentData, ChatData } from "@/types/chat";
 import { ChatConversationClient } from "./chat-conversation-client";
@@ -636,6 +644,13 @@ function deferredResponse() {
   });
   return { promise, reject, resolve };
 }
+
+// The first edit or regeneration loads the AI SDK, which on a busy computer
+// takes longer than `waitFor` waits.
+beforeAll(async () => {
+  const { chatEngine } = await import("../../components/deferred-modules");
+  await chatEngine.load();
+}, 30_000);
 
 afterEach(() => {
   cleanup();
