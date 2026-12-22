@@ -333,6 +333,7 @@ interface SidebarContentsProps {
   isRoutineCollectionLoading: boolean;
   routinesEnabled: boolean;
   onRetryRoutineCollection: () => void;
+  onOpenRoutines?: () => void;
 }
 
 function SidebarContents({
@@ -354,6 +355,7 @@ function SidebarContents({
   isRoutineCollectionLoading,
   routinesEnabled,
   onRetryRoutineCollection,
+  onOpenRoutines,
 }: SidebarContentsProps) {
   return (
     <div className="flex h-full w-72 flex-col pt-[env(safe-area-inset-top)]">
@@ -385,6 +387,7 @@ function SidebarContents({
           isLoading={isRoutineCollectionLoading}
           error={routineCollectionError}
           onRetry={onRetryRoutineCollection}
+          onNavigate={onOpenRoutines}
         />
       ) : null}
       <div className="shrink-0" data-testid="sidebar-profile">
@@ -1246,6 +1249,7 @@ export function LayoutClient({
               onRetryRoutineCollection={() => {
                 void refreshRoutineCollection();
               }}
+              onOpenRoutines={() => setIsMobileSidebarOpen(false)}
             />
           </DeferredMobileSidebarSheet>
         )}
