@@ -47,9 +47,3 @@ export const defaultTransition = {
   duration: duration.base,
   ease: ease.out,
 } as const;
-
-/** Slow transition for page-level elements */
-export const slowTransition = {
-  duration: duration.slow,
-  ease: ease.out,
-} as const;
