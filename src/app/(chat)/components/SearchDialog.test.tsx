@@ -23,7 +23,7 @@ function SearchDialogHarness() {
       <button type="button" onClick={() => setIsOpen(true)}>
         Apri ricerca
       </button>
-      <SearchDialog isOpen={isOpen} onClose={() => setIsOpen(false)} />
+      <SearchDialog open={isOpen} onOpenChange={setIsOpen} />
     </>
   );
 }

@@ -976,6 +976,11 @@ describe("mobile chat landing navigation", () => {
     await screen.findByRole("dialog", {
       name: "Cerca nelle conversazioni",
     });
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole("textbox", { name: "Cerca nei messaggi" }),
+      ),
+    );
     await user.keyboard("{Escape}");
 
     await waitFor(() =>

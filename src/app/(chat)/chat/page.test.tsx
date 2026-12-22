@@ -341,7 +341,7 @@ describe("chat landing page", () => {
     await screen.findByRole("group", { name: "Esito del tentativo" });
     await user.click(screen.getByRole("button", { name: "Archivia routine" }));
 
-    const dialog = screen.getByRole("alertdialog", {
+    const dialog = await screen.findByRole("alertdialog", {
       name: "Archiviare la routine?",
     });
     expect(mocks.archiveRoutine).not.toHaveBeenCalled();
@@ -395,7 +395,7 @@ describe("chat landing page", () => {
 
     await screen.findByRole("group", { name: "Esito del tentativo" });
     await user.click(screen.getByRole("button", { name: "Archivia routine" }));
-    const dialog = screen.getByRole("alertdialog", {
+    const dialog = await screen.findByRole("alertdialog", {
       name: "Archiviare la routine?",
     });
     mocks.routerReplace.mockClear();
@@ -432,7 +432,7 @@ describe("chat landing page", () => {
 
     await screen.findByRole("group", { name: "Esito del tentativo" });
     await user.click(screen.getByRole("button", { name: "Archivia routine" }));
-    const dialog = screen.getByRole("alertdialog", {
+    const dialog = await screen.findByRole("alertdialog", {
       name: "Archiviare la routine?",
     });
     mocks.routerReplace.mockClear();
@@ -467,7 +467,7 @@ describe("chat landing page", () => {
 
     await screen.findByRole("group", { name: "Esito del tentativo" });
     await user.click(screen.getByRole("button", { name: "Archivia routine" }));
-    const dialog = screen.getByRole("alertdialog", {
+    const dialog = await screen.findByRole("alertdialog", {
       name: "Archiviare la routine?",
     });
     await user.click(within(dialog).getByRole("button", { name: "Annulla" }));

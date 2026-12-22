@@ -1,0 +1,157 @@
+// @vitest-environment jsdom
+
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { useState } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({ toastError: vi.fn() }));
+vi.mock("sonner", () => ({ toast: { error: mocks.toastError } }));
+vi.mock("@/lib/client-error-reporting", () => ({ reportClientError: vi.fn() }));
+
+type DeferredModuleExports = typeof import("./deferred-module");
+let deferred: DeferredModuleExports;
+
+beforeEach(async () => {
+  vi.resetModules();
+  mocks.toastError.mockReset();
+  deferred = await import("./deferred-module");
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+function TestDialog({ open, label }: { open: boolean; label: string }) {
+  return (
+    <div data-testid="dialog" data-open={open}>
+      {label}
+    </div>
+  );
+}
+
+describe("deferModule", () => {
+  it("shares one load and exposes the module once it has arrived", async () => {
+    const importModule = vi.fn(async () => ({ value: 1 }));
+    const module = deferred.deferModule(importModule);
+    expect(module.peek()).toBeNull();
+
+    const [first, second] = await Promise.all([module.load(), module.load()]);
+
+    expect(first).toBe(second);
+    expect(importModule).toHaveBeenCalledOnce();
+    expect(module.peek()).toBe(first);
+  });
+
+  it("retries after a failed load", async () => {
+    const importModule = vi
+      .fn<() => Promise<string>>()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue("loaded");
+    const module = deferred.deferModule(importModule);
+
+    await expect(module.load()).rejects.toThrow("offline");
+    await expect(module.load()).resolves.toBe("loaded");
+  });
+});
+
+describe("usePreloadDeferredModules", () => {
+  function Page() {
+    deferred.usePreloadDeferredModules();
+    return null;
+  }
+
+  it("loads nothing with the page and everything on the first interaction", () => {
+    vi.useFakeTimers();
+    const importModule = vi.fn(async () => "module");
+    deferred.deferModule(importModule);
+    render(<Page />);
+    expect(importModule).not.toHaveBeenCalled();
+
+    fireEvent.pointerDown(document.body);
+
+    expect(importModule).toHaveBeenCalledOnce();
+    const importLater = vi.fn(async () => "later");
+    deferred.deferModule(importLater);
+    expect(importLater).toHaveBeenCalledOnce();
+  });
+
+  it("loads in idle time when the visitor does not interact", () => {
+    vi.useFakeTimers();
+    const importModule = vi.fn(async () => "module");
+    deferred.deferModule(importModule);
+    render(<Page />);
+
+    vi.advanceTimersByTime(10_000);
+
+    expect(importModule).toHaveBeenCalledOnce();
+  });
+});
+
+describe("deferDialog", () => {
+  it("loads on the first opening and mounts closed before it opens", async () => {
+    const opens: boolean[] = [];
+    const importDialog = vi.fn(async () => (props: { open: boolean }) => {
+      opens.push(props.open);
+      return <TestDialog open={props.open} label="Conferma" />;
+    });
+    const Dialog = deferred.deferDialog<{
+      open: boolean;
+      onOpenChange: (open: boolean) => void;
+    }>(importDialog);
+    const { rerender } = render(<Dialog open={false} onOpenChange={vi.fn()} />);
+    expect(importDialog).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("dialog")).toBeNull();
+
+    rerender(<Dialog open onOpenChange={vi.fn()} />);
+
+    await waitFor(() =>
+      expect(screen.getByTestId("dialog").dataset.open).toBe("true"),
+    );
+    expect(opens[0]).toBe(false);
+
+    rerender(<Dialog open={false} onOpenChange={vi.fn()} />);
+    expect(screen.getByTestId("dialog").dataset.open).toBe("false");
+  });
+
+  it("closes and reports when the code cannot load, then retries", async () => {
+    const importDialog = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue(TestDialog);
+    const Dialog = deferred.deferDialog<{
+      open: boolean;
+      label: string;
+      onOpenChange: (open: boolean) => void;
+    }>(importDialog);
+    function Page() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            Apri
+          </button>
+          <output>{open ? "aperto" : "chiuso"}</output>
+          <Dialog open={open} label="Cerca" onOpenChange={setOpen} />
+        </>
+      );
+    }
+    render(<Page />);
+    const openButton = screen.getByRole("button", { name: "Apri" });
+
+    fireEvent.click(openButton);
+    await waitFor(() => expect(mocks.toastError).toHaveBeenCalledOnce());
+    expect(screen.getByRole("status").textContent).toBe("chiuso");
+    fireEvent.click(openButton);
+
+    await waitFor(() =>
+      expect(screen.getByTestId("dialog").dataset.open).toBe("true"),
+    );
+  });
+});

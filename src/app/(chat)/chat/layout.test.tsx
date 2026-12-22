@@ -320,9 +320,9 @@ describe("chat mobile viewport layout", () => {
     );
 
     expect(layoutClient).toContain(
-      "<Sheet\n            open={isMobileSidebarOpen}",
+      "<DeferredMobileSidebarSheet\n            open={isMobileSidebarOpen}",
     );
-    expect(layoutClient).toContain("onCloseAutoFocus");
+    expect(layoutClient).toContain("onRestoreFocus");
     expect(layoutClient).toContain(
       "installDocumentScrollLock(document.body, isMobileSidebarViewport)",
     );

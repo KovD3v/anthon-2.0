@@ -326,6 +326,7 @@ export function MessageList({
             isLatest: index === messages.length - 1,
             pendingLabel: pendingAssistantLabel,
             hasRenderableAttachment: hasPersistedAudioAttachment(message),
+            hasRoutineProposal: getRoutineProposalData(message.parts) !== null,
           }) !== "hidden",
       ),
     [messages, pendingAssistantLabel],
@@ -726,6 +727,8 @@ export function MessageList({
                     pendingLabel: assistantPendingLabel,
                     hasRenderableAttachment:
                       hasPersistedAudioAttachment(message),
+                    hasRoutineProposal:
+                      getRoutineProposalData(message.parts) !== null,
                   });
               const assistantDisplayState = getAssistantMessageDisplayState({
                 message,

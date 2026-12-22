@@ -16,22 +16,14 @@ import {
 } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { ConfirmDialog } from "@/components/ui/confirm-dialog";
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetTitle,
-} from "@/components/ui/sheet";
 import { useConfirm } from "@/hooks/use-confirm";
 import { useKeyboardShortcut } from "@/hooks/useKeyboardShortcut";
 import { normalizeChatIcon } from "@/lib/chat-icons";
 import { reportClientError } from "@/lib/client-error-reporting";
 import type { RoutineCardData } from "@/lib/coaching/routine";
-import {
-  buildRoutineChatPrompt,
-  type PendingRoutineChatContext,
-  type RoutineChatMode,
+import type {
+  PendingRoutineChatContext,
+  RoutineChatMode,
 } from "@/lib/coaching/routine-chat";
 import {
   fetchActiveRoutineForReturn,
@@ -42,11 +34,16 @@ import { installDocumentScrollLock } from "@/lib/document-scroll-lock";
 import { installChatViewportSizing } from "@/lib/visual-viewport";
 import type { AttachmentData, Chat, ChatData, UsageData } from "@/types/chat";
 import { ChatList } from "../../(chat)/components/ChatList";
+import {
+  DeferredConfirmDialog,
+  DeferredMobileSidebarSheet,
+  DeferredSearchDialog,
+} from "../../(chat)/components/deferred-dialogs";
 import { RoutineSidebarShelf } from "../../(chat)/components/RoutineSidebarShelf";
-import { SearchDialog } from "../../(chat)/components/SearchDialog";
 import { SidebarBottom } from "../../(chat)/components/SidebarBottom";
 import { SidebarHeader } from "../../(chat)/components/SidebarHeader";
 import { UsageBanner } from "../../(chat)/components/UsageBanner";
+import { usePreloadDeferredModules } from "../../(chat)/lib/deferred-module";
 
 // -----------------------------------------------------
 // Types
@@ -404,6 +401,7 @@ export function LayoutClient({
   isGuest: boolean;
   sidebarSlot?: React.ReactNode;
 }) {
+  usePreloadDeferredModules();
   const { user } = useUser();
   const router = useRouter();
   const pathname = usePathname();
@@ -1028,18 +1026,34 @@ export function LayoutClient({
     }
   };
 
-  const createRoutineChat = (routine: RoutineCardData, mode: RoutineChatMode) =>
-    createChat({
+  const createRoutineChat = async (
+    routine: RoutineCardData,
+    mode: RoutineChatMode,
+  ) => {
+    let initialMessage: string | undefined;
+    if (mode === "adapt") {
+      try {
+        const { buildRoutineChatPrompt } = await import(
+          "@/lib/coaching/routine-chat"
+        );
+        initialMessage = buildRoutineChatPrompt(routine, mode);
+      } catch (error) {
+        reportClientError(error, { source: "chat.create_chat" });
+        toast.error("Creazione conversazione fallita");
+        return null;
+      }
+    }
+
+    return createChat({
       title: `${mode === "repeat" ? "Ripeti" : "Adatta"}: ${routine.proposal.title}`,
       // Repeating is a local invocation of the saved routine. The card is
       // already actionable in the new chat, so do not spend a model turn
       // restating it. Adaptation still needs an Anthon turn to propose a new
       // version from the user's feedback.
-      ...(mode === "adapt"
-        ? { initialMessage: buildRoutineChatPrompt(routine, mode) }
-        : {}),
+      ...(initialMessage ? { initialMessage } : {}),
       routineContext: { mode, routineId: routine.id, routine },
     });
+  };
 
   // Rename chat
   const renameChat = async (id: string, newTitle: string): Promise<boolean> => {
@@ -1183,66 +1197,55 @@ export function LayoutClient({
         }}
       >
         {isMobileSidebarViewport && (
-          <Sheet
+          <DeferredMobileSidebarSheet
             open={isMobileSidebarOpen}
             onOpenChange={setIsMobileSidebarOpen}
+            onRestoreFocus={() => {
+              if (
+                isMobileSidebarViewportRef.current &&
+                isRenderedVisible(sidebarReturnFocusRef.current)
+              ) {
+                sidebarReturnFocusRef.current.focus();
+                return;
+              }
+
+              const desktopSidebarControl =
+                desktopSidebarRef.current?.querySelector<HTMLButtonElement>(
+                  'button[aria-label="Chiudi la barra laterale"]',
+                ) ?? null;
+              if (isRenderedVisible(desktopSidebarControl)) {
+                desktopSidebarControl.focus();
+                return;
+              }
+
+              focusVisibleMainContent(mainContentRef.current);
+            }}
           >
-            <SheetContent
-              side="left"
-              showCloseButton={false}
-              className="w-72 max-w-[85vw] gap-0 p-0"
-              onCloseAutoFocus={(event) => {
-                event.preventDefault();
-                if (
-                  isMobileSidebarViewportRef.current &&
-                  isRenderedVisible(sidebarReturnFocusRef.current)
-                ) {
-                  sidebarReturnFocusRef.current.focus();
-                  return;
-                }
-
-                const desktopSidebarControl =
-                  desktopSidebarRef.current?.querySelector<HTMLButtonElement>(
-                    'button[aria-label="Chiudi la barra laterale"]',
-                  ) ?? null;
-                if (isRenderedVisible(desktopSidebarControl)) {
-                  desktopSidebarControl.focus();
-                  return;
-                }
-
-                focusVisibleMainContent(mainContentRef.current);
+            <SidebarContents
+              chats={chats}
+              isLoading={isLoading}
+              isCreatingChat={isCreatingChat}
+              currentChatId={currentChatId}
+              deletingChatId={deletingChatId}
+              onDelete={deleteChat}
+              onSelect={(id) => {
+                navigateToChat(id);
+                setIsMobileSidebarOpen(false);
               }}
-            >
-              <SheetTitle className="sr-only">Conversazioni</SheetTitle>
-              <SheetDescription className="sr-only">
-                Elenco delle tue conversazioni.
-              </SheetDescription>
-              <SidebarContents
-                chats={chats}
-                isLoading={isLoading}
-                isCreatingChat={isCreatingChat}
-                currentChatId={currentChatId}
-                deletingChatId={deletingChatId}
-                onDelete={deleteChat}
-                onSelect={(id) => {
-                  navigateToChat(id);
-                  setIsMobileSidebarOpen(false);
-                }}
-                onCreate={createChat}
-                onSearch={user ? () => setIsSearchOpen(true) : undefined}
-                onRename={renameChat}
-                onClose={() => setIsMobileSidebarOpen(false)}
-                isGuest={isGuest}
-                routineCollection={routineCollection}
-                routineCollectionError={routineCollectionError}
-                isRoutineCollectionLoading={isRoutineCollectionLoading}
-                routinesEnabled={routinesEnabled}
-                onRetryRoutineCollection={() => {
-                  void refreshRoutineCollection();
-                }}
-              />
-            </SheetContent>
-          </Sheet>
+              onCreate={createChat}
+              onSearch={user ? () => setIsSearchOpen(true) : undefined}
+              onRename={renameChat}
+              onClose={() => setIsMobileSidebarOpen(false)}
+              isGuest={isGuest}
+              routineCollection={routineCollection}
+              routineCollectionError={routineCollectionError}
+              isRoutineCollectionLoading={isRoutineCollectionLoading}
+              routinesEnabled={routinesEnabled}
+              onRetryRoutineCollection={() => {
+                void refreshRoutineCollection();
+              }}
+            />
+          </DeferredMobileSidebarSheet>
         )}
 
         {!isMobileSidebarViewport && (
@@ -1310,16 +1313,16 @@ export function LayoutClient({
         </main>
       </div>
       {sidebarSlot}
-      <SearchDialog
-        isOpen={isSearchOpen}
-        onClose={() => setIsSearchOpen(false)}
+      <DeferredSearchDialog
+        open={isSearchOpen}
+        onOpenChange={setIsSearchOpen}
         onResultNavigation={() => {
           if (isMobileSidebarViewport) {
             setIsMobileSidebarOpen(false);
           }
         }}
       />
-      <ConfirmDialog
+      <DeferredConfirmDialog
         open={isOpen}
         onOpenChange={setIsOpen}
         onConfirm={handleConfirm}
