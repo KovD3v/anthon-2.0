@@ -20,6 +20,20 @@ import {
 import { AuthFormPanel, AuthHeader } from "./auth-shell";
 import { MfaChallenge } from "./mfa-challenge";
 
+export function AuthContinueStatus() {
+  return (
+    <AuthFormPanel>
+      <AuthHeader
+        title="Verifichiamo l’accesso"
+        description="Stiamo recuperando la tua sessione."
+      />
+      <output className="text-sm text-muted-foreground" aria-live="polite">
+        Accesso in corso…
+      </output>
+    </AuthFormPanel>
+  );
+}
+
 export function AuthContinueFlow({ continuation }: { continuation: string }) {
   const router = useRouter();
   const { isLoaded: authLoaded, isSignedIn } = useAuth();
@@ -47,17 +61,7 @@ export function AuthContinueFlow({ continuation }: { continuation: string }) {
   }, [authLoaded, continuation, isSignedIn, router]);
 
   if (!authLoaded || isSignedIn) {
-    return (
-      <AuthFormPanel>
-        <AuthHeader
-          title="Verifichiamo l’accesso"
-          description="Stiamo recuperando la tua sessione."
-        />
-        <output className="text-sm text-muted-foreground" aria-live="polite">
-          Accesso in corso…
-        </output>
-      </AuthFormPanel>
-    );
+    return <AuthContinueStatus />;
   }
 
   async function finalizeSignUp() {
