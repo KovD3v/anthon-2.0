@@ -34,7 +34,7 @@ export interface DeferredModule<T> {
 
 const IDLE_PRELOAD_DELAY_MS = 3000;
 const INTERACTION_EVENTS = [
-  "pointerdown",
+  "pointerup",
   "pointermove",
   "keydown",
   "focusin",
@@ -45,7 +45,16 @@ let isPreloading = false;
 
 function preload(load: () => Promise<unknown>) {
   // A failed preload is not an error yet: the action that needs it retries.
-  load().catch(() => {});
+  return load().catch(() => {});
+}
+
+/**
+ * One module at a time, in order of registration, so that the preload does not
+ * hold up the request of the very tap that started it. What that tap needs is
+ * loaded at once by its own component.
+ */
+async function preloadAll() {
+  for (const load of registeredLoads) await preload(load);
 }
 
 /**
@@ -78,7 +87,7 @@ export function deferModule<T>(
 
   if (serverModule === undefined) {
     registeredLoads.add(load);
-    if (isPreloading) preload(load);
+    if (isPreloading) void preload(load);
   }
 
   return {
@@ -111,7 +120,8 @@ export function usePreloadDeferredModules() {
     const start = () => {
       stopListening();
       isPreloading = true;
-      for (const load of registeredLoads) preload(load);
+      // After the handlers of this interaction, so their requests go first.
+      window.setTimeout(preloadAll);
     };
     const timer = window.setTimeout(() => {
       // Safari has no requestIdleCallback.

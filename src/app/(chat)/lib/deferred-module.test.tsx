@@ -68,16 +68,33 @@ describe("usePreloadDeferredModules", () => {
     return null;
   }
 
-  it("loads nothing with the page and everything on the first interaction", () => {
+  it("loads nothing with the page and everything after the first interaction", async () => {
     vi.useFakeTimers();
-    const importModule = vi.fn(async () => "module");
-    deferred.deferModule(importModule);
+    let arrive: () => void = () => {};
+    const importFirst = vi.fn(
+      () =>
+        new Promise<string>((resolve) => {
+          arrive = () => resolve("first");
+        }),
+    );
+    const importSecond = vi.fn(async () => "second");
+    deferred.deferModule(importFirst);
+    deferred.deferModule(importSecond);
     render(<Page />);
-    expect(importModule).not.toHaveBeenCalled();
+    expect(importFirst).not.toHaveBeenCalled();
 
-    fireEvent.pointerDown(document.body);
+    // The handlers of the interaction run before the preload starts.
+    fireEvent.pointerUp(document.body);
+    expect(importFirst).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(importFirst).toHaveBeenCalledOnce();
 
-    expect(importModule).toHaveBeenCalledOnce();
+    // One module at a time leaves room for the requests of that interaction.
+    expect(importSecond).not.toHaveBeenCalled();
+    arrive();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(importSecond).toHaveBeenCalledOnce();
+
     const importLater = vi.fn(async () => "later");
     deferred.deferModule(importLater);
     expect(importLater).toHaveBeenCalledOnce();

@@ -8,6 +8,15 @@ import { deferModule } from "../lib/deferred-module";
  * the conversation it opens will need.
  */
 
+/** First, because nothing can be sent or answered without it. */
+export const chatEngine = deferModule(async () => {
+  const [engine] = await Promise.all([
+    import("../chat/[id]/chat-engine"),
+    whenMessagesCanRender(),
+  ]);
+  return engine;
+});
+
 export const markdownRenderer = deferModule(
   () => import("./MarkdownRenderer"),
   typeof window === "undefined"
@@ -44,11 +53,3 @@ export function whenMessagesCanRender() {
     technicalMetrics.whenSettled(),
   ]);
 }
-
-export const chatEngine = deferModule(async () => {
-  const [engine] = await Promise.all([
-    import("../chat/[id]/chat-engine"),
-    whenMessagesCanRender(),
-  ]);
-  return engine;
-});
