@@ -11,18 +11,25 @@ test.describe("authenticated access lifecycle", () => {
     await authenticateE2EPage(page, E2E_ACCESS_USERS.noAccess.clerkId);
     await page.goto(`/chat/${E2E_ACCESS_USERS.noAccess.chatId}`);
 
+    // React may keep a hidden copy of streamed content for a moment.
     await expect(
-      page.getByText("Il messaggio resta mio anche senza un piano.", {
-        exact: true,
-      }),
+      page
+        .getByText("Il messaggio resta mio anche senza un piano.", {
+          exact: true,
+        })
+        .filter({ visible: true }),
     ).toBeVisible();
     await expect(
-      page.getByText("La cronologia resta disponibile.", { exact: true }),
+      page
+        .getByText("La cronologia resta disponibile.", { exact: true })
+        .filter({ visible: true }),
     ).toBeVisible();
 
     await page.reload();
     await expect(
-      page.getByText("La cronologia resta disponibile.", { exact: true }),
+      page
+        .getByText("La cronologia resta disponibile.", { exact: true })
+        .filter({ visible: true }),
     ).toBeVisible();
   });
 
@@ -43,7 +50,9 @@ test.describe("authenticated access lifecycle", () => {
       page.getByRole("link", { name: "Vedi i piani" }),
     ).toHaveAttribute("href", "/pricing");
     await expect(
-      page.getByText("La cronologia resta disponibile.", { exact: true }),
+      page
+        .getByText("La cronologia resta disponibile.", { exact: true })
+        .filter({ visible: true }),
     ).toBeVisible();
   });
 

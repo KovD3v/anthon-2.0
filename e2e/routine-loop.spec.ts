@@ -24,7 +24,7 @@ test.describe("authenticated routine loop", () => {
       page.getByText("Routine pronta", { exact: true }),
     ).toBeVisible();
     await expect(
-      page.locator("h3").filter({ hasText: ROUTINE_TITLE }),
+      page.locator("h3").filter({ hasText: ROUTINE_TITLE, visible: true }),
     ).toBeVisible();
     await expect(
       page.getByText("Risposta E2E routine ripetuta.", { exact: true }),
@@ -44,7 +44,7 @@ test.describe("authenticated routine loop", () => {
 
     await page.reload();
     await expect(
-      page.locator("h3").filter({ hasText: ROUTINE_TITLE }),
+      page.locator("h3").filter({ hasText: ROUTINE_TITLE, visible: true }),
     ).toBeVisible();
     await expect(
       page.getByRole("button", { name: "Salva routine" }),

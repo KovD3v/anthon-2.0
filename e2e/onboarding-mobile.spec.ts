@@ -29,7 +29,9 @@ test.describe("mobile onboarding input", () => {
     await expect(input).toHaveValue("Prima riga\nSeconda riga");
     await expect.poll(() => answerRequests, { timeout: 500 }).toBe(0);
     await expect(
-      page.getByText("Passaggio 1 di 5", { exact: true }),
+      page
+        .getByText("Passaggio 1 di 5", { exact: true })
+        .filter({ visible: true }),
     ).toBeVisible();
   });
 
