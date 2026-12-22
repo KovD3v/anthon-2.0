@@ -238,6 +238,24 @@ describe("streamMultimodalCompletion", () => {
     expect(mocks.recordAiOperationFailure).not.toHaveBeenCalled();
   });
 
+  it("saves an answer whose stream reports no usage and still counts the call", async () => {
+    const model = provider();
+    const onFinish = vi.fn();
+    const { textStream } = start({ onFinish });
+    model.send(": OPENROUTER PROCESSING\n\n", delta("ok"), stop);
+    model.close();
+
+    expect(await readAll(textStream)).toEqual(["ok"]);
+    expect(onFinish).toHaveBeenCalledTimes(1);
+    expect(mocks.recordAiOperation).toHaveBeenCalledExactlyOnceWith({
+      operation: "coaching",
+      modelId: MODEL,
+      failed: false,
+      providerMetadata: { openrouter: { usage: undefined } },
+    });
+    expect(mocks.recordAiOperationFailure).not.toHaveBeenCalled();
+  });
+
   it("uses reasoning only when the answer has no text", async () => {
     const model = provider();
     const onFinish = vi.fn();
