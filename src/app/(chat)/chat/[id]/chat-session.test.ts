@@ -167,7 +167,8 @@ describe("ChatSession", () => {
 
     expect(session.state.messages).toEqual([]);
     expect(session.state.status).toBe("ready");
-    expect(options.onFinish).toHaveBeenCalledOnce();
+    // No response ended, so there is nothing to reconcile with the server.
+    expect(options.onFinish).not.toHaveBeenCalled();
 
     const next = session.sendMessage(userMessage("web-2", "Altra domanda"));
     expect(session.state.status).toBe("submitted");
@@ -229,13 +230,11 @@ describe("ChatSession", () => {
       userMessage("user-1", "Vecchia"),
       { id: "assistant-old", role: "assistant", parts: [] },
     ]);
-    const sent = session.sendMessage({
+    await engine.arrive();
+    await session.sendMessage({
       ...userMessage("user-1", "Nuova"),
       messageId: "user-1",
     });
-    expect(session.state.messages).toHaveLength(2);
-    await engine.arrive();
-    await sent;
 
     expect(session.state.messages.map(({ id }) => id)).toEqual([
       "user-1",

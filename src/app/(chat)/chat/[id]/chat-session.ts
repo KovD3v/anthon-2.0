@@ -7,7 +7,10 @@ type ChatEngineModule = typeof import("./chat-engine");
 type ChatEngine = ReturnType<ChatEngineModule["createChatEngine"]>;
 interface OutgoingMessage extends Pick<ChatUIMessage, "role" | "parts"> {
   id?: string;
-  /** Replaces this message and everything after it. */
+  /**
+   * Replaces this message and everything after it. Load the engine first: only
+   * a new message can wait for it.
+   */
   messageId?: string;
 }
 type Listener = () => void;
@@ -122,9 +125,7 @@ export class ChatSession {
       ...message,
       id: message.id ?? crypto.randomUUID().replaceAll("-", "").slice(0, 16),
     };
-    // An edited or regenerated message is already on screen.
-    const isPreviewed = message.messageId == null;
-    if (isPreviewed) state.pushMessage(outgoing);
+    state.pushMessage(outgoing);
     state.error = undefined;
     state.status = "submitted";
     let cancel = () => {};
@@ -135,7 +136,6 @@ export class ChatSession {
     const isCancelled = () => this.#cancelWaiting !== cancel;
 
     const removePreview = () => {
-      if (!isPreviewed) return;
       state.messages = state.messages.filter(({ id }) => id !== outgoing.id);
     };
 
@@ -165,12 +165,11 @@ export class ChatSession {
 
   stop = async () => {
     if (!this.#cancelWaiting) return this.#engine?.stop();
-    // Nothing was sent yet. End as the engine does after an abort. The pending
-    // `sendMessage` rejects, so its caller can give the text back.
+    // Nothing was sent yet, so there is no response to finish. The pending
+    // `sendMessage` rejects, so its caller can give the message back.
     this.#cancelWaiting();
     this.#cancelWaiting = null;
     this.state.status = "ready";
-    this.getOptions().onFinish();
   };
 
   clearError = () => {

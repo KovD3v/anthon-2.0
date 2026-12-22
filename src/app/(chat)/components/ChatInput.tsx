@@ -25,8 +25,9 @@ interface ChatInputProps {
   focusRequestId?: number;
   onInputWarmup?: (value: string) => void;
   setInput: (value: string) => void;
-  /** Resolves to false when nothing was sent, to keep the attachments. */
-  onSubmit: (e: React.FormEvent, attachments?: AttachmentData[]) => unknown;
+  onSubmit: (e: React.FormEvent, attachments?: AttachmentData[]) => void;
+  /** Attachments of a message that was not sent. Each new array is put back. */
+  returnedAttachments?: AttachmentData[];
   onStop: () => void;
 }
 
@@ -39,12 +40,18 @@ export function ChatInput({
   onInputWarmup,
   setInput,
   onSubmit,
+  returnedAttachments,
   onStop,
 }: ChatInputProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const previousFocusRequestIdRef = useRef(focusRequestId);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [attachments, setAttachments] = useState<AttachmentData[]>([]);
+  const [lastReturned, setLastReturned] = useState(returnedAttachments);
+  if (returnedAttachments && returnedAttachments !== lastReturned) {
+    setLastReturned(returnedAttachments);
+    setAttachments((current) => [...returnedAttachments, ...current]);
+  }
   const [isRecorderBusy, setIsRecorderBusy] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [uploadingFileName, setUploadingFileName] = useState<string | null>(
@@ -106,18 +113,14 @@ export function ChatInput({
     e.currentTarget.form?.requestSubmit();
   };
 
-  const handleFormSubmit = async (e: React.FormEvent) => {
+  const handleFormSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (cannotSubmit) {
       return;
     }
 
-    const submitted = attachments;
-    const result = onSubmit(e, submitted.length > 0 ? submitted : undefined);
+    onSubmit(e, attachments.length > 0 ? attachments : undefined);
     setAttachments([]); // Clear attachments after submit
-    if (submitted.length > 0 && (await result) === false) {
-      setAttachments((current) => [...submitted, ...current]);
-    }
   };
 
   const resetFileUploadState = () => {

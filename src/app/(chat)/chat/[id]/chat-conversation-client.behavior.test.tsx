@@ -12,14 +12,16 @@ import userEvent from "@testing-library/user-event";
 import { type ComponentProps, useRef, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RoutineCardData } from "@/lib/coaching/routine";
-import type { ChatData } from "@/types/chat";
+import type { AttachmentData, ChatData } from "@/types/chat";
 import { ChatConversationClient } from "./chat-conversation-client";
+import { MessageNotSentError } from "./chat-session";
 
 const mocks = vi.hoisted(() => ({
   confirm: vi.fn(),
   sendMessage: vi.fn(),
   setMessages: vi.fn(),
   toast: vi.fn(),
+  toastDismiss: vi.fn(),
   toastError: vi.fn(),
   toastSuccess: vi.fn(),
   updateCachedChat: vi.fn(),
@@ -110,6 +112,7 @@ vi.mock("next/navigation", () => ({
 
 vi.mock("sonner", () => ({
   toast: Object.assign(mocks.toast, {
+    dismiss: mocks.toastDismiss,
     error: mocks.toastError,
     info: vi.fn(),
     success: mocks.toastSuccess,
@@ -219,21 +222,31 @@ vi.mock("../../../(chat)/components/ChatInput", () => ({
     isLoading,
     focusRequestId,
     onSubmit,
+    onStop,
+    returnedAttachments,
     setInput,
   }: {
     input: string;
     isLoading: boolean;
     focusRequestId?: number;
-    onSubmit: (event: React.FormEvent) => void;
+    onSubmit: (event: React.FormEvent, attachments?: AttachmentData[]) => void;
+    onStop: () => void;
+    returnedAttachments?: AttachmentData[];
     setInput: (value: string) => void;
   }) => (
-    <form onSubmit={onSubmit}>
+    <form onSubmit={(event) => onSubmit(event, returnedAttachments)}>
       <output data-testid="focus-request">{focusRequestId ?? 0}</output>
-      <input
+      <output data-testid="returned-attachments">
+        {returnedAttachments?.map(({ name }) => name).join(",")}
+      </output>
+      <textarea
         aria-label="Messaggio di test"
         value={input}
         onChange={(event) => setInput(event.target.value)}
       />
+      <button type="button" onClick={onStop}>
+        Ferma test
+      </button>
       <button type="submit" disabled={isLoading}>
         Invia test
       </button>
@@ -848,10 +861,7 @@ describe("ChatConversationClient pagination and recovery", () => {
     mocks.consumePendingInitialMessage.mockReturnValueOnce(
       "Messaggio iniziale",
     );
-    const refreshed = {
-      ...initialChatData,
-      messages: [initialChatData.messages[0]],
-    };
+    const refreshed = { ...initialChatData, messages: [] };
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(new Response(null, { status: 200 }))
@@ -872,9 +882,14 @@ describe("ChatConversationClient pagination and recovery", () => {
     await user.click(screen.getByRole("button", { name: "Salva modifica" }));
     await waitFor(() => expect(mocks.sendMessage).toHaveBeenCalledTimes(2));
     expect(mocks.clientCollectors[1]?.clientMessageId).toBe("user-new");
-    expect(mocks.sendMessage.mock.calls[1]?.[0]).toEqual(
-      expect.objectContaining({ id: "user-new", messageId: "user-new" }),
-    );
+    // The refreshed conversation no longer has the message, so there is none to
+    // replace.
+    expect(mocks.setMessages).toHaveBeenLastCalledWith([]);
+    expect(mocks.sendMessage.mock.calls[1]?.[0]).toEqual({
+      id: "user-new",
+      role: "user",
+      parts: [{ type: "text", text: "Domanda nuova" }],
+    });
 
     mocks.streamedMessages = [
       {
@@ -1182,7 +1197,7 @@ describe("ChatConversationClient pagination and recovery", () => {
   });
 
   it.each([false, true])(
-    "preserves a new draft when a pending send fails (initial=%s)",
+    "gives back a message that was not sent, before a newer draft (initial=%s)",
     async (initial) => {
       let rejectSend!: (error: Error) => void;
       mocks.sendMessage.mockReturnValueOnce(
@@ -1208,9 +1223,46 @@ describe("ChatConversationClient pagination and recovery", () => {
       await act(async () => {
         rejectSend(new Error("offline"));
       });
-      expect(input.value).toBe("Bozza successiva");
+      expect(input.value).toBe("Primo messaggio\n\nBozza successiva");
     },
   );
+
+  it("gives back the recording that opened the conversation, and sends it without the draft typed meanwhile", async () => {
+    let rejectSend!: (error: Error) => void;
+    mocks.sendMessage.mockReturnValueOnce(
+      new Promise((_resolve, reject) => {
+        rejectSend = reject;
+      }),
+    );
+    mocks.consumePendingInitialAttachments.mockReturnValueOnce([
+      {
+        id: "audio-1",
+        name: "nota-vocale.wav",
+        contentType: "audio/wav",
+        size: 4096,
+        url: "/nota-vocale.wav",
+        base64Data: "UklGRg==",
+      },
+    ]);
+    const user = userEvent.setup();
+    renderConversation();
+    const input = screen.getByRole<HTMLTextAreaElement>("textbox", {
+      name: "Messaggio di test",
+    });
+    await waitFor(() => expect(mocks.sendMessage).toHaveBeenCalledOnce());
+    await user.type(input, "Bozza successiva");
+    await act(async () => rejectSend(new MessageNotSentError()));
+
+    expect(screen.getByTestId("returned-attachments").textContent).toBe(
+      "nota-vocale.wav",
+    );
+    await user.click(screen.getByRole("button", { name: "Invia test" }));
+    expect(mocks.sendMessage).toHaveBeenCalledTimes(2);
+    expect(mocks.sendMessage.mock.calls[1]?.[0].parts).toEqual(
+      mocks.sendMessage.mock.calls[0]?.[0].parts,
+    );
+    expect(input.value).toBe("Bozza successiva");
+  });
 
   it("preserves the next draft across streaming completion and persisted refresh", async () => {
     const user = userEvent.setup();
@@ -1555,11 +1607,11 @@ describe("ChatConversationClient pagination and recovery", () => {
     const user = userEvent.setup();
     renderConversation();
 
-    await user.click(screen.getByRole("button", { name: "Elimina" }));
-    const firstDeleteOptions = mocks.toast.mock.calls[0]?.[1] as {
-      onAutoClose: () => Promise<void>;
-    };
-    await act(() => firstDeleteOptions.onAutoClose());
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    fireEvent.click(screen.getByRole("button", { name: "Elimina" }));
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    vi.useRealTimers();
+    expect(fetchMock).toHaveBeenCalledOnce();
     expect(screen.getByRole("button", { name: "Elimina" })).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Elimina" }));
 
@@ -1598,16 +1650,83 @@ describe("ChatConversationClient pagination and recovery", () => {
         }),
       );
     vi.stubGlobal("fetch", fetchMock);
+    renderConversation();
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    fireEvent.click(screen.getByRole("button", { name: "Elimina" }));
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+
+    expect(mocks.refreshActiveRoutine).toHaveBeenCalledOnce();
+  });
+
+  it("deletes a message after the undo time even if its toast is gone", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(Response.json(initialChatData));
+    vi.stubGlobal("fetch", fetchMock);
+    mocks.toast.mockReturnValue("toast-1");
+    const view = renderConversation();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    fireEvent.click(screen.getByRole("button", { name: "Elimina" }));
+    await act(() => vi.advanceTimersByTimeAsync(4_999));
+    expect(fetchMock).not.toHaveBeenCalled();
+    // The visitor opens another section: the chat and its toasts go away.
+    view.unmount();
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      expect.stringMatching(/^\/api\/guest\/chat\/messages\?id=/),
+      { method: "DELETE" },
+    );
+    expect(mocks.toastDismiss).toHaveBeenCalledWith("toast-1");
+  });
+
+  it("does not delete a message after an undo", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    renderConversation();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    fireEvent.click(screen.getByRole("button", { name: "Elimina" }));
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    const { action } = mocks.toast.mock.calls[0]?.[1] as {
+      action: { onClick: () => void };
+    };
+    act(() => action.onClick());
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mocks.setMessages).toHaveBeenLastCalledWith([
+      expect.objectContaining({ id: "user-new" }),
+      expect.objectContaining({ id: "assistant-new" }),
+    ]);
+  });
+
+  it("keeps the old answer when a regeneration is stopped while its code loads", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    let finishLoading!: () => void;
+    const { chatEngine } = await import("../../components/deferred-modules");
+    vi.spyOn(chatEngine, "load").mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishLoading = () => resolve({} as never);
+      }),
+    );
     const user = userEvent.setup();
     renderConversation();
 
-    await user.click(screen.getByRole("button", { name: "Elimina" }));
-    const deleteOptions = mocks.toast.mock.calls[0]?.[1] as {
-      onAutoClose: () => Promise<void>;
-    };
-    await act(() => deleteOptions.onAutoClose());
+    await user.click(screen.getByRole("button", { name: "Rigenera" }));
+    await user.click(screen.getByRole("button", { name: "Ferma test" }));
+    await act(async () => finishLoading());
 
-    expect(mocks.refreshActiveRoutine).toHaveBeenCalledOnce();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mocks.sendMessage).not.toHaveBeenCalled();
+    expect(mocks.setMessages).toHaveBeenLastCalledWith([
+      expect.objectContaining({ id: "user-new" }),
+      expect.objectContaining({ id: "assistant-new" }),
+    ]);
+    expect(screen.getByTestId("regenerating").textContent).toBe("false");
+    expect(mocks.toastError).not.toHaveBeenCalled();
   });
 
   it("replaces the retried prompt instead of appending a duplicate", async () => {
@@ -2960,75 +3079,87 @@ describe("ChatConversationClient routine lifecycle", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("carries the routine parent when a collection adaptation opens a new chat", async () => {
-    const adaptedRoutine: RoutineCardData = {
-      ...activeRoutine,
-      id: "routine-adapted",
-      sourceAssistantMessageId: "assistant-adapted",
-    };
-    const adaptationMessage = {
-      id: "assistant-adapted",
-      role: "assistant" as const,
-      content: "Proposta adattata",
-      parts: [
-        { type: "text", text: "Proposta adattata" },
-        { type: "data-coachingRoutine", data: activeRoutine.proposal },
-      ],
-      createdAt: "2026-08-09T10:00:00.000Z",
-    };
-    const streamedData = {
-      ...initialChatData,
-      messages: [...initialChatData.messages, adaptationMessage],
-      routines: [],
-    };
-    const savedData = { ...streamedData, routines: [adaptedRoutine] };
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify(streamedData), { status: 200 }),
-      )
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ routine: adaptedRoutine }), {
-          status: 201,
-        }),
-      )
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify(savedData), { status: 200 }),
+  it.each([false, true])(
+    "carries the routine parent when a collection adaptation opens a new chat (sent again=%s)",
+    async (sentAgain) => {
+      if (sentAgain) {
+        mocks.sendMessage.mockRejectedValueOnce(new MessageNotSentError());
+      }
+      const adaptedRoutine: RoutineCardData = {
+        ...activeRoutine,
+        id: "routine-adapted",
+        sourceAssistantMessageId: "assistant-adapted",
+      };
+      const adaptationMessage = {
+        id: "assistant-adapted",
+        role: "assistant" as const,
+        content: "Proposta adattata",
+        parts: [
+          { type: "text", text: "Proposta adattata" },
+          { type: "data-coachingRoutine", data: activeRoutine.proposal },
+        ],
+        createdAt: "2026-08-09T10:00:00.000Z",
+      };
+      const streamedData = {
+        ...initialChatData,
+        messages: [...initialChatData.messages, adaptationMessage],
+        routines: [],
+      };
+      const savedData = { ...streamedData, routines: [adaptedRoutine] };
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify(streamedData), { status: 200 }),
+        )
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ routine: adaptedRoutine }), {
+            status: 201,
+          }),
+        )
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify(savedData), { status: 200 }),
+        );
+      vi.stubGlobal("fetch", fetchMock);
+      mocks.consumePendingInitialMessage.mockReturnValueOnce(
+        "Vorrei adattare questa routine",
       );
-    vi.stubGlobal("fetch", fetchMock);
-    mocks.consumePendingInitialMessage.mockReturnValueOnce(
-      "Vorrei adattare questa routine",
-    );
-    mocks.consumePendingRoutineChatContext.mockReturnValueOnce({
-      mode: "adapt",
-      routineId: "routine-1",
-    });
+      mocks.consumePendingRoutineChatContext.mockReturnValueOnce({
+        mode: "adapt",
+        routineId: "routine-1",
+      });
 
-    renderConversation();
-    await waitFor(() => expect(mocks.sendMessage).toHaveBeenCalledOnce());
+      renderConversation();
+      await waitFor(() => expect(mocks.sendMessage).toHaveBeenCalledOnce());
+      if (sentAgain) {
+        await userEvent.click(
+          screen.getByRole("button", { name: "Invia test" }),
+        );
+        expect(mocks.sendMessage).toHaveBeenCalledTimes(2);
+      }
 
-    const chatOptions = mocks.captureChatOptions.mock.calls.at(-1)?.[0] as {
-      onFinish: () => Promise<void>;
-    };
-    await act(() => chatOptions.onFinish());
-    await userEvent
-      .setup()
-      .click(
-        screen.getByRole("button", { name: "Salva routine adattata test" }),
-      );
+      const chatOptions = mocks.captureChatOptions.mock.calls.at(-1)?.[0] as {
+        onFinish: () => Promise<void>;
+      };
+      await act(() => chatOptions.onFinish());
+      await userEvent
+        .setup()
+        .click(
+          screen.getByRole("button", { name: "Salva routine adattata test" }),
+        );
 
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
-    expect(fetchMock).toHaveBeenNthCalledWith(
-      2,
-      "/api/coaching/routines",
-      expect.objectContaining({
-        body: JSON.stringify({
-          sourceAssistantMessageId: "assistant-adapted",
-          derivedFromRoutineId: "routine-1",
+      await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+      expect(fetchMock).toHaveBeenNthCalledWith(
+        2,
+        "/api/coaching/routines",
+        expect.objectContaining({
+          body: JSON.stringify({
+            sourceAssistantMessageId: "assistant-adapted",
+            derivedFromRoutineId: "routine-1",
+          }),
         }),
-      }),
-    );
-  });
+      );
+    },
+  );
 
   it("binds an adapted proposal to the clicked routine ID when titles are duplicated", async () => {
     const completedAttempt = {
@@ -3123,8 +3254,11 @@ describe("ChatConversationClient routine lifecycle", () => {
     await user.click(
       screen.getByRole("button", { name: "Adatta routine test" }),
     );
+    // Stopped before it left, then sent again unchanged.
+    mocks.sendMessage.mockRejectedValueOnce(new MessageNotSentError());
     await user.click(screen.getByRole("button", { name: "Invia test" }));
-    await waitFor(() => expect(mocks.sendMessage).toHaveBeenCalledOnce());
+    await user.click(screen.getByRole("button", { name: "Invia test" }));
+    await waitFor(() => expect(mocks.sendMessage).toHaveBeenCalledTimes(2));
     const chatOptions = mocks.captureChatOptions.mock.calls.at(-1)?.[0] as {
       onFinish: () => Promise<void>;
     };

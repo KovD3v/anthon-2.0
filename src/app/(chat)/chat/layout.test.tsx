@@ -519,11 +519,13 @@ describe("chat mobile viewport layout", () => {
       "utf8",
     );
 
-    expect(conversationClient).toContain("const submittedInput = input;");
+    expect(conversationClient).toContain(
+      'const submittedInput = isRecording ? "" : input;',
+    );
     expect(conversationClient.indexOf('setInput("");')).toBeLessThan(
       conversationClient.indexOf("await sendMessage"),
     );
-    expect(conversationClient).toContain("setInput(submittedInput);");
+    expect(conversationClient).toContain("returnToComposer(submittedInput,");
   });
 
   it("keeps the new-chat composer below scrollable landing content", () => {

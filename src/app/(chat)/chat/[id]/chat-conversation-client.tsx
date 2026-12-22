@@ -57,12 +57,7 @@ import { useChatContext } from "../layout-client";
 import { MessageNotSentError } from "./chat-session";
 import { useChatSession } from "./use-chat-session";
 
-interface DeleteSnapshot {
-  cancelled: boolean;
-  previousMessages: AnthonUIMessage[];
-  previousChatData: ChatData;
-}
-
+const DELETE_UNDO_MS = 5_000;
 const VOICE_GENERATION_POLL_INITIAL_DELAY_MS = 750;
 const VOICE_GENERATION_POLL_MAX_ATTEMPTS = 30;
 
@@ -115,12 +110,17 @@ export function ChatConversationClient({
   const apiBase = isGuest ? "/api/guest" : "/api";
 
   const [chatData, setChatData] = useState<ChatData>(initialChatData);
-  const [input, setInputState] = useState("");
-  const draftVersionRef = useRef(0);
-  const setInput = useCallback((value: string) => {
-    draftVersionRef.current += 1;
-    setInputState(value);
-  }, []);
+  const [input, setInput] = useState("");
+  const [returnedAttachments, setReturnedAttachments] =
+    useState<AttachmentData[]>();
+  /** Gives back a message that never left the browser, before any newer draft. */
+  const returnToComposer = useCallback(
+    (text: string, attachments: AttachmentData[] | undefined) => {
+      setInput((draft) => [text, draft].filter(Boolean).join("\n\n"));
+      if (attachments?.length) setReturnedAttachments([...attachments]);
+    },
+    [],
+  );
   const [focusRequestId, setFocusRequestId] = useState(0);
   const [deletingMessageId, setDeletingMessageId] = useState<string | null>(
     null,
@@ -945,16 +945,13 @@ export function ChatConversationClient({
     [handleSaveRoutine],
   );
 
-  const handleAdaptRoutine = useCallback(
-    (routineId: string, title: string) => {
-      const prompt = `Vorrei adattare la routine "${title}" dopo l'ultimo tentativo. Aiutami a renderla più efficace.`;
-      pendingRoutineAdaptationRef.current = null;
-      routineAdaptationDraftRef.current = { routineId, prompt };
-      setInput(prompt);
-      setFocusRequestId((current) => current + 1);
-    },
-    [setInput],
-  );
+  const handleAdaptRoutine = useCallback((routineId: string, title: string) => {
+    const prompt = `Vorrei adattare la routine "${title}" dopo l'ultimo tentativo. Aiutami a renderla più efficace.`;
+    pendingRoutineAdaptationRef.current = null;
+    routineAdaptationDraftRef.current = { routineId, prompt };
+    setInput(prompt);
+    setFocusRequestId((current) => current + 1);
+  }, []);
 
   const hasUnresolvedVoiceGeneration = hasPendingVoiceGeneration(
     chatData.messages,
@@ -1118,7 +1115,6 @@ export function ChatConversationClient({
     });
     const clientMessageId = isGuest ? undefined : createWebClientMessageId();
     if (clientMessageId) beginClientTrace(clientMessageId);
-    const initialDraftVersion = draftVersionRef.current;
     sendMessage({
       ...(clientMessageId ? { id: clientMessageId } : {}),
       role: "user",
@@ -1129,9 +1125,13 @@ export function ChatConversationClient({
       }
       pendingInitialMessageSubmittedRef.current = false;
       submittedRoutineAdaptationRef.current = null;
-      if (draftVersionRef.current === initialDraftVersion) {
-        setInput(pendingInitialMessage ?? "");
+      if (pendingRoutineChatContext?.mode === "adapt") {
+        routineAdaptationDraftRef.current = {
+          routineId: pendingRoutineChatContext.routineId,
+          prompt: pendingInitialMessage ?? "",
+        };
       }
+      returnToComposer(pendingInitialMessage ?? "", pendingInitialAttachments);
       if (error instanceof MessageNotSentError) return;
       reportClientError(error, { source: "chat.send_initial_message" });
       toast.error("Invio messaggio fallito");
@@ -1145,8 +1145,8 @@ export function ChatConversationClient({
     consumePendingRoutineChatContext,
     isGuest,
     releaseClientTrace,
+    returnToComposer,
     sendMessage,
-    setInput,
     status,
   ]);
 
@@ -1170,7 +1170,7 @@ export function ChatConversationClient({
       setInput(savedDraft);
       window.sessionStorage.removeItem(draftKey);
     }
-  }, [chatId, setInput]);
+  }, [chatId]);
 
   // Sync local changes back to layout cache
   useEffect(() => {
@@ -1325,7 +1325,12 @@ export function ChatConversationClient({
     setIsSubmitInFlight(true);
     setIsResponseSettling(true);
     setIsAssistantReasoning(false);
-    const submittedInput = input;
+    // A recording is sent alone. The composer hides a draft that waits behind
+    // it, as after a recording that came back.
+    const isRecording = attachments?.some(({ contentType }) =>
+      contentType.startsWith("audio/"),
+    );
+    const submittedInput = isRecording ? "" : input;
     const adaptationRoutineId =
       routineAdaptationDraftRef.current?.prompt === submittedInput
         ? routineAdaptationDraftRef.current.routineId
@@ -1344,7 +1349,6 @@ export function ChatConversationClient({
       : null;
 
     let clientMessageId: string | undefined;
-    let submittedDraftVersion = draftVersionRef.current;
     try {
       const parts: AnthonUIMessage["parts"] = [];
       if (submittedInput.trim()) {
@@ -1364,8 +1368,7 @@ export function ChatConversationClient({
           } as any);
         });
       }
-      setInput("");
-      submittedDraftVersion = draftVersionRef.current;
+      if (!isRecording) setInput("");
       clientMessageId = isGuest ? undefined : createWebClientMessageId();
       if (clientMessageId) beginClientTrace(clientMessageId);
       await sendMessage({
@@ -1380,22 +1383,23 @@ export function ChatConversationClient({
       pendingRoutineAdaptationRef.current = null;
       submittedRoutineAdaptationRef.current = null;
       setIsResponseSettling(false);
-      if (draftVersionRef.current === submittedDraftVersion) {
-        setInput(submittedInput);
+      if (adaptationRoutineId) {
+        routineAdaptationDraftRef.current = {
+          routineId: adaptationRoutineId,
+          prompt: submittedInput,
+        };
       }
+      returnToComposer(submittedInput, attachments);
       if (error instanceof Error && isExpectedChatRejection(error, isGuest)) {
-        return false;
+        return;
       }
       reportClientError(error, { source: "chat.send_message" });
       toast.error("Invio messaggio fallito");
-      return false;
     } finally {
       submitInFlightRef.current = false;
       setIsSubmitInFlight(false);
     }
   };
-
-  const deleteStateRef = useRef<DeleteSnapshot | null>(null);
 
   const handleDeleteMessage = async (messageId: string) => {
     const confirmed = await confirm({
@@ -1409,10 +1413,9 @@ export function ChatConversationClient({
 
     if (!confirmed) return;
 
-    deleteStateRef.current = {
-      cancelled: false,
-      previousMessages: [...streamingMessages],
-      previousChatData: chatData,
+    const restore = () => {
+      setMessages(streamingMessages);
+      setChatData(chatData);
     };
 
     const msgIndex = streamingMessages.findIndex((m) => m.id === messageId);
@@ -1422,56 +1425,52 @@ export function ChatConversationClient({
 
     setDeletingMessageId(messageId);
 
-    toast("Messaggio eliminato", {
+    const commit = async () => {
+      try {
+        const response = await fetch(
+          `${apiBase}/chat/messages?id=${messageId}`,
+          {
+            method: "DELETE",
+          },
+        );
+        if (response.ok) {
+          await refreshChatData();
+          try {
+            await refreshActiveRoutine();
+          } catch {
+            router.refresh();
+          }
+        } else {
+          restore();
+          toast.error("Eliminazione fallita");
+        }
+      } catch (err) {
+        reportClientError(err, { source: "chat.delete_message" });
+        restore();
+        toast.error("Eliminazione fallita");
+      } finally {
+        setDeletingMessageId(null);
+      }
+    };
+
+    // The deadline is not the one of the toast, which stops with the chat when
+    // the visitor opens another section.
+    const deadline = setTimeout(() => {
+      toast.dismiss(toastId);
+      void commit();
+    }, DELETE_UNDO_MS);
+    const toastId = toast("Messaggio eliminato", {
       description: "Clicca per annullare",
       action: {
         label: "Annulla",
         onClick: () => {
-          if (deleteStateRef.current) {
-            deleteStateRef.current.cancelled = true;
-            setMessages(deleteStateRef.current.previousMessages);
-            setChatData(deleteStateRef.current.previousChatData);
-            setDeletingMessageId(null);
-            toast.success("Eliminazione annullata");
-          }
+          clearTimeout(deadline);
+          restore();
+          setDeletingMessageId(null);
+          toast.success("Eliminazione annullata");
         },
       },
-      duration: 5000,
-      onAutoClose: async () => {
-        if (deleteStateRef.current?.cancelled) return;
-        try {
-          const response = await fetch(
-            `${apiBase}/chat/messages?id=${messageId}`,
-            {
-              method: "DELETE",
-            },
-          );
-          if (response.ok) {
-            await refreshChatData();
-            try {
-              await refreshActiveRoutine();
-            } catch {
-              router.refresh();
-            }
-          } else {
-            if (deleteStateRef.current) {
-              setMessages(deleteStateRef.current.previousMessages);
-              setChatData(deleteStateRef.current.previousChatData);
-            }
-            toast.error("Eliminazione fallita");
-          }
-        } catch (err) {
-          reportClientError(err, { source: "chat.delete_message" });
-          if (deleteStateRef.current) {
-            setMessages(deleteStateRef.current.previousMessages);
-            setChatData(deleteStateRef.current.previousChatData);
-          }
-          toast.error("Eliminazione fallita");
-        } finally {
-          setDeletingMessageId(null);
-          deleteStateRef.current = null;
-        }
-      },
+      duration: Number.POSITIVE_INFINITY,
     });
   };
 
@@ -1480,6 +1479,9 @@ export function ChatConversationClient({
     const newContent = editContent.trim();
 
     try {
+      // The server deletes the old message, so first make sure the new one can
+      // be sent.
+      await chatEngine.load();
       const response = await fetch("/api/chat/messages", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
@@ -1497,14 +1499,13 @@ export function ChatConversationClient({
         if (newMsgs) {
           setMessages(newMsgs);
           beginClientTrace(editedMessageId);
+          // A new message: the server has just deleted the one it replaces.
           sendMessage({
             id: editedMessageId,
             role: "user",
             parts: [{ type: "text", text: newContent }],
-            messageId: editedMessageId,
           }).catch((error) => {
             releaseClientTrace(editedMessageId, { abandon: true });
-            if (error instanceof MessageNotSentError) return;
             reportClientError(error, { source: "chat.resend_edited_message" });
             toast.error("Invio messaggio fallito");
           });
@@ -1517,6 +1518,8 @@ export function ChatConversationClient({
       toast.error("Impossibile modificare il messaggio");
     }
   };
+
+  const isRegenerationStoppedRef = useRef(false);
 
   const handleRegenerate = async () => {
     if (
@@ -1548,6 +1551,7 @@ export function ChatConversationClient({
 
     const previousMessages = streamingMessages;
     let deleteSucceeded = false;
+    isRegenerationStoppedRef.current = false;
     submitInFlightRef.current = true;
     setIsSubmitInFlight(true);
     setIsResponseSettling(true);
@@ -1564,6 +1568,7 @@ export function ChatConversationClient({
     try {
       // The delete is final, so first make sure the prompt can be sent again.
       await chatEngine.load();
+      if (isRegenerationStoppedRef.current) throw new MessageNotSentError();
       const response = await fetch(
         `${apiBase}/chat/messages?id=${userMessage.id}`,
         {
@@ -1770,10 +1775,12 @@ export function ChatConversationClient({
         input={input}
         focusRequestId={focusRequestId}
         setInput={setInput}
+        returnedAttachments={returnedAttachments}
         onInputWarmup={inputWarmup.schedule}
         onSubmit={handleSubmit}
         isLoading={isLoading}
         onStop={() => {
+          isRegenerationStoppedRef.current = true;
           stop();
           setIsResponseSettling(false);
         }}
