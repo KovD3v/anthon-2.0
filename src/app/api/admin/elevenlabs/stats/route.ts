@@ -19,11 +19,6 @@ export async function GET() {
   }
 
   try {
-    // 1. Real-time data from Eleven Labs API (bypass cache for admin)
-    const subscription = await getElevenLabsSubscription(true);
-    const systemLoad = await getSystemLoad();
-
-    // 2. Historical data from VoiceUsage table
     const now = new Date();
     const todayStart = new Date(
       now.getFullYear(),
@@ -32,37 +27,34 @@ export async function GET() {
     );
     const weekStart = new Date(todayStart.getTime() - 7 * 24 * 60 * 60 * 1000);
     const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
-
-    // Today's stats
-    const todayStats = await prisma.voiceUsage.aggregate({
-      where: { generatedAt: { gte: todayStart } },
-      _sum: { characterCount: true, costUsd: true },
-      _count: { id: true },
-    });
-
-    // Week stats
-    const weekStats = await prisma.voiceUsage.aggregate({
-      where: { generatedAt: { gte: weekStart } },
-      _sum: { characterCount: true, costUsd: true },
-      _count: { id: true },
-    });
-
-    // Month stats
-    const monthStats = await prisma.voiceUsage.aggregate({
-      where: { generatedAt: { gte: monthStart } },
-      _sum: { characterCount: true, costUsd: true },
-      _count: { id: true },
-    });
-
-    // Daily breakdown for chart (last 14 days)
     const fourteenDaysAgo = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
-    const dailyBreakdown = await prisma.$queryRaw<
-      Array<{
-        date: Date;
-        count: bigint;
-        characters: bigint;
-      }>
-    >`
+    const usageSince = (start: Date) =>
+      prisma.voiceUsage.aggregate({
+        where: { generatedAt: { gte: start } },
+        _sum: { characterCount: true, costUsd: true },
+        _count: { id: true },
+      });
+
+    const [
+      { subscription, systemLoad },
+      todayStats,
+      weekStats,
+      monthStats,
+      dailyBreakdown,
+      channelBreakdown,
+    ] = await Promise.all([
+      loadElevenLabsStatus(),
+      usageSince(todayStart),
+      usageSince(weekStart),
+      usageSince(monthStart),
+      // Daily breakdown for chart (last 14 days)
+      prisma.$queryRaw<
+        Array<{
+          date: Date;
+          count: bigint;
+          characters: bigint;
+        }>
+      >`
       SELECT 
         DATE("generatedAt") as date,
         COUNT(*) as count,
@@ -71,7 +63,13 @@ export async function GET() {
       WHERE "generatedAt" >= ${fourteenDaysAgo}
       GROUP BY DATE("generatedAt")
       ORDER BY date ASC
-    `;
+    `,
+      prisma.voiceUsage.groupBy({
+        by: ["channel"],
+        _count: { id: true },
+        _sum: { characterCount: true },
+      }),
+    ]);
 
     // Convert BigInt to Number for JSON serialization
     const history = dailyBreakdown.map((row) => ({
@@ -79,13 +77,6 @@ export async function GET() {
       voiceMessages: Number(row.count),
       charactersUsed: Number(row.characters),
     }));
-
-    // Channel breakdown
-    const channelBreakdown = await prisma.voiceUsage.groupBy({
-      by: ["channel"],
-      _count: { id: true },
-      _sum: { characterCount: true },
-    });
 
     return Response.json({
       subscription: subscription
@@ -126,4 +117,10 @@ export async function GET() {
     });
     return Response.json({ error: "Failed to fetch stats" }, { status: 500 });
   }
+}
+
+/** The load reads the subscription cache, so refresh it first (admin view). */
+async function loadElevenLabsStatus() {
+  const subscription = await getElevenLabsSubscription(true);
+  return { subscription, systemLoad: await getSystemLoad() };
 }
