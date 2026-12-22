@@ -91,33 +91,38 @@ async function readCompletion(
     schema: openRouterChunkSchema,
   }).getReader();
 
-  while (true) {
-    const { done, value: event } = await reader.read();
-    if (done) break;
-    if (!event.success) throw event.error;
-    const chunk = event.value;
-    source.id ??= chunk.id;
-    source.model ??= chunk.model;
-    source.provider ??= chunk.provider;
-    if (chunk.usage) observeUsage(chunk.usage);
-    if (chunk.error) {
-      throw new Error(
-        `OpenRouter multimodal chat failed: ${JSON.stringify(chunk.error)}`,
-      );
-    }
-    const choice = chunk.choices?.[0];
-    if (choice?.finish_reason) finished = true;
-    if (typeof choice?.delta?.reasoning === "string") {
-      reasoning += choice.delta.reasoning;
-    }
-    if (typeof choice?.delta?.content === "string") {
-      text += choice.delta.content;
-      // Blank text does not count as an answer, so it waits for real text.
-      if (text.length > emittedLength && text.trim()) {
-        emit(text.slice(emittedLength));
-        emittedLength = text.length;
+  try {
+    while (true) {
+      const { done, value: event } = await reader.read();
+      if (done) break;
+      if (!event.success) throw event.error;
+      const chunk = event.value;
+      source.id ??= chunk.id;
+      source.model ??= chunk.model;
+      source.provider ??= chunk.provider;
+      if (chunk.usage) observeUsage(chunk.usage);
+      if (chunk.error) {
+        throw new Error(
+          `OpenRouter multimodal chat failed: ${JSON.stringify(chunk.error)}`,
+        );
+      }
+      const choice = chunk.choices?.[0];
+      if (choice?.finish_reason) finished = true;
+      if (typeof choice?.delta?.reasoning === "string") {
+        reasoning += choice.delta.reasoning;
+      }
+      if (typeof choice?.delta?.content === "string") {
+        text += choice.delta.content;
+        // Blank text does not count as an answer, so it waits for real text.
+        if (text.length > emittedLength && text.trim()) {
+          emit(text.slice(emittedLength));
+          emittedLength = text.length;
+        }
       }
     }
+  } finally {
+    // A failed answer must not keep the provider connection open.
+    void reader.cancel().catch(() => undefined);
   }
 
   // A cut connection must not be saved as a complete answer.

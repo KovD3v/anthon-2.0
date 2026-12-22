@@ -38,10 +38,12 @@ const sse = (chunk: unknown) => `data: ${JSON.stringify(chunk)}\n\n`;
 /** A provider response whose body the test writes step by step. */
 function provider() {
   let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const cancel = vi.fn();
   const body = new ReadableStream<Uint8Array>({
     start(value) {
       controller = value;
     },
+    cancel,
   });
   const fetchMock = vi.fn(
     async (_url: RequestInfo | URL, init?: RequestInit) => {
@@ -54,6 +56,7 @@ function provider() {
   vi.stubGlobal("fetch", fetchMock);
   const encoder = new TextEncoder();
   return {
+    cancel,
     fetchMock,
     send: (...chunks: unknown[]) => {
       for (const chunk of chunks) {
@@ -350,6 +353,15 @@ describe("streamMultimodalCompletion", () => {
         providerMetadata: { openrouter: { usage } },
       }),
     );
+  });
+
+  it("closes the provider connection when the answer fails midway", async () => {
+    const model = provider();
+    const { textStream } = start();
+    model.send({ error: { message: "overloaded" } });
+
+    await expect(readAll(textStream)).rejects.toThrow("overloaded");
+    await vi.waitFor(() => expect(model.cancel).toHaveBeenCalledTimes(1));
   });
 
   it("emits only an error when the provider refuses the request", async () => {
