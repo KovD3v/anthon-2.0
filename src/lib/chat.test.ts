@@ -67,7 +67,7 @@ vi.mock("@/lib/organizations/entitlements", () => ({
   resolveEffectiveEntitlements: mocks.resolveEffectiveEntitlements,
 }));
 
-vi.mock("@/lib/voice", () => ({
+vi.mock("@/lib/voice/config", () => ({
   getVoicePlanConfig: mocks.getVoicePlanConfig,
 }));
 

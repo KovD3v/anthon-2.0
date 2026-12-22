@@ -20,7 +20,7 @@ import {
 } from "@/lib/technical-metrics";
 import { getSharedEntitlements } from "@/lib/usage";
 import { getTextFromParts } from "@/lib/utils/message-parts";
-import { getVoicePlanConfig } from "@/lib/voice";
+import { getVoicePlanConfig } from "@/lib/voice/config";
 import type { Chat, ChatData, ChatMessage } from "@/types/chat";
 
 function normalizeMessageFeedback(

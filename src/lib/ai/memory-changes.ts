@@ -3,7 +3,6 @@ import { isDeepStrictEqual } from "node:util";
 import type { Prisma } from "@/generated/prisma";
 import { prisma } from "@/lib/db";
 import type { MemoryChange } from "@/types/chat";
-import { invalidateCoachingContextPromptCaches } from "./coaching-context-cache";
 import { invalidateFactCache } from "./memory-facts";
 import { lockMemoryMutations } from "./memory-mutation-lock";
 import {
@@ -122,6 +121,12 @@ export async function undoMemoryRevision(
   memoryId: string,
   revisionId: string,
 ) {
+  // The chat pages import this file only to read changes, and this module
+  // brings the memory tools and the price catalog with it. It loads before the
+  // transaction so nothing can fail between the commit and the invalidation.
+  const { invalidateCoachingContextPromptCaches } = await import(
+    "./coaching-context-cache"
+  );
   const result = await prisma.$transaction(async (tx) => {
     await lockMemoryMutations(tx, userId);
     const revision = await tx.memoryRevision.findFirst({
