@@ -446,8 +446,9 @@ export function LayoutClient({
   const [routineCollectionError, setRoutineCollectionError] = useState<
     string | null
   >(null);
-  const [isRoutineCollectionLoading, setIsRoutineCollectionLoading] =
-    useState(false);
+  const [isRoutineCollectionLoading, setIsRoutineCollectionLoading] = useState(
+    !isGuest,
+  );
   const [
     routineCollectionLoadingMoreStatus,
     setRoutineCollectionLoadingMoreStatus,
