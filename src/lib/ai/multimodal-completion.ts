@@ -107,7 +107,7 @@ async function readCompletion(
         );
       }
       const choice = chunk.choices?.[0];
-      if (choice?.finish_reason) finished = true;
+      if (choice?.finish_reason) finished = choice.finish_reason !== "error";
       if (typeof choice?.delta?.reasoning === "string") {
         reasoning += choice.delta.reasoning;
       }

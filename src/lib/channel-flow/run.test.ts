@@ -436,13 +436,10 @@ describe("channel-flow/run", () => {
       },
     );
 
-    it("releases the reservation when the history read fails", async () => {
-      const failure = new Error("history failed");
-      mocks.loadThreadHistory.mockRejectedValue(failure);
+    it("releases the reservation when the answer cannot start", async () => {
+      const failure = new Error("provider unavailable");
       lockThen(() => granted);
-      mocks.streamChat.mockImplementation(async ({ threadHistory }) => {
-        await threadHistory;
-      });
+      mocks.streamChat.mockRejectedValue(failure);
 
       await expect(runTurn()).rejects.toBe(failure);
 

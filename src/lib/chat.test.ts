@@ -1250,6 +1250,32 @@ describe("lib/chat", () => {
     expect(result?.messages[0]?.sourceClientMessageId).toBe("client-older");
   });
 
+  it("getSharedChat drops a comparison answered while the chat was read", async () => {
+    mockPrivateChat();
+    mockViewerReads(mocks, { role: "USER", isGuest: true });
+    mockMessageReads(mocks, [
+      answerFixture({ id: "m2", sourceInboundMessageId: questionFixture.id }),
+      questionFixture,
+    ]);
+    mocks.modelExperimentPairFindMany.mockResolvedValue([
+      {
+        id: "pair-1",
+        status: "READY",
+        participantId: "participant-1",
+        sourceMessageId: questionFixture.id,
+        slotAVariantId: "variant-a",
+        slotBVariantId: "variant-b",
+        createdAt: new Date("2026-08-08T10:03:00.000Z"),
+      },
+    ]);
+    mocks.modelExperimentResponseFindMany.mockResolvedValue([]);
+    mocks.modelExperimentParticipantFindMany.mockResolvedValue([]);
+
+    const result = await getSharedChat("chat-1", "user-1");
+
+    expect(result?.messages.map(({ id }) => id)).toEqual(["m1", "m2"]);
+  });
+
   it("getSharedChat places an unresolved comparison after its source message", async () => {
     mockPrivateChat();
     mockViewerReads(mocks, { role: "USER", isGuest: true });

@@ -292,6 +292,14 @@ describe("streamMultimodalCompletion", () => {
       message: "down",
     },
     {
+      name: "an answer the provider ended with an error",
+      end: (model: ReturnType<typeof provider>) => {
+        model.send({ choices: [{ delta: {}, finish_reason: "error" }] });
+        model.close();
+      },
+      message: "ended before completion",
+    },
+    {
       name: "a response cut before completion",
       end: (model: ReturnType<typeof provider>) => model.close(),
       message: "ended before completion",

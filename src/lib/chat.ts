@@ -254,6 +254,11 @@ async function getSharedChatUncached(
     };
   });
   for (const pair of unresolvedComparisons) {
+    // The two reads overlap, so the vote may have arrived between them.
+    const isAnswered = messagesToReturn.some(
+      (message) => message.sourceInboundMessageId === pair.sourceMessageId,
+    );
+    if (isAnswered) continue;
     const responseByVariant = new Map(
       pair.responses.map((response) => [response.variantId, response]),
     );
