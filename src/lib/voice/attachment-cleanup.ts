@@ -1,4 +1,3 @@
-import { BlobNotFoundError } from "@vercel/blob";
 import type { Prisma } from "@/generated/prisma";
 import { prisma } from "@/lib/db";
 import { createLogger } from "@/lib/logger";
@@ -48,6 +47,7 @@ export async function deletePrivateVoiceBlobsForMessages(
     try {
       await deletePrivateVoiceBlob(blobUrl);
     } catch (error) {
+      const { BlobNotFoundError } = await import("@vercel/blob");
       if (error instanceof BlobNotFoundError) {
         continue;
       }
