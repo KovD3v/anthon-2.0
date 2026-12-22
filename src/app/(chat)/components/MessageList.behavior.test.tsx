@@ -10,6 +10,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps, HTMLAttributes, ReactNode } from "react";
+import { renderToString } from "react-dom/server";
 import {
   afterEach,
   beforeAll,
@@ -284,6 +285,33 @@ describe("MessageList rendered interactions", () => {
         ],
       });
       expect(screen.queryByText(/Fatto privato/)).toBeNull();
+    },
+  );
+
+  it.each([
+    ["the latest message", 0, 1000],
+    ["the row a reader already scrolled to", -250, 350],
+  ])(
+    "takes over the server markup at %s",
+    async (_, readerOffset, expected) => {
+      const list = <MessageList {...renderMessageList().props} />;
+      cleanup();
+      const root = document.createElement("div");
+      root.innerHTML = renderToString(list);
+      document.body.append(root);
+      const container = root.querySelector<HTMLElement>(
+        "[data-chat-scroll]",
+      ) as HTMLElement;
+      expect(container.hasAttribute("data-start-at-end")).toBe(true);
+      Object.defineProperty(container, "scrollHeight", { value: 1000 });
+      Object.defineProperty(container, "clientHeight", { value: 400 });
+      container.scrollTop = readerOffset;
+
+      render(list, { container: root, hydrate: true });
+
+      expect(container.isConnected).toBe(true);
+      expect(container.hasAttribute("data-start-at-end")).toBe(false);
+      expect(container.scrollTop).toBe(expected);
     },
   );
 

@@ -574,6 +574,11 @@ export function MessageList({
   useLayoutEffect(() => {
     const container = parentRef.current;
     if (!container || messages.length === 0) return;
+    // A list that starts at its end has 0 there and negative values above.
+    const readerOffset = container.hasAttribute("data-start-at-end")
+      ? container.scrollTop
+      : 0;
+    container.removeAttribute("data-start-at-end");
     const firstKey = getMessageRenderKey(messages, 0);
     const lastUserIndex = messages.findLastIndex(
       (message) => message.role === "user",
@@ -606,6 +611,11 @@ export function MessageList({
             previous.anchor.top
           : container.scrollHeight - previous.height;
       followingBottomRef.current = false;
+    } else if (!previous && readerOffset < 0) {
+      // Someone scrolled up before this code was ready, so stay there.
+      container.scrollTop =
+        container.scrollHeight - container.clientHeight + readerOffset;
+      followingBottomRef.current = readerOffset > -80;
     } else if (
       !previous ||
       (lastUserKey !== previous.lastUserKey &&
@@ -723,10 +733,16 @@ export function MessageList({
         ref={parentRef}
         onScroll={handleScroll}
         data-chat-scroll
+        // Shows the latest message before this code runs. The layout effect
+        // then removes it, so that new text does not move what is being read.
+        data-start-at-end=""
         style={{ overflowAnchor: "none" }}
-        className="min-w-0 flex-1 overflow-y-auto overscroll-y-none px-4 pt-6 pb-20 scrollbar-thin scrollbar-thumb-white/10 scrollbar-track-transparent"
+        className="data-start-at-end:flex data-start-at-end:flex-col-reverse min-w-0 flex-1 overflow-y-auto overscroll-y-none px-4 pt-6 pb-20 scrollbar-thin scrollbar-thumb-white/10 scrollbar-track-transparent"
       >
-        <div ref={contentRef} className="mx-auto w-full min-w-0 max-w-3xl">
+        <div
+          ref={contentRef}
+          className="mx-auto mb-auto w-full min-w-0 max-w-3xl"
+        >
           {/* Loading indicator for older messages */}
           {isLoadingMore && (
             <div className="flex justify-center py-4">
