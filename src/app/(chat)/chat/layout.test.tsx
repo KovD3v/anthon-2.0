@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   convertGuestDuringRender: vi.fn(),
   getUserControlledCoachingGoal: vi.fn(),
   prismaRoutineFindFirst: vi.fn(),
+  queryRaw: vi.fn(),
 }));
 
 vi.mock("@/lib/auth", () => ({
@@ -24,6 +25,7 @@ vi.mock("@/lib/chat", () => ({
 
 vi.mock("@/lib/db", () => ({
   prisma: {
+    $queryRaw: mocks.queryRaw,
     routine: {
       findFirst: mocks.prismaRoutineFindFirst,
     },
@@ -213,28 +215,23 @@ describe("chat layout sidebar data", () => {
       steps: ["Fermati", "Espira lentamente", "Scegli il prossimo gesto"],
       completionCue: "Riparti con lo sguardo sul compito successivo",
       archivedAt: null,
-      attempts: [
-        {
-          id: "attempt-1",
-          attemptedAt: new Date("2026-08-08T09:00:00.000Z"),
-          outcome: null,
-          outcomeNote: null,
-          outcomeRecordedAt: null,
-        },
-      ],
     });
+    mocks.queryRaw.mockResolvedValue([
+      {
+        id: "attempt-1",
+        routineId: "routine-1",
+        attemptedAt: new Date("2026-08-08T09:00:00.000Z"),
+        outcome: null,
+        outcomeNote: null,
+        outcomeRecordedAt: null,
+      },
+    ]);
 
     const result = await getChatSidebarData();
 
     expect(mocks.prismaRoutineFindFirst).toHaveBeenCalledWith({
       where: { userId: "user-1", status: "ACTIVE" },
       orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
-      include: {
-        attempts: {
-          orderBy: [{ attemptedAt: "desc" }, { id: "desc" }],
-          take: 1,
-        },
-      },
     });
     expect(result.activeRoutine).toEqual({
       id: "routine-1",

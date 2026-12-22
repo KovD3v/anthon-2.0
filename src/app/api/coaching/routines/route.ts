@@ -14,6 +14,7 @@ import {
   getRoutineProposalFromParts,
   toRoutineCardData,
 } from "@/lib/coaching/routine";
+import { withLatestAttempt } from "@/lib/coaching/routine-attempts.server";
 import { getActiveRoutineForReturn } from "@/lib/coaching/routine-return.server";
 import { prisma } from "@/lib/db";
 import { createLogger } from "@/lib/logger";
@@ -129,13 +130,14 @@ export async function GET(request: Request) {
             ],
           }
         : baseWhere;
-      const total = await prisma.routine.count({ where: baseWhere });
-      const routines = await prisma.routine.findMany({
-        where,
-        orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
-        take: parsedQuery.data.limit + 1,
-        include: routineInclude,
-      });
+      const [total, routines] = await Promise.all([
+        prisma.routine.count({ where: baseWhere }),
+        prisma.routine.findMany({
+          where,
+          orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+          take: parsedQuery.data.limit + 1,
+        }),
+      ]);
       const hasMore = routines.length > parsedQuery.data.limit;
       const visibleRoutines = hasMore
         ? routines.slice(0, parsedQuery.data.limit)
@@ -143,7 +145,9 @@ export async function GET(request: Request) {
       const lastRoutine = visibleRoutines.at(-1);
 
       return jsonOk({
-        routines: visibleRoutines.map(toRoutineCardData),
+        routines: (await withLatestAttempt(visibleRoutines)).map(
+          toRoutineCardData,
+        ),
         total,
         nextCursor:
           hasMore && lastRoutine

@@ -10,6 +10,7 @@ import {
 } from "@/lib/api/responses";
 import { getAuthUser } from "@/lib/auth";
 import { toRoutineCardData } from "@/lib/coaching/routine";
+import { withLatestAttempt } from "@/lib/coaching/routine-attempts.server";
 import { prisma } from "@/lib/db";
 import { createLogger } from "@/lib/logger";
 import {
@@ -36,10 +37,10 @@ export async function GET(_request: Request, { params }: RouteContext) {
     if (isOnboardingRequired(user)) return onboardingRequiredResponse();
     if (user.isGuest) return forbidden();
     const { routineId } = await params;
-    const routine = await prisma.routine.findFirst({
+    const owned = await prisma.routine.findFirst({
       where: { id: routineId, userId: user.id },
-      include: routineInclude,
     });
+    const [routine] = await withLatestAttempt(owned ? [owned] : []);
     if (!routine) return notFound();
     return jsonOk({ routine: toRoutineCardData(routine) });
   } catch (error) {

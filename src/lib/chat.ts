@@ -9,6 +9,7 @@ import { getUserAccount, readUserAccount } from "@/lib/auth";
 import { getFeedbackReasonFromMetadata } from "@/lib/chat-feedback";
 import { findChatMessagePage, withMessageRelations } from "@/lib/chat-messages";
 import { toRoutineCardData } from "@/lib/coaching/routine";
+import { withLatestAttempt } from "@/lib/coaching/routine-attempts.server";
 import { prisma } from "@/lib/db";
 import type { ModelComparisonData } from "@/lib/model-experiments/types";
 import { PlanResolutionError } from "@/lib/plans";
@@ -47,11 +48,6 @@ function toComparisonSlot(
           : "pending";
   return { status, text: response?.text ?? "" };
 }
-
-const LATEST_ROUTINE_ATTEMPT = {
-  orderBy: [{ attemptedAt: "desc" as const }, { id: "desc" as const }],
-  take: 1,
-};
 
 // -----------------------------------------------------
 // Data Fetching (Server-side with React Cache)
@@ -413,14 +409,15 @@ export async function loadPrivateCoachingData(
       ),
     ),
     assistantMessageIds.length > 0
-      ? prisma.routine.findMany({
-          where: {
-            userId,
-            sourceChatId: chatId,
-            sourceAssistantMessageId: { in: assistantMessageIds },
-          },
-          include: { attempts: LATEST_ROUTINE_ATTEMPT },
-        })
+      ? prisma.routine
+          .findMany({
+            where: {
+              userId,
+              sourceChatId: chatId,
+              sourceAssistantMessageId: { in: assistantMessageIds },
+            },
+          })
+          .then(withLatestAttempt)
       : [],
   ]);
   return { memoryChanges, routines: routines.map(toRoutineCardData) };
@@ -434,10 +431,10 @@ export async function getChatRoutineContext(chat: {
   if (!chat.routineContextMode || !chat.routineContextRoutineId) {
     return undefined;
   }
-  const routine = await prisma.routine.findUnique({
+  const saved = await prisma.routine.findUnique({
     where: { id: chat.routineContextRoutineId },
-    include: { attempts: LATEST_ROUTINE_ATTEMPT },
   });
+  const [routine] = await withLatestAttempt(saved ? [saved] : []);
   return routine
     ? {
         mode: chat.routineContextMode.toLowerCase() as "repeat" | "adapt",

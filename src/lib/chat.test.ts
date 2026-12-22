@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   modelExperimentResponseFindMany: vi.fn(),
   modelExperimentParticipantFindMany: vi.fn(),
   routineFindMany: vi.fn(),
+  queryRaw: vi.fn(),
   modelExperimentPairFindMany: vi.fn(),
   resolveEffectiveEntitlements: vi.fn(),
   getVoicePlanConfig: vi.fn(),
@@ -41,6 +42,7 @@ vi.mock("@/lib/db", () => ({
     message: {
       findMany: mocks.messageFindMany,
     },
+    $queryRaw: mocks.queryRaw,
     routine: {
       findMany: mocks.routineFindMany,
       findUnique: mocks.routineFindUnique,
@@ -140,6 +142,8 @@ describe("lib/chat", () => {
     mocks.messageFindMany.mockReset();
     mocks.routineFindMany.mockReset();
     mocks.routineFindMany.mockResolvedValue([]);
+    mocks.queryRaw.mockReset();
+    mocks.queryRaw.mockResolvedValue([]);
     mocks.memoryRevisionFindMany.mockResolvedValue([]);
     mockMessageReads(mocks, []);
     mockViewerReads(mocks, null);
@@ -796,15 +800,16 @@ describe("lib/chat", () => {
         steps: proposal.steps,
         completionCue: proposal.completionCue,
         archivedAt: null,
-        attempts: [
-          {
-            id: "attempt-latest",
-            attemptedAt: new Date("2026-08-08T11:00:00.000Z"),
-            outcome: "HELPFUL",
-            outcomeNote: "Mi ha rimesso a fuoco",
-            outcomeRecordedAt: new Date("2026-08-08T11:01:00.000Z"),
-          },
-        ],
+      },
+    ]);
+    mocks.queryRaw.mockResolvedValue([
+      {
+        id: "attempt-latest",
+        routineId: "routine-1",
+        attemptedAt: new Date("2026-08-08T11:00:00.000Z"),
+        outcome: "HELPFUL",
+        outcomeNote: "Mi ha rimesso a fuoco",
+        outcomeRecordedAt: new Date("2026-08-08T11:01:00.000Z"),
       },
     ]);
 
@@ -815,12 +820,6 @@ describe("lib/chat", () => {
         userId: "user-1",
         sourceChatId: "chat-1",
         sourceAssistantMessageId: { in: ["assistant-1"] },
-      },
-      include: {
-        attempts: {
-          orderBy: [{ attemptedAt: "desc" }, { id: "desc" }],
-          take: 1,
-        },
       },
     });
     expect(result?.messages[0]?.parts).toEqual([
@@ -878,7 +877,6 @@ describe("lib/chat", () => {
       steps: proposal.steps,
       completionCue: proposal.completionCue,
       archivedAt: null,
-      attempts: [],
     });
     mockViewerReads(mocks, {
       role: "USER",

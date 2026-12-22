@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   routineFindUnique: vi.fn(),
   routineFindFirst: vi.fn(),
   routineFindMany: vi.fn(),
+  queryRaw: vi.fn(async () => []),
   deleteChatWithDerivedData: vi.fn(),
   deletePrivateVoiceBlobsForMessages: vi.fn(),
 }));
@@ -41,6 +42,7 @@ vi.mock("@/lib/ai/deletion-lifecycle", () => ({
 
 vi.mock("@/lib/db", () => ({
   prisma: {
+    $queryRaw: mocks.queryRaw,
     chat: {
       findFirst: mocks.chatFindFirst,
       update: mocks.chatUpdate,
@@ -587,7 +589,6 @@ describe("/api/chats/[id] route", () => {
         steps: proposal.steps,
         completionCue: proposal.completionCue,
         archivedAt: null,
-        attempts: [],
       },
     ]);
 
@@ -603,12 +604,6 @@ describe("/api/chats/[id] route", () => {
         userId: "user-1",
         sourceChatId: "chat-1",
         sourceAssistantMessageId: { in: ["assistant-page"] },
-      },
-      include: {
-        attempts: {
-          orderBy: [{ attemptedAt: "desc" }, { id: "desc" }],
-          take: 1,
-        },
       },
     });
     expect(body.routines).toEqual([
@@ -659,7 +654,6 @@ describe("/api/chats/[id] route", () => {
       steps: proposal.steps,
       completionCue: proposal.completionCue,
       archivedAt: null,
-      attempts: [],
     });
 
     const response = await GET(
