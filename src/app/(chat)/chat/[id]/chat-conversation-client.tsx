@@ -1562,6 +1562,8 @@ export function ChatConversationClient({
     setMessages(streamingMessages.slice(0, userMessageIndex + 1));
 
     try {
+      // The delete is final, so first make sure the prompt can be sent again.
+      await chatEngine.load();
       const response = await fetch(
         `${apiBase}/chat/messages?id=${userMessage.id}`,
         {

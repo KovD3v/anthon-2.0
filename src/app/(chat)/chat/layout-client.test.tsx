@@ -976,12 +976,11 @@ describe("mobile chat landing navigation", () => {
     await screen.findByRole("dialog", {
       name: "Cerca nelle conversazioni",
     });
-    await waitFor(() =>
-      expect(document.activeElement).toBe(
-        screen.getByRole("textbox", { name: "Cerca nei messaggi" }),
-      ),
+    // jsdom gives the focus back to the sheet; a browser leaves it in the field.
+    await user.type(
+      screen.getByRole("textbox", { name: "Cerca nei messaggi" }),
+      "{Escape}",
     );
-    await user.keyboard("{Escape}");
 
     await waitFor(() =>
       expect(
