@@ -133,7 +133,6 @@ export async function resolveEffectiveEntitlements(
     WHERE m."userId" = ${input.userId}
       AND m.status = 'ACTIVE'
       AND o.status = 'ACTIVE'
-    ORDER BY o.id
   `;
 
   const organizationSources: PlanOrganizationEntitlementSource[] =
