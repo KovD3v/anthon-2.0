@@ -1,10 +1,18 @@
 import { ArrowUpRight, Brain, Mail } from "lucide-react";
+import { cacheLife } from "next/cache";
 import Link from "next/link";
-import { connection } from "next/server";
+
+// Caching only the year keeps the pages static; it refreshes within an hour of
+// a visit in the new year.
+async function getCopyrightYear() {
+  "use cache";
+  cacheLife("hours");
+
+  return new Date().getFullYear();
+}
 
 export async function Footer() {
-  // TODO: Cache Components adoption. Added to unblock the build: remove this connection() to re-trigger the error and review the fix options.
-  await connection();
+  const year = await getCopyrightYear();
 
   return (
     <footer className="border-t bg-background py-12 md:py-16">
@@ -127,10 +135,7 @@ export async function Footer() {
         </div>
 
         <div className="mt-12 flex flex-col gap-2 border-t pt-8 text-sm text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
-          <p>
-            &copy; {new Date().getFullYear()} Anthon AI. Tutti i diritti
-            riservati.
-          </p>
+          <p>&copy; {year} Anthon AI. Tutti i diritti riservati.</p>
           <p>Progettato in Italia per chi si allena e gareggia.</p>
         </div>
       </div>
