@@ -6,6 +6,7 @@ import {
   useModuleForRender,
   useMountedFromServerHtml,
 } from "../lib/deferred-module";
+import { getMarkdownKey, getServerMarkdown } from "../lib/server-markdown";
 import { markdownRenderer } from "./deferred-modules";
 
 interface MemoizedMarkdownProps {
@@ -26,15 +27,24 @@ export const MemoizedMarkdown = memo(function MemoizedMarkdown({
 }: MemoizedMarkdownProps) {
   const isFromServerHtml = useMountedFromServerHtml();
   const [initialContent] = useState(content);
+  const [retainedHtml] = useState(() =>
+    isFromServerHtml ? undefined : getServerMarkdown(content),
+  );
   const hasServerHtml =
-    isFromServerHtml &&
+    (isFromServerHtml || retainedHtml !== undefined) &&
     typeof window !== "undefined" &&
     content === initialContent;
   const renderer = useModuleForRender(markdownRenderer, !hasServerHtml);
 
   if (renderer) {
     return (
-      <div key="rendered" className={className}>
+      <div
+        key="rendered"
+        className={className}
+        data-markdown-key={
+          typeof window === "undefined" ? getMarkdownKey(content) : undefined
+        }
+      >
         <renderer.MarkdownRenderer content={content} />
       </div>
     );
@@ -42,6 +52,17 @@ export const MemoizedMarkdown = memo(function MemoizedMarkdown({
 
   if (isFromServerHtml) {
     return <ServerHtml key="server" className={className} />;
+  }
+
+  if (retainedHtml) {
+    return (
+      <div
+        key="retained"
+        className={className}
+        // biome-ignore lint/security/noDangerouslySetInnerHtml: our own server HTML
+        dangerouslySetInnerHTML={retainedHtml}
+      />
+    );
   }
 
   return (

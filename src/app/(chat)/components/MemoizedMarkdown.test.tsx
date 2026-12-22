@@ -93,6 +93,34 @@ describe("MemoizedMarkdown", () => {
     expect(container.querySelector("strong")?.textContent).toBe("mondo");
   });
 
+  it("shows the server HTML again when React discards it", async () => {
+    const { MemoizedMarkdown: OnServer } = await setup();
+    document.body.innerHTML = renderOnServer(
+      <OnServer content="Ciao **atleta**" />,
+    );
+    const { MemoizedMarkdown, container } = await setup();
+    document.body.innerHTML = "";
+    renderer.isServer = false;
+
+    const root = createRoot(container);
+    const render = (content: string) =>
+      act(async () =>
+        root.render(
+          <Suspense fallback="skeleton">
+            <MemoizedMarkdown content={content} />
+          </Suspense>,
+        ),
+      );
+    await render("Ciao **atleta**");
+    expect(container.querySelector("strong")?.textContent).toBe("atleta");
+    expect(renderer.loads).toBe(0);
+
+    await render("Ciao **mondo**");
+    expect(container.querySelector("strong")?.textContent).toBe("atleta");
+    await act(async () => renderer.settle?.());
+    expect(container.querySelector("strong")?.textContent).toBe("mondo");
+  });
+
   it("never shows raw Markdown while the parser loads", async () => {
     const { MemoizedMarkdown, container } = await setup();
     renderer.isServer = false;

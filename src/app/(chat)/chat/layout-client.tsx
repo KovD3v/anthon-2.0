@@ -45,6 +45,7 @@ import { SidebarBottom } from "../../(chat)/components/SidebarBottom";
 import { SidebarHeader } from "../../(chat)/components/SidebarHeader";
 import { UsageBanner } from "../../(chat)/components/UsageBanner";
 import { usePreloadDeferredModules } from "../../(chat)/lib/deferred-module";
+import "../../(chat)/lib/server-markdown";
 
 // -----------------------------------------------------
 // Types
