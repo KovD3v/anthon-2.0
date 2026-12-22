@@ -1,6 +1,6 @@
 "use client";
 
-import { Show, UserButton, useUser } from "@clerk/nextjs";
+import { Show, UserButton, useAuth, useClerk, useUser } from "@clerk/nextjs";
 import {
   Brain,
   Building2,
@@ -20,7 +20,13 @@ import {
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useTheme } from "next-themes";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import {
+  type ReactNode,
+  useEffect,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { preloadClerkUI } from "@/components/providers/preload-clerk";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -31,6 +37,22 @@ const subscribe = () => () => {};
 const getClientSnapshot = () => true;
 const getServerSnapshot = () => false;
 
+/** Clerk keeps the last sign-in time in this cookie, or 0 when signed out. */
+const hasNoSessionCookie = () =>
+  !/(?:^|; )__client_uat(?:_[^=;]*)?=(?!0(?:;|$))/.test(document.cookie);
+
+/** Shows its children to guests without waiting for Clerk to download. */
+function SignedOut({ children }: { children: ReactNode }) {
+  const { isLoaded } = useAuth();
+  const isGuest = useSyncExternalStore(
+    subscribe,
+    hasNoSessionCookie,
+    getServerSnapshot,
+  );
+  if (!isLoaded) return isGuest ? children : null;
+  return <Show when="signed-out">{children}</Show>;
+}
+
 export function Navbar({ stripeBilling = false }: { stripeBilling?: boolean }) {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   // Stays true while the closing transition runs.
@@ -38,6 +60,7 @@ export function Navbar({ stripeBilling = false }: { stripeBilling?: boolean }) {
   const { theme, setTheme } = useTheme();
   const pathname = usePathname();
   const { user } = useUser();
+  const clerk = useClerk();
   const isOrgMember = (user?.organizationMemberships?.length ?? 0) > 0;
   const mounted = useSyncExternalStore(
     subscribe,
@@ -46,6 +69,11 @@ export function Navbar({ stripeBilling = false }: { stripeBilling?: boolean }) {
   );
 
   if (isMenuOpen && !isMenuRendered) setIsMenuRendered(true);
+
+  useEffect(() => {
+    // Whoever has a session is about to see their avatar, a Clerk component.
+    if (!hasNoSessionCookie()) preloadClerkUI(clerk);
+  }, [clerk]);
 
   useEffect(() => {
     if (isMenuOpen || !isMenuRendered) return;
@@ -164,7 +192,7 @@ export function Navbar({ stripeBilling = false }: { stripeBilling?: boolean }) {
                 <Moon className="h-4 w-4" />
               )}
             </Button>
-            <Show when="signed-out">
+            <SignedOut>
               <Button variant="ghost" asChild>
                 <Link href="/sign-in">Accedi</Link>
               </Button>
@@ -174,7 +202,7 @@ export function Navbar({ stripeBilling = false }: { stripeBilling?: boolean }) {
               >
                 <Link href="/sign-up">Inizia gratis</Link>
               </Button>
-            </Show>
+            </SignedOut>
             <Show when="signed-in">
               <UserButton
                 {...(stripeBilling
@@ -292,7 +320,7 @@ export function Navbar({ stripeBilling = false }: { stripeBilling?: boolean }) {
                 </nav>
 
                 <div className="space-y-3 border-t border-border pt-3">
-                  <Show when="signed-out">
+                  <SignedOut>
                     <div className="grid grid-cols-2 gap-2">
                       <Button
                         variant="ghost"
@@ -320,7 +348,7 @@ export function Navbar({ stripeBilling = false }: { stripeBilling?: boolean }) {
                         </Link>
                       </Button>
                     </div>
-                  </Show>
+                  </SignedOut>
 
                   <Show when="signed-in">
                     <div className="flex items-center justify-between rounded-xl border border-border bg-card p-3">

@@ -1,13 +1,17 @@
 "use client";
 
-import { PricingTable } from "@clerk/nextjs";
+import { PricingTable, useClerk } from "@clerk/nextjs";
 import { useEffect, useRef, useState } from "react";
+import { preloadClerk } from "@/components/providers/preload-clerk";
 import { cn } from "@/lib/utils";
 import { PricingSkeleton } from "./PricingSkeleton";
 
 export function LocalizedPricingTable() {
   const containerRef = useRef<HTMLDivElement>(null);
   const [isReady, setIsReady] = useState(false);
+
+  // The prices are a Clerk component, so this page fetches Clerk early.
+  preloadClerk(useClerk());
 
   useEffect(() => {
     const container = containerRef.current;

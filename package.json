@@ -47,6 +47,7 @@
     "@base-ui/react": "1.7.0",
     "@clerk/localizations": "4.13.10",
     "@clerk/nextjs": "7",
+    "@clerk/shared": "^4.25.10",
     "@openrouter/ai-sdk-provider": "3.0.0",
     "@posthog/nextjs-config": "^1.9.68",
     "@prisma/adapter-pg": "7.9.1",
