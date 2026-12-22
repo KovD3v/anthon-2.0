@@ -437,6 +437,30 @@ describe("RoutineCard active lifecycle", () => {
     expect(onCreateAttempt).not.toHaveBeenCalled();
   });
 
+  it("restores launch focus when the next frame comes before the render", async () => {
+    const user = userEvent.setup();
+    renderProposal({
+      proposal: interactiveProposal,
+      routine: interactiveRoutine,
+    });
+    await user.click(screen.getByRole("button", { name: "Avvia routine" }));
+    await user.click(screen.getByRole("button", { name: "Fatto" }));
+    await user.click(screen.getByRole("button", { name: "Chiudi" }));
+    const interrupt = screen.getByRole("button", { name: "Interrompi" });
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((frame) => {
+      frame(0);
+      return 0;
+    });
+
+    await user.click(interrupt);
+
+    expect(focus.mock.contexts).toContain(
+      screen.getByRole("button", { name: "Avvia routine" }),
+    );
+    vi.restoreAllMocks();
+  });
+
   it("closes an idle runner immediately without requesting confirmation", async () => {
     const user = userEvent.setup();
     renderProposal({

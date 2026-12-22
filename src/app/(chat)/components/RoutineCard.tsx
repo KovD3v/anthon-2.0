@@ -3,6 +3,7 @@
 import { Loader2 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { useConfirm } from "@/hooks/use-confirm";
@@ -233,7 +234,9 @@ export function RoutineCard({
   }
 
   function closeRunner() {
-    setIsRunnerOpen(false);
+    // Render first: after the confirmation the next frame can come before React
+    // puts the start button back, and the focus would be lost.
+    flushSync(() => setIsRunnerOpen(false));
     window.requestAnimationFrame(() => startButtonRef.current?.focus());
   }
 
