@@ -12,21 +12,33 @@ import { SessionTaskGuard } from "@/components/providers/session-task-guard";
 import { ToastProvider } from "@/components/providers/toast-provider";
 import "./globals.css";
 
+// `preload` applies to a whole next/font call, so each family is split: only the
+// weights that every first screen shows compete with the CSS on a slow link.
+// The calls of one family share its name, so the browser sees a single family.
 const barlow = Barlow({
   variable: "--font-barlow",
   subsets: ["latin"],
-  weight: ["400", "500", "600", "700"],
+  weight: ["400"],
+});
+
+const barlowEmphasis = Barlow({
+  variable: "--font-barlow-emphasis",
+  subsets: ["latin"],
+  weight: ["500", "600", "700"],
+  preload: false,
 });
 
 const barlowCondensed = Barlow_Condensed({
   variable: "--font-barlow-condensed",
   subsets: ["latin"],
   weight: ["600", "700", "800"],
+  preload: false,
 });
 
 const geistMono = Geist_Mono({
   variable: "--font-geist-mono",
   subsets: ["latin"],
+  preload: false,
 });
 
 // Viewport configuration for mobile optimization
@@ -66,7 +78,7 @@ export default function RootLayout({
   return (
     <html
       lang="it"
-      className={`${barlow.variable} ${barlowCondensed.variable} ${geistMono.variable}`}
+      className={`${barlow.variable} ${barlowEmphasis.variable} ${barlowCondensed.variable} ${geistMono.variable}`}
       suppressHydrationWarning
     >
       <body className={`${barlow.className} antialiased`}>
