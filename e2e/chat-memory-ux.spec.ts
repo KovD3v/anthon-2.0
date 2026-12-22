@@ -263,6 +263,38 @@ test("deletes a message even when the visitor opens another section", async ({
     .toBe(0);
 });
 
+test("keeps a correction sent right after a deletion", async ({ page }) => {
+  const { chat, sourceId } = await seedChat();
+  await authenticateE2EPage(page);
+  await page.goto(`/chat/${chat.id}`);
+  const row = page
+    .locator("[data-message-key]")
+    .filter({ hasText: "Messaggio 69." });
+  await row.getByRole("button", { name: "Altre azioni sul messaggio" }).click();
+  await page.getByRole("menuitem", { name: "Elimina messaggio" }).click();
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "Elimina" })
+    .click();
+  await expect(page.getByText("Messaggio eliminato")).toBeVisible();
+
+  await page
+    .getByRole("textbox", { name: "Scrivi un messaggio" })
+    .fill("Domanda corretta");
+  await page.getByRole("button", { name: "Invia messaggio" }).click();
+  await expect(page.getByText("Messaggio eliminato")).toBeHidden();
+  const conversation = page.getByRole("main");
+  await expect(conversation.getByText("Risposta E2E completata.")).toBeVisible({
+    timeout: 20_000,
+  });
+  // Longer than the time in which the deletion could be undone.
+  await page.waitForTimeout(6_000);
+
+  await page.reload();
+  await expect(conversation.getByText("Domanda corretta")).toBeVisible();
+  expect(await prisma.message.count({ where: { id: sourceId } })).toBe(0);
+});
+
 test("preserves the visible row while loading an older page", async ({
   page,
 }) => {

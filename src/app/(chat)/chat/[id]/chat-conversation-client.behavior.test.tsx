@@ -1581,7 +1581,7 @@ describe("ChatConversationClient pagination and recovery", () => {
     ).toBe(false);
   });
 
-  it("keeps refreshed messages intact and permits an edit retry after failures", async () => {
+  it("retries a failed edit, then sends it even if the chat cannot be read again", async () => {
     const fetchMock = vi
       .fn()
       .mockRejectedValueOnce(new Error("patch offline"))
@@ -1596,9 +1596,37 @@ describe("ChatConversationClient pagination and recovery", () => {
     await waitFor(() => expect(mocks.toastError).toHaveBeenCalledOnce());
     await user.click(screen.getByRole("button", { name: "Salva modifica" }));
 
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
-    expect(messageOrder()).toEqual(["Domanda nuova", "Risposta nuova"]);
-    expect(mocks.sendMessage).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(mocks.sendMessage).toHaveBeenCalledExactlyOnceWith({
+        id: "user-new",
+        role: "user",
+        parts: [{ type: "text", text: "Domanda nuova" }],
+      }),
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(mocks.setMessages).toHaveBeenLastCalledWith([]);
+    expect(mocks.toastError).toHaveBeenCalledOnce();
+  });
+
+  it("gives back the text of an edit that could not be sent again", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ ...initialChatData, messages: [] })),
+    );
+    mocks.sendMessage.mockRejectedValueOnce(new Error("offline"));
+    const user = userEvent.setup();
+    renderConversation();
+
+    await user.click(screen.getByRole("button", { name: "Modifica" }));
+    await user.click(screen.getByRole("button", { name: "Salva modifica" }));
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole<HTMLTextAreaElement>("textbox", {
+          name: "Messaggio di test",
+        }).value,
+      ).toBe("Domanda nuova"),
+    );
   });
 
   it("releases delete and regenerate interactions after rejected requests", async () => {
@@ -1702,22 +1730,82 @@ describe("ChatConversationClient pagination and recovery", () => {
     ]);
   });
 
+  it("ignores an undo that comes after the deletion has started", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockReturnValue(new Promise(() => {})));
+    renderConversation();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    fireEvent.click(screen.getByRole("button", { name: "Elimina" }));
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    mocks.setMessages.mockClear();
+    const { action } = mocks.toast.mock.calls[0]?.[1] as {
+      action: { onClick: () => void };
+    };
+    act(() => action.onClick());
+
+    expect(mocks.setMessages).not.toHaveBeenCalled();
+    expect(mocks.toastSuccess).not.toHaveBeenCalled();
+  });
+
+  it("ends a pending deletion before sending the next message", async () => {
+    const deletion = deferredResponse();
+    const fetchMock = vi
+      .fn()
+      .mockReturnValueOnce(deletion.promise)
+      .mockResolvedValue(Response.json({ ...initialChatData, messages: [] }));
+    vi.stubGlobal("fetch", fetchMock);
+    const user = userEvent.setup();
+    renderConversation();
+
+    await user.click(screen.getByRole("button", { name: "Elimina" }));
+    await user.type(screen.getByRole("textbox"), "Domanda corretta");
+    expect(fetchMock).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Invia test" }));
+
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(/^\/api\/guest\/chat\/messages\?id=/),
+      { method: "DELETE" },
+    );
+    expect(mocks.sendMessage).not.toHaveBeenCalled();
+    await act(async () =>
+      deletion.resolve(new Response(null, { status: 204 })),
+    );
+    await waitFor(() => expect(mocks.sendMessage).toHaveBeenCalledOnce());
+  });
+
+  it("gives back the next message when the pending deletion fails", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
+    const user = userEvent.setup();
+    renderConversation();
+
+    await user.click(screen.getByRole("button", { name: "Elimina" }));
+    const composer = screen.getByRole<HTMLTextAreaElement>("textbox");
+    await user.type(composer, "Domanda corretta");
+    await user.click(screen.getByRole("button", { name: "Invia test" }));
+
+    await waitFor(() =>
+      expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith(
+        "Eliminazione fallita",
+      ),
+    );
+    expect(composer.value).toBe("Domanda corretta");
+    expect(mocks.sendMessage).not.toHaveBeenCalled();
+    expect(mocks.setMessages).toHaveBeenLastCalledWith([
+      expect.objectContaining({ id: "user-new" }),
+      expect.objectContaining({ id: "assistant-new" }),
+    ]);
+  });
+
   it("keeps the old answer when a regeneration is stopped while its code loads", async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
-    let finishLoading!: () => void;
     const { chatEngine } = await import("../../components/deferred-modules");
-    vi.spyOn(chatEngine, "load").mockReturnValueOnce(
-      new Promise((resolve) => {
-        finishLoading = () => resolve({} as never);
-      }),
-    );
+    vi.spyOn(chatEngine, "load").mockReturnValueOnce(new Promise(() => {}));
     const user = userEvent.setup();
     renderConversation();
 
     await user.click(screen.getByRole("button", { name: "Rigenera" }));
     await user.click(screen.getByRole("button", { name: "Ferma test" }));
-    await act(async () => finishLoading());
 
     expect(fetchMock).not.toHaveBeenCalled();
     expect(mocks.sendMessage).not.toHaveBeenCalled();
