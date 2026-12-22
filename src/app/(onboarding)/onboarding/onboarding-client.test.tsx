@@ -106,6 +106,49 @@ describe("OnboardingClient", () => {
     );
   });
 
+  it("catches up when another tab has already answered this question", async () => {
+    const nextState = {
+      ...initialState,
+      currentStep: 1,
+      question: "Quanti anni hai?",
+      messages: [
+        ...initialState.messages,
+        { id: "user-1", role: "user" as const, content: "Giulia" },
+        {
+          id: "assistant-2",
+          role: "assistant" as const,
+          content: "Quanti anni hai?",
+        },
+      ],
+    };
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(
+        Response.json({ code: "ONBOARDING_STEP_STALE" }, { status: 409 }),
+      )
+      .mockResolvedValueOnce(Response.json(nextState))
+      .mockResolvedValueOnce(Response.json(nextState));
+    const user = userEvent.setup();
+    render(<OnboardingClient initialState={initialState} nextPath="/chat" />);
+
+    await user.type(screen.getByLabelText("La tua risposta"), "Marta");
+    await user.click(screen.getByRole("button", { name: "Invia risposta" }));
+
+    expect(
+      await screen.findByText(
+        "Hai già risposto in un’altra scheda. Continua da qui.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText("Marta")).toBeNull();
+    expect(screen.getByText("Quanti anni hai?")).toBeTruthy();
+
+    await user.type(screen.getByLabelText("La tua risposta"), "31");
+    await user.click(screen.getByRole("button", { name: "Invia risposta" }));
+
+    expect(
+      JSON.parse(String(vi.mocked(fetch).mock.calls[2]?.[1]?.body)),
+    ).toMatchObject({ expectedStep: 1, text: "31" });
+  });
+
   it("keeps Enter available for a new line on mobile", () => {
     setViewportWidth(390);
     render(<OnboardingClient initialState={initialState} nextPath="/chat" />);

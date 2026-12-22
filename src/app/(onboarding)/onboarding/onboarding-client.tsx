@@ -254,6 +254,15 @@ export function OnboardingClient({
     ? { duration: 0.12 }
     : { type: "spring" as const, stiffness: 420, damping: 34 };
 
+  /** Another tab already moved the session on, so this one catches up with it. */
+  async function reloadSession() {
+    const response = await fetch("/api/onboarding");
+    if (!response.ok) throw new Error("Ricarica la pagina per continuare.");
+    setState((await response.json()) as OnboardingSessionDto);
+    setOptimistic(null);
+    setError("Hai già risposto in un’altra scheda. Continua da qui.");
+  }
+
   async function submitAnswer(event?: FormEvent, skip = false) {
     event?.preventDefault();
     const text = input.trim();
@@ -274,6 +283,7 @@ export function OnboardingClient({
           requestId: crypto.randomUUID(),
         }),
       });
+      if (response.status === 409) return await reloadSession();
       if (!response.ok) {
         const body = (await response.json().catch(() => null)) as {
           error?: string;
@@ -305,6 +315,7 @@ export function OnboardingClient({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ field }),
       });
+      if (response.status === 409) return await reloadSession();
       if (!response.ok)
         throw new Error("Non sono riuscito ad aprire il campo.");
       setState((await response.json()) as OnboardingSessionDto);
