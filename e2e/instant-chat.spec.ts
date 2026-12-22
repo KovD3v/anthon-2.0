@@ -81,8 +81,9 @@ test.describe("instant navigation: guest chat conversation", () => {
         // screen. The shell that the browser reads on its own must not.
         const shellResponse = page.waitForResponse(
           (response) =>
+            new URL(response.url()).pathname === `/chat/${chatId}` &&
             response.request().headers()["next-router-segment-prefetch"] ===
-            "/_full",
+              "/_full",
         );
         await page.goto(`/chat/${chatId}`);
         await expect(page.locator(CHAT_LAYOUT_SHELL)).toBeVisible();
