@@ -7,9 +7,11 @@ const mocks = vi.hoisted(() => ({
   hashGuestToken: vi.fn(),
   clearGuestCookie: vi.fn(),
   migrateGuestToUser: vi.fn(),
+  connection: vi.fn(),
 }));
 
 vi.mock("server-only", () => ({}));
+vi.mock("next/server", () => ({ connection: mocks.connection }));
 vi.mock("next/cache", () => ({ revalidateTag: mocks.revalidateTag }));
 vi.mock("@/lib/db", () => ({
   prisma: { user: { findFirst: mocks.findFirst } },
@@ -23,7 +25,10 @@ vi.mock("@/lib/guest-migration", () => ({
   migrateGuestToUser: mocks.migrateGuestToUser,
 }));
 
-import { convertGuestForAuthenticatedUser } from "./guest-conversion";
+import {
+  convertGuestDuringRender,
+  convertGuestForAuthenticatedUser,
+} from "./guest-conversion";
 
 describe("convertGuestForAuthenticatedUser", () => {
   beforeEach(() => {
@@ -102,5 +107,45 @@ describe("convertGuestForAuthenticatedUser", () => {
     ).resolves.toBe("migrated");
     expect(mocks.clearGuestCookie).not.toHaveBeenCalled();
     expect(mocks.revalidateTag).not.toHaveBeenCalled();
+  });
+});
+
+describe("convertGuestDuringRender", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.getGuestTokenFromCookies.mockResolvedValue("guest-token");
+    mocks.hashGuestToken.mockReturnValue("token-hash");
+    mocks.findFirst.mockResolvedValue({ id: "guest-1" });
+    mocks.migrateGuestToUser.mockResolvedValue({
+      success: true,
+      migratedCounts: { chats: 1 },
+    });
+  });
+
+  it("does nothing without a guest cookie", async () => {
+    mocks.getGuestTokenFromCookies.mockResolvedValue(null);
+
+    await expect(convertGuestDuringRender("user-1")).resolves.toBe("no_cookie");
+    expect(mocks.connection).not.toHaveBeenCalled();
+    expect(mocks.findFirst).not.toHaveBeenCalled();
+  });
+
+  it("migrates only in a real request and leaves the cookie alone", async () => {
+    let resolveConnection: () => void = () => undefined;
+    mocks.connection.mockReturnValue(
+      new Promise<void>((resolve) => {
+        resolveConnection = resolve;
+      }),
+    );
+
+    const pending = convertGuestDuringRender("user-1");
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(mocks.findFirst).not.toHaveBeenCalled();
+    expect(mocks.migrateGuestToUser).not.toHaveBeenCalled();
+
+    resolveConnection();
+    await expect(pending).resolves.toBe("migrated");
+    expect(mocks.migrateGuestToUser).toHaveBeenCalledOnce();
+    expect(mocks.clearGuestCookie).not.toHaveBeenCalled();
   });
 });

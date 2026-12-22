@@ -7,6 +7,8 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import { cookies } from "next/headers";
+import { connection } from "next/server";
+import { cache } from "react";
 import type { ChatIcon } from "@/generated/prisma";
 import { prisma } from "@/lib/db";
 import {
@@ -106,6 +108,46 @@ export async function clearGuestCookie(): Promise<void> {
   cookieStore.delete(GUEST_COOKIE_NAME);
 }
 
+/** Active (not yet converted) guest that owns the token, or null. */
+async function findActiveGuest(token: string): Promise<GuestUser | null> {
+  const activeGuest = {
+    isGuest: true,
+    guestTokenHash: hashGuestToken(token),
+    guestConvertedAt: null,
+  };
+  const [user, subscription] = await Promise.all([
+    prisma.user.findFirst({
+      where: activeGuest,
+      select: { id: true, isGuest: true, role: true },
+    }),
+    prisma.subscription.findFirst({
+      where: { user: activeGuest },
+      select: { status: true, planId: true },
+    }),
+  ]);
+  return user?.isGuest ? ({ ...user, subscription } as GuestUser) : null;
+}
+
+/**
+ * Guest identity shared by the chat layout and page of one render. The
+ * `connection()` call keeps prefetch renders, which discard uncached reads,
+ * from querying the database.
+ */
+export const getGuestForRender = cache(async () => {
+  const token = await getGuestTokenFromCookies();
+  if (!token) return null;
+
+  await connection();
+  return prisma.user.findFirst({
+    where: {
+      isGuest: true,
+      guestTokenHash: hashGuestToken(token),
+      guestConvertedAt: null,
+    },
+    select: { id: true, role: true },
+  });
+});
+
 /**
  * Get or create a guest user from the token.
  * If no token is provided, creates a new guest user and returns both user and token.
@@ -116,37 +158,13 @@ async function getOrCreateGuestUser(
 ): Promise<{ user: GuestUser; token: string; isNew: boolean }> {
   // If we have an existing token, try to find the user
   if (existingToken) {
-    const tokenHash = hashGuestToken(existingToken);
-
     const user = await LatencyLogger.measure(
       "Guest Auth: Lookup existing guest user",
-      () =>
-        prisma.user.findFirst({
-          where: {
-            isGuest: true,
-            guestTokenHash: tokenHash,
-            guestConvertedAt: null, // Not yet converted to registered user
-          },
-          select: {
-            id: true,
-            isGuest: true,
-            role: true,
-            subscription: {
-              select: {
-                status: true,
-                planId: true,
-              },
-            },
-          },
-        }),
+      () => findActiveGuest(existingToken),
     );
 
-    if (user?.isGuest) {
-      return {
-        user: user as GuestUser,
-        token: existingToken,
-        isNew: false,
-      };
+    if (user) {
+      return { user, token: existingToken, isNew: false };
     }
   }
 
@@ -198,34 +216,7 @@ async function getOrCreateGuestUser(
  */
 export async function getExistingGuestUser(): Promise<GuestUser | null> {
   const token = await getGuestTokenFromCookies();
-  if (!token) return null;
-
-  const tokenHash = hashGuestToken(token);
-
-  const user = await prisma.user.findFirst({
-    where: {
-      isGuest: true,
-      guestTokenHash: tokenHash,
-      guestConvertedAt: null,
-    },
-    select: {
-      id: true,
-      isGuest: true,
-      role: true,
-      subscription: {
-        select: {
-          status: true,
-          planId: true,
-        },
-      },
-    },
-  });
-
-  if (user?.isGuest) {
-    return user as GuestUser;
-  }
-
-  return null;
+  return token ? findActiveGuest(token) : null;
 }
 
 /**
@@ -270,31 +261,12 @@ export async function createGuestChatForSession(input: {
   const existingToken = await getGuestTokenFromCookies();
 
   if (existingToken) {
-    const tokenHash = hashGuestToken(existingToken);
     const user = await LatencyLogger.measure(
       "Guest Auth: Lookup existing guest user",
-      () =>
-        prisma.user.findFirst({
-          where: {
-            isGuest: true,
-            guestTokenHash: tokenHash,
-            guestConvertedAt: null,
-          },
-          select: {
-            id: true,
-            isGuest: true,
-            role: true,
-            subscription: {
-              select: {
-                status: true,
-                planId: true,
-              },
-            },
-          },
-        }),
+      () => findActiveGuest(existingToken),
     );
 
-    if (user?.isGuest) {
+    if (user) {
       const chat = await LatencyLogger.measure(
         "Guest Chats: Create chat row",
         () =>
@@ -323,7 +295,7 @@ export async function createGuestChatForSession(input: {
       });
 
       return {
-        user: user as GuestUser,
+        user,
         token: existingToken,
         isNew: false,
         chat,

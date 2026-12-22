@@ -1,3 +1,4 @@
+import { connection } from "next/server";
 import { Suspense } from "react";
 import type { UserRole } from "@/generated/prisma";
 import { getAuthUser } from "@/lib/auth";
@@ -6,9 +7,8 @@ import type { RoutineCardData } from "@/lib/coaching/routine";
 import { isRoutineFeatureEnabled } from "@/lib/coaching/routine-feature";
 import { getActiveRoutineForReturn } from "@/lib/coaching/routine-return.server";
 import { getUserControlledCoachingGoal } from "@/lib/coaching-context";
-import { prisma } from "@/lib/db";
-import { getGuestTokenFromCookies, hashGuestToken } from "@/lib/guest-auth";
-import { convertGuestForAuthenticatedUser } from "@/lib/guest-conversion";
+import { getGuestForRender } from "@/lib/guest-auth";
+import { convertGuestDuringRender } from "@/lib/guest-conversion";
 import { requireCompletedOnboardingPage } from "@/lib/onboarding/gate";
 import { PlanResolutionError } from "@/lib/plans";
 import { getSharedUsageData } from "@/lib/usage";
@@ -124,6 +124,8 @@ async function ChatSidebarData({
 }: {
   identity: ChatSidebarIdentity;
 }) {
+  // Prefetch renders discard these uncached reads, so do not start them there.
+  await connection();
   const data = await getChatSidebarData(identity);
 
   return <SidebarDataHydrator data={data} />;
@@ -134,10 +136,7 @@ export async function getChatSidebarIdentity(): Promise<ChatSidebarIdentity> {
 
   if (authUser) {
     requireCompletedOnboardingPage(authUser, "/chat");
-    const conversionOutcome = await convertGuestForAuthenticatedUser(
-      authUser.id,
-      { canMutateCookies: false },
-    );
+    const conversionOutcome = await convertGuestDuringRender(authUser.id);
 
     return {
       authUser,
@@ -147,31 +146,9 @@ export async function getChatSidebarIdentity(): Promise<ChatSidebarIdentity> {
     };
   }
 
-  const guestToken = await getGuestTokenFromCookies();
-  if (!guestToken) {
-    return {
-      authUser: null,
-      guestUser: null,
-      guestConversionPending: false,
-      isGuest: true,
-    };
-  }
-
-  const tokenHash = hashGuestToken(guestToken);
-  const guestUser = await prisma.user.findFirst({
-    where: {
-      isGuest: true,
-      guestTokenHash: tokenHash,
-      guestConvertedAt: null,
-    },
-    select: { id: true, role: true },
-  });
-
   return {
     authUser: null,
-    guestUser: guestUser
-      ? { id: guestUser.id, role: guestUser.role as UserRole }
-      : null,
+    guestUser: await getGuestForRender(),
     guestConversionPending: false,
     isGuest: true,
   };

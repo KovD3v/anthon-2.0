@@ -1,10 +1,10 @@
 import { notFound } from "next/navigation";
+import { connection } from "next/server";
 import { PageWrapper } from "@/components/ui/page-wrapper";
 import { getAuthUser } from "@/lib/auth";
 import { getSharedChatWithRetry } from "@/lib/chat";
-import { prisma } from "@/lib/db";
-import { getGuestTokenFromCookies, hashGuestToken } from "@/lib/guest-auth";
-import { convertGuestForAuthenticatedUser } from "@/lib/guest-conversion";
+import { getGuestForRender } from "@/lib/guest-auth";
+import { convertGuestDuringRender } from "@/lib/guest-conversion";
 import { requireCompletedOnboardingPage } from "@/lib/onboarding/gate";
 import { ChatConversationClient } from "./chat-conversation-client";
 
@@ -36,29 +36,17 @@ export default async function ChatConversationPage({
   // on the first navigation after signup.
   if (authUser) {
     requireCompletedOnboardingPage(authUser, `/chat/${id}`);
-    await convertGuestForAuthenticatedUser(authUser.id, {
-      canMutateCookies: false,
-    });
+    await convertGuestDuringRender(authUser.id);
   }
 
   // Handle guest user if not authenticated
   if (!userId) {
-    const guestToken = await getGuestTokenFromCookies();
-    if (guestToken) {
-      const tokenHash = hashGuestToken(guestToken);
-      const guestUser = await prisma.user.findFirst({
-        where: {
-          isGuest: true,
-          guestTokenHash: tokenHash,
-          guestConvertedAt: null,
-        },
-        select: { id: true },
-      });
-      if (guestUser) {
-        userId = guestUser.id;
-      }
-    }
+    userId = (await getGuestForRender())?.id;
   }
+
+  // Prefetch renders cannot include this uncached read: they would run the
+  // whole conversation query and discard it.
+  await connection();
 
   // Fetch chat data on the server
   // If no userId, use a placeholder - the loader handles public/private

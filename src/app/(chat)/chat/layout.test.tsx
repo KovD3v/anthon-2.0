@@ -5,11 +5,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   getAuthUser: vi.fn(),
   getSharedChats: vi.fn(),
-  prismaUserFindFirst: vi.fn(),
-  getGuestTokenFromCookies: vi.fn(),
-  hashGuestToken: vi.fn(),
+  getGuestForRender: vi.fn(),
   getSharedUsageData: vi.fn(),
-  convertGuestForAuthenticatedUser: vi.fn(),
+  convertGuestDuringRender: vi.fn(),
   getUserControlledCoachingGoal: vi.fn(),
   prismaRoutineFindFirst: vi.fn(),
 }));
@@ -29,15 +27,11 @@ vi.mock("@/lib/db", () => ({
     routine: {
       findFirst: mocks.prismaRoutineFindFirst,
     },
-    user: {
-      findFirst: mocks.prismaUserFindFirst,
-    },
   },
 }));
 
 vi.mock("@/lib/guest-auth", () => ({
-  getGuestTokenFromCookies: mocks.getGuestTokenFromCookies,
-  hashGuestToken: mocks.hashGuestToken,
+  getGuestForRender: mocks.getGuestForRender,
 }));
 
 vi.mock("@/lib/usage", () => ({
@@ -45,7 +39,7 @@ vi.mock("@/lib/usage", () => ({
 }));
 
 vi.mock("@/lib/guest-conversion", () => ({
-  convertGuestForAuthenticatedUser: mocks.convertGuestForAuthenticatedUser,
+  convertGuestDuringRender: mocks.convertGuestDuringRender,
 }));
 
 vi.mock("@/lib/coaching-context", () => ({
@@ -63,11 +57,9 @@ describe("chat layout sidebar data", () => {
   beforeEach(() => {
     mocks.getAuthUser.mockReset();
     mocks.getSharedChats.mockReset();
-    mocks.prismaUserFindFirst.mockReset();
-    mocks.getGuestTokenFromCookies.mockReset();
-    mocks.hashGuestToken.mockReset();
+    mocks.getGuestForRender.mockReset();
     mocks.getSharedUsageData.mockReset();
-    mocks.convertGuestForAuthenticatedUser.mockReset();
+    mocks.convertGuestDuringRender.mockReset();
     mocks.getUserControlledCoachingGoal.mockReset();
     mocks.prismaRoutineFindFirst.mockReset();
 
@@ -75,8 +67,8 @@ describe("chat layout sidebar data", () => {
       user: null,
       error: "Not authenticated",
     });
-    mocks.getGuestTokenFromCookies.mockResolvedValue(null);
-    mocks.convertGuestForAuthenticatedUser.mockResolvedValue("no_cookie");
+    mocks.getGuestForRender.mockResolvedValue(null);
+    mocks.convertGuestDuringRender.mockResolvedValue("no_cookie");
     mocks.getUserControlledCoachingGoal.mockResolvedValue(null);
     mocks.prismaRoutineFindFirst.mockResolvedValue(null);
   });
@@ -93,7 +85,8 @@ describe("chat layout sidebar data", () => {
       guestConversionPending: false,
       isGuest: true,
     });
-    expect(mocks.prismaUserFindFirst).not.toHaveBeenCalled();
+    expect(mocks.getSharedChats).not.toHaveBeenCalled();
+    expect(mocks.getSharedUsageData).not.toHaveBeenCalled();
   });
 
   it("converts a guest before reading authenticated sidebar data", async () => {
@@ -102,7 +95,7 @@ describe("chat layout sidebar data", () => {
       user: { id: "user-1", role: "USER", isGuest: false },
       error: null,
     });
-    mocks.convertGuestForAuthenticatedUser.mockImplementation(async () => {
+    mocks.convertGuestDuringRender.mockImplementation(async () => {
       order.push("convert");
       return "migrated";
     });
@@ -118,10 +111,7 @@ describe("chat layout sidebar data", () => {
     await getChatSidebarData();
 
     expect(order).toEqual(["convert", "chats", "usage"]);
-    expect(mocks.convertGuestForAuthenticatedUser).toHaveBeenCalledWith(
-      "user-1",
-      { canMutateCookies: false },
-    );
+    expect(mocks.convertGuestDuringRender).toHaveBeenCalledWith("user-1");
   });
 
   it("starts independent sidebar reads while the chat list is pending", async () => {
@@ -271,9 +261,7 @@ describe("chat layout sidebar data", () => {
   });
 
   it("never queries active routines for a guest identity", async () => {
-    mocks.getGuestTokenFromCookies.mockResolvedValue("guest-token");
-    mocks.hashGuestToken.mockReturnValue("guest-hash");
-    mocks.prismaUserFindFirst.mockResolvedValue({
+    mocks.getGuestForRender.mockResolvedValue({
       id: "guest-1",
       role: "USER",
     });
