@@ -1,12 +1,16 @@
 "use client";
 
-import { memo, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import {
   ServerHtml,
   useModuleForRender,
   useMountedFromServerHtml,
 } from "../lib/deferred-module";
-import { getMarkdownKey, getServerMarkdown } from "../lib/server-markdown";
+import {
+  forgetServerMarkdown,
+  getMarkdownKey,
+  getServerMarkdown,
+} from "../lib/server-markdown";
 import { markdownRenderer } from "./deferred-modules";
 
 interface MemoizedMarkdownProps {
@@ -30,6 +34,8 @@ export const MemoizedMarkdown = memo(function MemoizedMarkdown({
   const [retainedHtml] = useState(() =>
     isFromServerHtml ? undefined : getServerMarkdown(content),
   );
+  // Runs after every message of the conversation has read its own HTML.
+  useEffect(forgetServerMarkdown, []);
   const hasServerHtml =
     (isFromServerHtml || retainedHtml !== undefined) &&
     typeof window !== "undefined" &&

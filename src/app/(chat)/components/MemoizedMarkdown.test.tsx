@@ -117,8 +117,19 @@ describe("MemoizedMarkdown", () => {
 
     await render("Ciao **mondo**");
     expect(container.querySelector("strong")?.textContent).toBe("atleta");
+    // A conversation opened later must not read the HTML of this page.
+    const later = document.createElement("div");
+    await act(async () =>
+      createRoot(later).render(
+        <Suspense fallback="skeleton">
+          <MemoizedMarkdown content="Ciao **atleta**" />
+        </Suspense>,
+      ),
+    );
+    expect(later.textContent).toBe("skeleton");
     await act(async () => renderer.settle?.());
     expect(container.querySelector("strong")?.textContent).toBe("mondo");
+    expect(later.querySelector("strong")?.textContent).toBe("atleta");
   });
 
   it("never shows raw Markdown while the parser loads", async () => {

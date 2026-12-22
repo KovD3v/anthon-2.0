@@ -30,3 +30,8 @@ export function getMarkdownKey(content: string) {
 export function getServerMarkdown(content: string) {
   return serverMarkdown.get(getMarkdownKey(content));
 }
+
+/** Called once the conversation is on screen: the HTML serves that page only. */
+export function forgetServerMarkdown() {
+  serverMarkdown.clear();
+}
