@@ -99,7 +99,13 @@ async function assertIncomplete(userId: string) {
 }
 
 async function loadOrCreateSession(userId: string) {
-  await assertIncomplete(userId);
+  const where = { userId_version: { userId, version: ONBOARDING_VERSION } };
+  const [, existing] = await Promise.all([
+    assertIncomplete(userId),
+    prisma.onboardingSession.findUnique({ where }),
+  ]);
+  if (existing) return existing;
+
   const firstQuestion = ONBOARDING_QUESTIONS[0];
   const initialMessages: StoredMessage[] = [
     {
@@ -108,17 +114,18 @@ async function loadOrCreateSession(userId: string) {
       content: firstQuestion.question,
     },
   ];
-  return prisma.onboardingSession.upsert({
-    where: { userId_version: { userId, version: ONBOARDING_VERSION } },
-    update: {},
-    create: {
+  // Two first loads can race: the later insert keeps the stored session.
+  await prisma.onboardingSession.createMany({
+    data: {
       userId,
       version: ONBOARDING_VERSION,
       draft: jsonValue(createEmptyOnboardingState().draft),
       skippedFields: jsonValue([]),
       transcript: jsonValue(initialMessages),
     },
+    skipDuplicates: true,
   });
+  return prisma.onboardingSession.findUniqueOrThrow({ where });
 }
 
 export async function getOnboardingSessionDto(userId: string) {
