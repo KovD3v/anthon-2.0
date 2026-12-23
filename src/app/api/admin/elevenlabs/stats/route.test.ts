@@ -86,6 +86,24 @@ describe("GET /api/admin/elevenlabs/stats", () => {
     await expect(response.json()).resolves.toEqual({ error: "Forbidden" });
   });
 
+  it("reads usage while the provider is pending, and the load after it", async () => {
+    const subscription = Promise.withResolvers<null>();
+    mocks.getElevenLabsSubscription.mockReturnValue(subscription.promise);
+
+    const response = GET();
+
+    await vi.waitFor(() =>
+      expect(mocks.voiceUsageGroupBy).toHaveBeenCalledTimes(1),
+    );
+    expect(mocks.voiceUsageAggregate).toHaveBeenCalledTimes(3);
+    expect(mocks.queryRaw).toHaveBeenCalledTimes(1);
+    // The load uses the subscription that this request puts in the cache.
+    expect(mocks.getSystemLoad).not.toHaveBeenCalled();
+    subscription.resolve(null);
+    expect((await response).status).toBe(200);
+    expect(mocks.getSystemLoad).toHaveBeenCalledTimes(1);
+  });
+
   it("returns mapped voice stats payload", async () => {
     const response = await GET();
 

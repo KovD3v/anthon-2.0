@@ -1,6 +1,7 @@
 import { Info } from "lucide-react";
 import Link from "next/link";
 import { Suspense } from "react";
+import { displayBold } from "@/components/fonts/display-bold";
 import { Button } from "@/components/ui/button";
 import { PageWrapper } from "@/components/ui/page-wrapper";
 import { isStripeBilling, isStripeTestBilling } from "@/lib/billing/config";
@@ -22,7 +23,9 @@ export default function PricingPage() {
             <p className="font-mono text-[0.68rem] font-semibold uppercase tracking-[0.2em] text-primary">
               Piani personali
             </p>
-            <h1 className="font-display mx-auto mt-4 max-w-4xl text-4xl font-bold uppercase leading-[0.95] tracking-tight sm:text-6xl">
+            <h1
+              className={`${displayBold.variable} font-display mx-auto mt-4 max-w-4xl text-4xl font-bold uppercase leading-[0.95] tracking-tight sm:text-6xl`}
+            >
               Scegli il piano per i tuoi obiettivi
             </h1>
             <p className="mx-auto mt-5 max-w-2xl text-lg leading-relaxed text-muted-foreground">

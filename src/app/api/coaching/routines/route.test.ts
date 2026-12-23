@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   routineFindFirst: vi.fn(),
   routineFindMany: vi.fn(),
   routineCount: vi.fn(),
+  queryRaw: vi.fn(),
   routineUpsert: vi.fn(),
   getActiveRoutineForReturn: vi.fn(),
   revalidateTag: vi.fn(),
@@ -15,6 +16,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/lib/auth", () => ({ getAuthUser: mocks.getAuthUser }));
 vi.mock("@/lib/db", () => ({
   prisma: {
+    $queryRaw: mocks.queryRaw,
     message: { findFirst: mocks.messageFindFirst },
     routine: {
       findUnique: mocks.routineFindUnique,
@@ -421,9 +423,9 @@ describe("GET /api/coaching/routines", () => {
         durationLabel: proposal.durationLabel,
         steps: proposal.steps,
         completionCue: proposal.completionCue,
-        attempts: [],
       },
     ]);
+    mocks.queryRaw.mockResolvedValue([]);
 
     const response = await GET(
       new Request(
@@ -463,12 +465,6 @@ describe("GET /api/coaching/routines", () => {
       },
       orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
       take: 2,
-      include: {
-        attempts: {
-          orderBy: [{ attemptedAt: "desc" }, { id: "desc" }],
-          take: 1,
-        },
-      },
     });
     await expect(response.json()).resolves.toEqual({
       routines: [

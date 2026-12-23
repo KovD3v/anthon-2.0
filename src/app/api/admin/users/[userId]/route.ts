@@ -23,53 +23,37 @@ export async function GET(
   const { userId } = params;
 
   try {
-    const user = await prisma.user.findUnique({
-      where: { id: userId },
-      include: {
-        profile: true,
-        preferences: true,
-        subscription: true,
-        _count: {
-          select: {
-            messages: true,
-          },
+    const [user, messageStats, recentMessages] = await Promise.all([
+      prisma.user.findUnique({
+        where: { id: userId },
+        include: { profile: true, preferences: true, subscription: true },
+      }),
+      prisma.message.aggregate({
+        where: { userId },
+        _sum: { costUsd: true, outputTokens: true, reasoningTokens: true },
+        _avg: { generationTimeMs: true },
+        _count: true,
+      }),
+      // Get recent messages (last 50)
+      prisma.message.findMany({
+        where: { userId },
+        orderBy: { createdAt: "desc" },
+        take: 50,
+        select: {
+          id: true,
+          channel: true,
+          role: true,
+          model: true,
+          costUsd: true,
+          toolCalls: true,
+          createdAt: true,
         },
-      },
-    });
+      }),
+    ]);
 
     if (!user) {
       return NextResponse.json({ error: "User not found" }, { status: 404 });
     }
-
-    // Get message stats
-    const messageStats = await prisma.message.aggregate({
-      where: { userId },
-      _sum: {
-        costUsd: true,
-        outputTokens: true,
-        reasoningTokens: true,
-      },
-      _avg: {
-        generationTimeMs: true,
-      },
-      _count: true,
-    });
-
-    // Get recent messages (last 50)
-    const recentMessages = await prisma.message.findMany({
-      where: { userId },
-      orderBy: { createdAt: "desc" },
-      take: 50,
-      select: {
-        id: true,
-        channel: true,
-        role: true,
-        model: true,
-        costUsd: true,
-        toolCalls: true,
-        createdAt: true,
-      },
-    });
 
     // Group messages by day for conversation-like view
     const messagesByDay = new Map<string, typeof recentMessages>();

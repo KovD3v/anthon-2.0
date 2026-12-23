@@ -579,16 +579,23 @@ export async function reserveAiUsage({
   userId,
   requestKey,
   limits,
+  onUserLocked,
 }: {
   userId: string;
   requestKey: string;
   limits: RateLimits;
+  /**
+   * Runs once this request holds the user lock. Settling a reply takes the
+   * same lock, so reads started here see every reply charged before this turn.
+   */
+  onUserLocked?: () => void;
 }): Promise<AiUsageReservationResult> {
   const now = new Date();
   const today = getUTCDateOnly(now);
 
   return prisma.$transaction(async (tx) => {
     await lockUser(tx, userId);
+    onUserLocked?.();
     const decision = await decideAndReserveAiUsage(tx, {
       userId,
       requestKey,
@@ -753,6 +760,36 @@ export async function reconcileAiUsageInTransaction(
   },
 ) {
   await lockUser(tx, userId);
+  // The guarded update both proves the live claim and settles it, so at most
+  // one caller can charge a reservation. Everything commits or rolls back
+  // together with the caller's transaction.
+  const [settled] = await tx.aiUsageReservation.updateManyAndReturn({
+    where: { id: reservationId, userId, claimToken, status: "RESERVED" },
+    data: {
+      status: "RECONCILED",
+      actualInputTokens: metrics.inputTokens,
+      actualOutputTokens: metrics.outputTokens,
+      actualReasoningTokens: metrics.reasoningTokens ?? 0,
+      actualCostUsd: metrics.costUsd,
+      ...(assistantMessageId ? { assistantMessageId } : {}),
+      recoveryText: null,
+      recoveryMetrics: Prisma.DbNull,
+      recoveryExpiresAt: null,
+      reconciledAt: new Date(),
+    },
+    select: { date: true },
+  });
+  if (settled) {
+    await tx.dailyUsage.upsert({
+      where: {
+        userId_date: { userId, date: settled.date },
+      },
+      create: buildUsageCreate(userId, settled.date, metrics),
+      update: buildUsageUpdate(metrics),
+    });
+    return { charged: true };
+  }
+
   const reservation = await tx.aiUsageReservation.findUnique({
     where: { id: reservationId },
   });
@@ -763,7 +800,6 @@ export async function reconcileAiUsageInTransaction(
   ) {
     throw new Error("Usage reservation not found");
   }
-
   if (reservation.status === "RECONCILED" && allowAlreadyReconciled) {
     if (assistantMessageId) {
       await tx.aiUsageReservation.update({
@@ -778,33 +814,7 @@ export async function reconcileAiUsageInTransaction(
     }
     return { charged: false };
   }
-  if (reservation.status !== "RESERVED") {
-    throw new Error(`Usage reservation is ${reservation.status.toLowerCase()}`);
-  }
-
-  await tx.dailyUsage.upsert({
-    where: {
-      userId_date: { userId, date: reservation.date },
-    },
-    create: buildUsageCreate(userId, reservation.date, metrics),
-    update: buildUsageUpdate(metrics),
-  });
-  await tx.aiUsageReservation.update({
-    where: { id: reservationId },
-    data: {
-      status: "RECONCILED",
-      actualInputTokens: metrics.inputTokens,
-      actualOutputTokens: metrics.outputTokens,
-      actualReasoningTokens: metrics.reasoningTokens ?? 0,
-      actualCostUsd: metrics.costUsd,
-      ...(assistantMessageId ? { assistantMessageId } : {}),
-      recoveryText: null,
-      recoveryMetrics: Prisma.DbNull,
-      recoveryExpiresAt: null,
-      reconciledAt: new Date(),
-    },
-  });
-  return { charged: true };
+  throw new Error(`Usage reservation is ${reservation.status.toLowerCase()}`);
 }
 
 function recoverableMetrics(

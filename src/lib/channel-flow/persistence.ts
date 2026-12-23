@@ -225,6 +225,19 @@ async function revalidateTags(tags: string[]) {
   }
 }
 
+/** The saved response that made this insert lose on its unique inbound key. */
+async function findResponseToInbound(error: unknown, userMessageId?: string) {
+  const isUniqueConstraintError =
+    error !== null &&
+    typeof error === "object" &&
+    "code" in error &&
+    error.code === "P2002";
+  if (!userMessageId || !isUniqueConstraintError) return null;
+  return prisma.message.findUnique({
+    where: { sourceInboundMessageId: userMessageId },
+  });
+}
+
 export async function persistAssistantOutput({
   userId,
   chatId,
@@ -311,16 +324,8 @@ export async function persistAssistantOutput({
         }
       }
 
-      if (userMessageId) {
-        const existing = await tx.message.findUnique({
-          where: { sourceInboundMessageId: userMessageId },
-        });
-        if (existing?.userId === userId) {
-          return { message: existing, created: false };
-        }
-        if (existing) throw new Error("Inbound response ownership mismatch");
-      }
-
+      // sourceInboundMessageId is unique, so a second response to the same
+      // inbound fails here and rolls the whole transaction back.
       const createdMessage = await tx.message.create({
         data: {
           userId,
@@ -403,8 +408,19 @@ export async function persistAssistantOutput({
     });
     persistenceSpan?.end("completed");
   } catch (error) {
-    persistenceSpan?.end("failed");
-    throw error;
+    const existing = await findResponseToInbound(error, userMessageId).catch(
+      () => null,
+    );
+    if (!existing) {
+      persistenceSpan?.end("failed");
+      throw error;
+    }
+    if (existing.userId !== userId) {
+      persistenceSpan?.end("failed");
+      throw new Error("Inbound response ownership mismatch");
+    }
+    persistenceSpan?.end("completed");
+    persisted = { message: existing, created: false };
   }
   const { message } = persisted;
 

@@ -9,14 +9,13 @@
 import { revalidateTag } from "next/cache";
 import { generateChatMetadata } from "@/lib/ai/chat-title";
 import { deleteChatWithDerivedData } from "@/lib/ai/deletion-lifecycle";
-import {
-  getMemoryConsolidationStatus,
-  getTurnMemoryChanges,
-} from "@/lib/ai/memory-changes";
+import { getMemoryConsolidationStatus } from "@/lib/ai/memory-changes";
 import { redactToolCalls } from "@/lib/ai/tool-privacy";
 import { getAuthUser } from "@/lib/auth";
+import { getChatRoutineContext, loadPrivateCoachingData } from "@/lib/chat";
 import { getFeedbackReasonFromMetadata } from "@/lib/chat-feedback";
 import type { ChatIcon } from "@/lib/chat-icons";
+import { findChatMessagePage, withMessageRelations } from "@/lib/chat-messages";
 import {
   areRoutineProposalsEqual,
   getRoutineProposalFromParts,
@@ -94,52 +93,44 @@ export async function GET(request: Request, { params }: RouteParams) {
   }
 
   try {
-    // First fetch the chat to verify access
-    const chat = await prisma.chat.findFirst({
-      where: {
-        id,
-        OR: [
-          { userId: user.id }, // Owner can always access
-          { visibility: "PUBLIC" }, // Public chats are accessible to all
-        ],
-      },
-      select: {
-        id: true,
-        title: true,
-        icon: true,
-        visibility: true,
-        userId: true,
-        createdAt: true,
-        updatedAt: true,
-        routineContextMode: true,
-        routineContextRoutine: {
-          include: {
-            attempts: {
-              orderBy: [
-                { attemptedAt: "desc" as const },
-                { id: "desc" as const },
-              ],
-              take: 1,
-            },
-          },
+    // Verify access before reading anything that belongs to the chat.
+    const [chat, viewer, preferences] = await Promise.all([
+      prisma.chat.findFirst({
+        where: {
+          id,
+          OR: [
+            { userId: user.id }, // Owner can always access
+            { visibility: "PUBLIC" }, // Public chats are accessible to all
+          ],
         },
-      },
-    });
+        select: {
+          id: true,
+          title: true,
+          icon: true,
+          visibility: true,
+          userId: true,
+          createdAt: true,
+          updatedAt: true,
+          routineContextMode: true,
+          routineContextRoutineId: true,
+        },
+      }),
+      prisma.user.findUnique({
+        where: { id: user.id },
+        select: { role: true, isGuest: true },
+      }),
+      prisma.preferences.findUnique({
+        where: { userId: user.id },
+        select: { showTechnicalMetrics: true },
+      }),
+    ]);
 
     if (!chat) {
       return Response.json({ error: "Chat not found" }, { status: 404 });
     }
-    const viewer = await prisma.user.findUnique({
-      where: { id: user.id },
-      select: {
-        role: true,
-        isGuest: true,
-        preferences: { select: { showTechnicalMetrics: true } },
-      },
-    });
     const technicalMetricsAccess = {
       role: viewer?.role ?? "USER",
-      preference: viewer?.preferences?.showTechnicalMetrics,
+      preference: preferences?.showTechnicalMetrics,
       isGuest: viewer?.isGuest ?? true,
       isPrivateOwner: chat.userId === user.id && chat.visibility === "PRIVATE",
     };
@@ -157,156 +148,37 @@ export async function GET(request: Request, { params }: RouteParams) {
       return Response.json({ error: "Forbidden" }, { status: 403 });
     }
 
-    // Fetch messages with cursor-based pagination
-    // Fetch newest first, then reverse for chronological display
-    const messages = await prisma.message.findMany({
-      where: {
-        chatId: id,
-        ...(sourceAssistantMessageId
-          ? { id: sourceAssistantMessageId, role: "ASSISTANT" as const }
-          : {}),
-      },
-      orderBy: sourceAssistantMessageId
-        ? [{ createdAt: "desc" }, { id: "desc" }]
-        : { createdAt: "desc" }, // Newest first
-      take: sourceAssistantMessageId ? 1 : limit + 1,
-      ...(!sourceAssistantMessageId &&
-        cursor && {
-          cursor: { id: cursor },
-          skip: 1, // Skip the cursor message itself
-        }),
-      select: {
-        id: true,
-        clientMessageId: true,
-        sourceInboundMessageId: true,
-        sourceInboundMessage: {
-          select: { clientMessageId: true },
-        },
-        role: true,
-        parts: true,
-        createdAt: true,
-        model: true,
-        inputTokens: true,
-        outputTokens: true,
-        reasoningTokens: true,
-        costUsd: true,
-        generationTimeMs: true,
-        reasoningTimeMs: true,
-        ragUsed: true,
-        ragChunksCount: true,
-        toolCalls: true,
-        metrics: {
-          select: {
-            model: true,
-            provider: true,
-            reasoningTokens: true,
-            reasoningTimeMs: true,
-            toolCallCount: true,
-            toolResultChars: true,
-            toolTiming: true,
-            ragUsed: true,
-            ragChunksCount: true,
-            serverTrace: true,
-            clientTrace: true,
-            developerDiagnostics: true,
-          },
-        },
-        feedback: true,
-        metadata: true,
-        voiceGenerationJob: {
-          select: {
-            status: true,
-            errorCode: true,
-          },
-        },
-        attachments: {
-          select: {
-            id: true,
-            name: true,
-            contentType: true,
-            size: true,
-            blobUrl: true,
-          },
-        },
-      },
-    });
-
-    // Determine if more messages exist
-    const hasMore = !sourceAssistantMessageId && messages.length > limit;
-    const messagesToReturn = hasMore ? messages.slice(0, -1) : messages;
-    const nextCursor = hasMore
-      ? messagesToReturn[messagesToReturn.length - 1]?.id
-      : null;
-
-    // Reverse to chronological order for display
-    messagesToReturn.reverse();
-
-    const canReceiveRoutineProposal =
-      chat.userId === user.id && chat.visibility === "PRIVATE";
-    const canReceivePrivateCoachingData =
-      canReceiveRoutineProposal && viewer?.isGuest === false;
-    const returnedAssistantMessageIds = messagesToReturn
-      .filter((message) => message.role === "ASSISTANT")
-      .map((message) => message.id);
-    const routines =
-      canReceivePrivateCoachingData && returnedAssistantMessageIds.length > 0
-        ? await prisma.routine.findMany({
-            where: sourceAssistantMessageId
-              ? {
-                  id: routineId as string,
-                  userId: user.id,
-                  sourceChatId: chat.id,
-                  sourceAssistantMessageId,
-                }
-              : {
-                  userId: user.id,
-                  sourceChatId: chat.id,
-                  sourceAssistantMessageId: {
-                    in: returnedAssistantMessageIds,
-                  },
-                },
-            include: {
-              attempts: {
-                orderBy: [
-                  { attemptedAt: "desc" as const },
-                  { id: "desc" as const },
-                ],
-                take: 1,
-              },
-            },
-            ...(sourceAssistantMessageId ? { take: 2 } : {}),
-          })
-        : [];
-    const routineContext =
-      canReceivePrivateCoachingData &&
-      chat.routineContextMode &&
-      chat.routineContextRoutine
-        ? {
-            mode: chat.routineContextMode.toLowerCase() as "repeat" | "adapt",
-            routine: toRoutineCardData(chat.routineContextRoutine),
-          }
-        : undefined;
-
     if (sourceAssistantMessageId) {
-      const sourceMessage = messagesToReturn[0];
-      const sourceRoutine = routines[0];
+      const [sourceMessage, sourceRoutine] = await Promise.all([
+        prisma.message.findFirst({
+          where: {
+            id: sourceAssistantMessageId,
+            chatId: id,
+            role: "ASSISTANT",
+          },
+          select: { id: true, parts: true, createdAt: true },
+        }),
+        prisma.routine.findFirst({
+          where: {
+            id: routineId as string,
+            userId: user.id,
+            sourceChatId: chat.id,
+            sourceAssistantMessageId,
+          },
+          include: {
+            attempts: {
+              orderBy: [{ attemptedAt: "desc" }, { id: "desc" }],
+              take: 1,
+            },
+          },
+        }),
+      ]);
+      const routineCard = sourceRoutine && toRoutineCardData(sourceRoutine);
+      const sourceProposal = getRoutineProposalFromParts(sourceMessage?.parts);
+      const sourceText = getRoutineSourceText(sourceMessage?.parts);
       if (
-        messagesToReturn.length !== 1 ||
-        sourceMessage?.id !== sourceAssistantMessageId ||
-        sourceMessage?.role !== "ASSISTANT" ||
-        routines.length !== 1 ||
-        !sourceRoutine
-      ) {
-        return Response.json(
-          { error: "Routine source not found" },
-          { status: 404 },
-        );
-      }
-
-      const routineCard = toRoutineCardData(sourceRoutine);
-      const sourceProposal = getRoutineProposalFromParts(sourceMessage.parts);
-      const sourceText = getRoutineSourceText(sourceMessage.parts);
-      if (
+        !sourceMessage ||
+        !routineCard ||
         !sourceProposal ||
         !sourceText ||
         !areRoutineProposalsEqual(sourceProposal, routineCard.proposal)
@@ -342,17 +214,38 @@ export async function GET(request: Request, { params }: RouteParams) {
       });
     }
 
-    const memoryChanges = canReceivePrivateCoachingData
-      ? await getTurnMemoryChanges(
-          user.id,
-          id,
-          messagesToReturn.flatMap((message) =>
-            message.sourceInboundMessageId
-              ? [message.sourceInboundMessageId]
-              : [],
-          ),
-        )
-      : new Map();
+    const canReceiveRoutineProposal =
+      chat.userId === user.id && chat.visibility === "PRIVATE";
+    const canReceivePrivateCoachingData =
+      canReceiveRoutineProposal && viewer?.isGuest === false;
+
+    const [page, routineContext] = await Promise.all([
+      findChatMessagePage({
+        chatId: id,
+        cursor,
+        take: limit + 1,
+        includeToolCalls: canReceiveTechnicalMetrics,
+      }),
+      canReceivePrivateCoachingData ? getChatRoutineContext(chat) : undefined,
+    ]);
+    const hasMore = page.length > limit;
+    const pageMessages = hasMore ? page.slice(0, -1) : page;
+    const nextCursor = hasMore
+      ? pageMessages[pageMessages.length - 1]?.id
+      : null;
+    const [messages, coachingData] = await Promise.all([
+      withMessageRelations(pageMessages, {
+        loadedMessages: page,
+        includeMetrics: canReceiveTechnicalMetrics,
+        includeDiagnostics: canReceiveTechnicalDiagnostics,
+      }),
+      canReceivePrivateCoachingData
+        ? loadPrivateCoachingData(user.id, id, pageMessages)
+        : null,
+    ]);
+    // Reverse to chronological order for display
+    const messagesToReturn = messages.reverse();
+
     return Response.json({
       id: chat.id,
       title: chat.title ?? "Nuova Chat",
@@ -372,8 +265,8 @@ export async function GET(request: Request, { params }: RouteParams) {
         return {
           id: m.id,
           ...(m.clientMessageId ? { clientMessageId: m.clientMessageId } : {}),
-          ...(m.sourceInboundMessage?.clientMessageId
-            ? { sourceClientMessageId: m.sourceInboundMessage.clientMessageId }
+          ...(m.sourceClientMessageId
+            ? { sourceClientMessageId: m.sourceClientMessageId }
             : {}),
           role: m.role.toLowerCase(),
           parts: canReceiveRoutineProposal
@@ -395,7 +288,9 @@ export async function GET(request: Request, { params }: RouteParams) {
           ...(canReceivePrivateCoachingData && m.role === "ASSISTANT"
             ? {
                 memoryChanges:
-                  memoryChanges.get(m.sourceInboundMessageId) ?? [],
+                  coachingData?.memoryChanges.get(
+                    m.sourceInboundMessageId ?? "",
+                  ) ?? [],
                 memoryConsolidation: getMemoryConsolidationStatus(
                   m.metadata,
                   m.createdAt,
@@ -423,7 +318,7 @@ export async function GET(request: Request, { params }: RouteParams) {
         hasMore,
         nextCursor,
       },
-      routines: routines.map(toRoutineCardData),
+      routines: coachingData?.routines ?? [],
       ...(routineContext ? { routineContext } : {}),
     });
   } catch (err) {

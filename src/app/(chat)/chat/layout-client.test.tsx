@@ -1,15 +1,28 @@
 // @vitest-environment jsdom
 
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import {
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useEffect, useState } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, Suspense, use, useEffect, useState } from "react";
+import { hydrateRoot } from "react-dom/client";
+import { renderToString } from "react-dom/server";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { RoutineCardData } from "@/lib/coaching/routine";
 import type { Chat, UsageData } from "@/types/chat";
 import { LayoutClient, useChatContext } from "./layout-client";
@@ -247,7 +260,6 @@ function SidebarDataProbe() {
           visibility: "PRIVATE",
           createdAt: "2026-08-08T08:00:00.000Z",
           updatedAt: "2026-08-08T09:00:00.000Z",
-          messageCount: 3,
         },
       ],
       usageData: null,
@@ -281,7 +293,6 @@ function renderLayout(
           visibility: "PRIVATE",
           createdAt: "2026-08-08T08:00:00.000Z",
           updatedAt: "2026-08-08T09:00:00.000Z",
-          messageCount: 2,
         },
       ]}
       initialUsageData={null}
@@ -345,6 +356,92 @@ it("hydrates sidebar data without blocking the conversation child", async () => 
       "hydrated-chat:Chat caricata:BRAIN",
     );
   });
+});
+
+it("keeps the server conversation while its code still loads", async () => {
+  Object.defineProperty(window, "innerWidth", {
+    configurable: true,
+    value: 1024,
+  });
+  let finishLoading = () => {};
+  const code = new Promise<void>((resolve) => {
+    finishLoading = resolve;
+  });
+  let isServer = true;
+  function Conversation() {
+    if (!isServer) use(code);
+    return <p>Risposta dal server</p>;
+  }
+  const page = (
+    <LayoutClient
+      initialChats={[]}
+      initialUsageData={null}
+      initialCoachingGoal={null}
+      initialActiveRoutine={null}
+      initialRoutinesEnabled={false}
+      guestConversionPending={false}
+      isGuest={false}
+      sidebarSlot={<SidebarDataProbe />}
+    >
+      <ChatStateProbe />
+      <Suspense fallback={<p>Caricamento</p>}>
+        <Conversation />
+      </Suspense>
+    </LayoutClient>
+  );
+  const container = document.body.appendChild(document.createElement("div"));
+  onTestFinished(() => container.remove());
+  container.innerHTML = renderToString(page);
+  isServer = false;
+
+  const root = await act(async () => hydrateRoot(container, page));
+  onTestFinished(() => act(async () => root.unmount()));
+  expect(container.textContent).toContain("Risposta dal server");
+  expect(container.textContent).not.toContain("Caricamento");
+
+  await act(async () => finishLoading());
+  expect(container.textContent).toContain("Risposta dal server");
+  expect(container.textContent).toContain("Chat caricata");
+});
+
+// The shell gives its chat context a stable value only when React Compiler
+// memoizes it. The compiler skips a component it cannot handle without a word,
+// for example one with `try…finally`, and then every shell update renders the
+// whole conversation again.
+it("is compiled by React Compiler", () => {
+  const require = createRequire(import.meta.url);
+  const babel = require("next/dist/compiled/babel/core");
+  const compiled: (string | null)[] = [];
+  const errors: string[] = [];
+  const filename = "src/app/(chat)/chat/layout-client.tsx";
+  babel.transformSync(readFileSync(filename, "utf8"), {
+    filename,
+    babelrc: false,
+    configFile: false,
+    parserOpts: { plugins: ["typescript", "jsx"] },
+    plugins: [
+      [
+        require("babel-plugin-react-compiler"),
+        {
+          panicThreshold: "none",
+          logger: {
+            logEvent: (
+              _file: string,
+              event: { kind: string; fnName?: string | null },
+            ) => {
+              if (event.kind === "CompileSuccess") {
+                compiled.push(event.fnName ?? null);
+              } else {
+                errors.push(JSON.stringify(event));
+              }
+            },
+          },
+        },
+      ],
+    ],
+  });
+  expect(errors).toEqual([]);
+  expect(compiled).toContain("LayoutClient");
 });
 
 it("defers the initial usage refresh until after the first render task", async () => {
@@ -712,6 +809,39 @@ describe("routine sidebar collection context", () => {
     expect(screen.getByTestId("routine-chat-context").textContent).toBe("NONE");
   });
 
+  it("creates one chat when two routine chats are asked for at once", async () => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) =>
+      init?.method === "POST"
+        ? Response.json({
+            id: "new-routine-chat",
+            title: "Adatta: Reset rapido",
+            icon: "BRAIN",
+            visibility: "PRIVATE",
+            createdAt: "2026-08-09T10:00:00.000Z",
+            updatedAt: "2026-08-09T10:00:00.000Z",
+          })
+        : new Response(null, { status: 500 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    renderLayout(sourceRoutine, <RoutineChatProbe />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Crea chat routine" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Crea ripetizione routine" }),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("routine-chat-id").textContent).toBe(
+        "new-routine-chat",
+      ),
+    );
+
+    const created = fetchMock.mock.calls.filter(
+      ([url, init]) => url === "/api/chats" && init?.method === "POST",
+    );
+    expect(created).toHaveLength(1);
+    expect(String(created[0][1]?.body)).toContain("Adatta: Reset rapido");
+  });
+
   it("loads only an authenticated collection and keeps sidebar regions stable", async () => {
     mocks.fetchRoutineCollection
       .mockResolvedValueOnce({
@@ -976,7 +1106,11 @@ describe("mobile chat landing navigation", () => {
     await screen.findByRole("dialog", {
       name: "Cerca nelle conversazioni",
     });
-    await user.keyboard("{Escape}");
+    // jsdom gives the focus back to the sheet; a browser leaves it in the field.
+    await user.type(
+      screen.getByRole("textbox", { name: "Cerca nei messaggi" }),
+      "{Escape}",
+    );
 
     await waitFor(() =>
       expect(

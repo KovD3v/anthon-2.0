@@ -6,6 +6,10 @@ const mocks = vi.hoisted(() => ({
   txMessageFindUnique: vi.fn(),
   txMessageCreate: vi.fn(),
   attachmentUpdateMany: vi.fn(),
+  messageCreate: vi.fn(),
+  chatFindFirst: vi.fn(),
+  findConversationThread: vi.fn(),
+  ensureConversationThread: vi.fn(),
 }));
 
 const tx = {
@@ -21,16 +25,25 @@ const tx = {
 vi.mock("@/lib/db", () => ({
   prisma: {
     $transaction: mocks.transaction,
-    message: { findUnique: mocks.messageFindUnique },
+    message: {
+      findUnique: mocks.messageFindUnique,
+      create: mocks.messageCreate,
+    },
+    chat: { findFirst: mocks.chatFindFirst },
   },
+}));
+
+vi.mock("@/lib/conversations/threads", () => ({
+  findConversationThread: mocks.findConversationThread,
+  ensureConversationThread: mocks.ensureConversationThread,
 }));
 
 import {
   claimWebInboundMessage,
-  findExistingWebInboundMessage,
   getWebClientPayloadHash,
   isValidWebClientMessageId,
   parseWebTimeZone,
+  resolveWebTurnScope,
   textFromPersistedAssistant,
   webRequestContext,
 } from "./web-inbound";
@@ -48,6 +61,12 @@ function inbound(overrides: Record<string, unknown> = {}) {
   };
 }
 
+/** What the insert returns: scalars only, because no response exists yet. */
+function insertedRow() {
+  const { generatedResponse: _generatedResponse, ...row } = inbound();
+  return row;
+}
+
 const claimInput = {
   userId: "user-1",
   chatId: "chat-1",
@@ -63,8 +82,12 @@ describe("web inbound idempotency", () => {
     mocks.transaction.mockImplementation((callback) => callback(tx));
     mocks.messageFindUnique.mockResolvedValue(null);
     mocks.txMessageFindUnique.mockResolvedValue(null);
-    mocks.txMessageCreate.mockResolvedValue(inbound());
+    mocks.txMessageCreate.mockResolvedValue(insertedRow());
     mocks.attachmentUpdateMany.mockResolvedValue({ count: 0 });
+    mocks.messageCreate.mockResolvedValue(insertedRow());
+    mocks.chatFindFirst.mockResolvedValue({ id: "chat-1" });
+    mocks.findConversationThread.mockResolvedValue({ id: "thread-1" });
+    mocks.ensureConversationThread.mockResolvedValue({ id: "thread-1" });
   });
 
   it("accepts only bounded opaque client message IDs", () => {
@@ -138,7 +161,7 @@ describe("web inbound idempotency", () => {
     mocks.messageFindUnique.mockResolvedValue(inbound());
 
     await expect(
-      findExistingWebInboundMessage({
+      resolveWebTurnScope({
         ...claimInput,
         payloadHash: "different-payload",
       }),
@@ -148,7 +171,7 @@ describe("web inbound idempotency", () => {
       status: 409,
     });
     await expect(
-      findExistingWebInboundMessage({
+      resolveWebTurnScope({
         ...claimInput,
         chatId: "chat-2",
       }),
@@ -168,12 +191,89 @@ describe("web inbound idempotency", () => {
     });
     mocks.messageFindUnique.mockResolvedValue(message);
 
-    const existing = await findExistingWebInboundMessage(claimInput);
+    const scope = await resolveWebTurnScope(claimInput);
 
-    expect(existing).toEqual(message);
+    expect(scope?.existingInbound).toEqual(message);
     expect(
-      textFromPersistedAssistant(existing?.generatedResponse ?? null),
+      textFromPersistedAssistant(
+        scope?.existingInbound?.generatedResponse ?? null,
+      ),
     ).toBe("first second");
+  });
+
+  it("creates a missing thread only after ownership is confirmed", async () => {
+    mocks.findConversationThread.mockResolvedValue(null);
+    let confirmOwnership: ((chat: unknown) => void) | undefined;
+    mocks.chatFindFirst.mockReturnValue(
+      new Promise((resolve) => {
+        confirmOwnership = resolve;
+      }),
+    );
+
+    const pending = resolveWebTurnScope(claimInput);
+    // The independent reads start together, before ownership is known.
+    expect(mocks.findConversationThread).toHaveBeenCalledOnce();
+    expect(mocks.messageFindUnique).toHaveBeenCalledOnce();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(mocks.ensureConversationThread).not.toHaveBeenCalled();
+
+    confirmOwnership?.({ id: "chat-1" });
+    await expect(pending).resolves.toMatchObject({
+      conversationThread: { id: "thread-1" },
+      existingInbound: null,
+    });
+    expect(mocks.ensureConversationThread).toHaveBeenCalledWith({
+      userId: "user-1",
+      channel: "WEB",
+      externalThreadId: "chat-1",
+      chatId: "chat-1",
+    });
+  });
+
+  it("reports a chat the caller does not own before any conflict, without writing", async () => {
+    mocks.chatFindFirst.mockResolvedValue(null);
+    mocks.findConversationThread.mockResolvedValue(null);
+    mocks.messageFindUnique.mockResolvedValue(inbound({ chatId: "chat-2" }));
+
+    await expect(resolveWebTurnScope(claimInput)).resolves.toBeNull();
+    expect(mocks.ensureConversationThread).not.toHaveBeenCalled();
+  });
+
+  it("handles a parallel read that fails around the ownership check", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      const failure = new Error("database unavailable");
+      mocks.messageFindUnique.mockRejectedValue(failure);
+
+      mocks.chatFindFirst.mockResolvedValueOnce(null);
+      await expect(resolveWebTurnScope(claimInput)).resolves.toBeNull();
+
+      mocks.chatFindFirst.mockRejectedValueOnce(new Error("ownership failed"));
+      await expect(resolveWebTurnScope(claimInput)).rejects.toThrow(
+        "ownership failed",
+      );
+
+      await expect(resolveWebTurnScope(claimInput)).rejects.toBe(failure);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+
+  it("claims a text message with one insert and no transaction", async () => {
+    await expect(claimWebInboundMessage(claimInput)).resolves.toEqual({
+      message: inbound(),
+      created: true,
+    });
+
+    expect(mocks.messageCreate).toHaveBeenCalledOnce();
+    expect(mocks.messageCreate.mock.calls[0]?.[0].select).not.toHaveProperty(
+      "generatedResponse",
+    );
+    expect(mocks.transaction).not.toHaveBeenCalled();
+    expect(mocks.messageFindUnique).not.toHaveBeenCalled();
   });
 
   it("creates the canonical inbound and claims owned attachments atomically", async () => {
@@ -234,15 +334,24 @@ describe("web inbound idempotency", () => {
   });
 
   it("re-reads and validates the winner of a concurrent unique race", async () => {
-    mocks.transaction.mockRejectedValue(
-      Object.assign(new Error("unique constraint"), { code: "P2002" }),
-    );
+    const lostRace = Object.assign(new Error("unique constraint"), {
+      code: "P2002",
+    });
+    mocks.messageCreate.mockRejectedValue(lostRace);
+    mocks.transaction.mockRejectedValue(lostRace);
     mocks.messageFindUnique.mockResolvedValue(inbound());
 
     await expect(claimWebInboundMessage(claimInput)).resolves.toEqual({
       message: inbound(),
       created: false,
     });
+
+    await expect(
+      claimWebInboundMessage({
+        ...claimInput,
+        attachmentIds: ["attachment-1"],
+      }),
+    ).resolves.toEqual({ message: inbound(), created: false });
 
     mocks.messageFindUnique.mockResolvedValue(
       inbound({ clientMessagePayloadHash: "winner-used-different-payload" }),

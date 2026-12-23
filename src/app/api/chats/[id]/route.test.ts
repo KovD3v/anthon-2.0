@@ -10,7 +10,15 @@ const mocks = vi.hoisted(() => ({
   userFindUnique: vi.fn(),
   messageFindMany: vi.fn(),
   messageFindFirst: vi.fn(),
+  preferencesFindUnique: vi.fn(),
+  attachmentFindMany: vi.fn(),
+  memoryRevisionFindMany: vi.fn(),
+  voiceGenerationJobFindMany: vi.fn(),
+  messageMetricsFindMany: vi.fn(),
+  routineFindUnique: vi.fn(),
+  routineFindFirst: vi.fn(),
   routineFindMany: vi.fn(),
+  queryRaw: vi.fn(),
   deleteChatWithDerivedData: vi.fn(),
   deletePrivateVoiceBlobsForMessages: vi.fn(),
 }));
@@ -33,6 +41,7 @@ vi.mock("@/lib/ai/deletion-lifecycle", () => ({
 
 vi.mock("@/lib/db", () => ({
   prisma: {
+    $queryRaw: mocks.queryRaw,
     chat: {
       findFirst: mocks.chatFindFirst,
       update: mocks.chatUpdate,
@@ -47,7 +56,14 @@ vi.mock("@/lib/db", () => ({
     },
     routine: {
       findMany: mocks.routineFindMany,
+      findUnique: mocks.routineFindUnique,
+      findFirst: mocks.routineFindFirst,
     },
+    preferences: { findUnique: mocks.preferencesFindUnique },
+    attachment: { findMany: mocks.attachmentFindMany },
+    memoryRevision: { findMany: mocks.memoryRevisionFindMany },
+    voiceGenerationJob: { findMany: mocks.voiceGenerationJobFindMany },
+    messageMetrics: { findMany: mocks.messageMetricsFindMany },
   },
 }));
 
@@ -55,6 +71,7 @@ vi.mock("@/lib/voice/attachment-cleanup", () => ({
   deletePrivateVoiceBlobsForMessages: mocks.deletePrivateVoiceBlobsForMessages,
 }));
 
+import { mockMessageReads, mockViewerReads } from "@/test/chat-read-mocks";
 import { DELETE, GET, PATCH } from "./route";
 
 const serverTraceFixture = {
@@ -88,6 +105,7 @@ describe("/api/chats/[id] route", () => {
     mocks.routineFindMany.mockReset();
     mocks.deleteChatWithDerivedData.mockReset();
     mocks.routineFindMany.mockResolvedValue([]);
+    mocks.memoryRevisionFindMany.mockResolvedValue([]);
     mocks.deleteChatWithDerivedData.mockResolvedValue({
       messageCount: 2,
       userIds: ["user-1"],
@@ -102,7 +120,7 @@ describe("/api/chats/[id] route", () => {
       user: { id: "user-1", role: "SUPER_ADMIN", isGuest: false },
       error: null,
     });
-    mocks.userFindUnique.mockResolvedValue({
+    mockViewerReads(mocks, {
       role: "SUPER_ADMIN",
       isGuest: false,
       preferences: { showTechnicalMetrics: true },
@@ -118,11 +136,11 @@ describe("/api/chats/[id] route", () => {
       updatedAt: new Date("2026-02-16T11:00:00.000Z"),
     });
 
-    mocks.messageFindMany.mockResolvedValue([
+    mockMessageReads(mocks, [
       {
         id: "m3",
         clientMessageId: null,
-        sourceInboundMessage: { clientMessageId: "client-turn-1" },
+        sourceInboundMessageId: "m2",
         role: "ASSISTANT",
         content: "third",
         parts: [{ type: "text", text: "third" }],
@@ -160,7 +178,7 @@ describe("/api/chats/[id] route", () => {
       {
         id: "m2",
         clientMessageId: "client-turn-1",
-        sourceInboundMessage: null,
+        sourceInboundMessageId: null,
         role: "USER",
         content: "second",
         parts: [{ type: "text", text: "second" }],
@@ -241,6 +259,7 @@ describe("/api/chats/[id] route", () => {
 
     expect(response.status).toBe(404);
     await expect(response.json()).resolves.toEqual({ error: "Chat not found" });
+    expect(mocks.messageFindMany).not.toHaveBeenCalled();
   });
 
   it("GET returns 400 when limit is not a positive integer", async () => {
@@ -277,14 +296,7 @@ describe("/api/chats/[id] route", () => {
         createdAt: true,
         updatedAt: true,
         routineContextMode: true,
-        routineContextRoutine: {
-          include: {
-            attempts: {
-              orderBy: [{ attemptedAt: "desc" }, { id: "desc" }],
-              take: 1,
-            },
-          },
-        },
+        routineContextRoutineId: true,
       },
     });
     expect(mocks.userFindUnique).toHaveBeenCalledWith({
@@ -292,8 +304,11 @@ describe("/api/chats/[id] route", () => {
       select: {
         role: true,
         isGuest: true,
-        preferences: { select: { showTechnicalMetrics: true } },
       },
+    });
+    expect(mocks.preferencesFindUnique).toHaveBeenCalledWith({
+      where: { userId: "user-1" },
+      select: { showTechnicalMetrics: true },
     });
     expect(mocks.messageFindMany).toHaveBeenCalledWith({
       where: { chatId: "chat-1" },
@@ -305,9 +320,6 @@ describe("/api/chats/[id] route", () => {
         id: true,
         clientMessageId: true,
         sourceInboundMessageId: true,
-        sourceInboundMessage: {
-          select: { clientMessageId: true },
-        },
         role: true,
         parts: true,
         createdAt: true,
@@ -321,41 +333,45 @@ describe("/api/chats/[id] route", () => {
         ragUsed: true,
         ragChunksCount: true,
         toolCalls: true,
-        metrics: {
-          select: {
-            model: true,
-            provider: true,
-            reasoningTokens: true,
-            reasoningTimeMs: true,
-            toolCallCount: true,
-            toolResultChars: true,
-            toolTiming: true,
-            ragUsed: true,
-            ragChunksCount: true,
-            serverTrace: true,
-            clientTrace: true,
-            developerDiagnostics: true,
-          },
-        },
         feedback: true,
         metadata: true,
-        voiceGenerationJob: {
-          select: {
-            status: true,
-            errorCode: true,
-          },
-        },
-        attachments: {
-          select: {
-            id: true,
-            name: true,
-            contentType: true,
-            size: true,
-            blobUrl: true,
-          },
-        },
       },
     });
+    expect(mocks.messageMetricsFindMany).toHaveBeenCalledWith({
+      where: { messageId: { in: ["m3", "m2"] } },
+      select: {
+        messageId: true,
+        model: true,
+        provider: true,
+        reasoningTokens: true,
+        reasoningTimeMs: true,
+        toolCallCount: true,
+        toolResultChars: true,
+        ragUsed: true,
+        ragChunksCount: true,
+        toolTiming: true,
+        serverTrace: true,
+        clientTrace: true,
+        developerDiagnostics: true,
+      },
+    });
+    expect(mocks.attachmentFindMany).toHaveBeenCalledWith({
+      where: { messageId: { in: ["m3", "m2"] } },
+      select: {
+        messageId: true,
+        id: true,
+        name: true,
+        contentType: true,
+        size: true,
+        blobUrl: true,
+      },
+    });
+    expect(mocks.voiceGenerationJobFindMany).toHaveBeenCalledWith({
+      where: { messageId: { in: ["m3", "m2"] } },
+      select: { messageId: true, status: true, errorCode: true },
+    });
+    // The answered message is already loaded, so it needs no second query.
+    expect(mocks.messageFindMany).toHaveBeenCalledTimes(1);
 
     await expect(response.json()).resolves.toEqual({
       id: "chat-1",
@@ -463,7 +479,7 @@ describe("/api/chats/[id] route", () => {
         user: { id: "user-1", role: testCase.role },
         error: null,
       });
-      mocks.userFindUnique.mockResolvedValue({
+      mockViewerReads(mocks, {
         role: testCase.role,
         isGuest: testCase.isGuest,
         preferences: { showTechnicalMetrics: testCase.preference },
@@ -522,7 +538,7 @@ describe("/api/chats/[id] route", () => {
       steps: ["Fermati", "Espira lentamente", "Scegli il prossimo gesto"],
       completionCue: "Riparti sul compito",
     };
-    mocks.messageFindMany.mockResolvedValue([
+    mockMessageReads(mocks, [
       {
         id: "assistant-page",
         role: "ASSISTANT",
@@ -571,7 +587,6 @@ describe("/api/chats/[id] route", () => {
         steps: proposal.steps,
         completionCue: proposal.completionCue,
         archivedAt: null,
-        attempts: [],
       },
     ]);
 
@@ -587,12 +602,6 @@ describe("/api/chats/[id] route", () => {
         userId: "user-1",
         sourceChatId: "chat-1",
         sourceAssistantMessageId: { in: ["assistant-page"] },
-      },
-      include: {
-        attempts: {
-          orderBy: [{ attemptedAt: "desc" }, { id: "desc" }],
-          take: 1,
-        },
       },
     });
     expect(body.routines).toEqual([
@@ -627,22 +636,22 @@ describe("/api/chats/[id] route", () => {
       visibility: "PRIVATE",
       userId: "user-1",
       routineContextMode: "REPEAT",
-      routineContextRoutine: {
-        id: "routine-existing",
-        formatVersion: 1,
-        sourceChatId: "source-chat",
-        sourceAssistantMessageId: "source-assistant",
-        status: "ACTIVE",
-        title: proposal.title,
-        trigger: proposal.trigger,
-        durationLabel: proposal.durationLabel,
-        steps: proposal.steps,
-        completionCue: proposal.completionCue,
-        archivedAt: null,
-        attempts: [],
-      },
+      routineContextRoutineId: "routine-existing",
       createdAt: new Date("2026-08-08T10:00:00.000Z"),
       updatedAt: new Date("2026-08-08T10:05:00.000Z"),
+    });
+    mocks.routineFindUnique.mockResolvedValue({
+      id: "routine-existing",
+      formatVersion: 1,
+      sourceChatId: "source-chat",
+      sourceAssistantMessageId: "source-assistant",
+      status: "ACTIVE",
+      title: proposal.title,
+      trigger: proposal.trigger,
+      durationLabel: proposal.durationLabel,
+      steps: proposal.steps,
+      completionCue: proposal.completionCue,
+      archivedAt: null,
     });
 
     const response = await GET(
@@ -675,43 +684,39 @@ describe("/api/chats/[id] route", () => {
       steps: ["Fermati", "Espira"],
       completionCue: "Riparti",
     };
-    mocks.messageFindMany.mockResolvedValue([
-      {
-        id: "assistant-old",
-        role: "ASSISTANT",
-        parts: [
-          { type: "text", text: "Prova questa routine." },
-          { type: "data-coachingRoutine", data: proposal },
-        ],
-        createdAt: new Date("2026-07-01T10:00:00.000Z"),
-        model: null,
-        inputTokens: null,
-        outputTokens: null,
-        costUsd: null,
-        generationTimeMs: null,
-        reasoningTimeMs: null,
-        ragUsed: null,
-        toolCalls: null,
-        feedback: null,
-        metadata: null,
-        attachments: [{}],
-      },
-    ]);
-    mocks.routineFindMany.mockResolvedValue([
-      {
-        id: "routine-old",
-        sourceChatId: "chat-1",
-        sourceAssistantMessageId: "assistant-old",
-        status: "ACTIVE",
-        title: proposal.title,
-        trigger: proposal.trigger,
-        durationLabel: proposal.durationLabel,
-        steps: proposal.steps,
-        completionCue: proposal.completionCue,
-        archivedAt: null,
-        attempts: [],
-      },
-    ]);
+    mocks.messageFindFirst.mockResolvedValue({
+      id: "assistant-old",
+      role: "ASSISTANT",
+      parts: [
+        { type: "text", text: "Prova questa routine." },
+        { type: "data-coachingRoutine", data: proposal },
+      ],
+      createdAt: new Date("2026-07-01T10:00:00.000Z"),
+      model: null,
+      inputTokens: null,
+      outputTokens: null,
+      costUsd: null,
+      generationTimeMs: null,
+      reasoningTimeMs: null,
+      ragUsed: null,
+      toolCalls: null,
+      feedback: null,
+      metadata: null,
+      attachments: [{}],
+    });
+    mocks.routineFindFirst.mockResolvedValue({
+      id: "routine-old",
+      sourceChatId: "chat-1",
+      sourceAssistantMessageId: "assistant-old",
+      status: "ACTIVE",
+      title: proposal.title,
+      trigger: proposal.trigger,
+      durationLabel: proposal.durationLabel,
+      steps: proposal.steps,
+      completionCue: proposal.completionCue,
+      archivedAt: null,
+      attempts: [],
+    });
 
     const response = await GET(
       new Request(
@@ -722,17 +727,11 @@ describe("/api/chats/[id] route", () => {
     const body = await response.json();
 
     expect(response.status).toBe(200);
-    expect(mocks.messageFindMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: {
-          chatId: "chat-1",
-          id: "assistant-old",
-          role: "ASSISTANT",
-        },
-        take: 1,
-      }),
-    );
-    expect(mocks.routineFindMany).toHaveBeenCalledWith({
+    expect(mocks.messageFindFirst).toHaveBeenCalledWith({
+      where: { id: "assistant-old", chatId: "chat-1", role: "ASSISTANT" },
+      select: { id: true, parts: true, createdAt: true },
+    });
+    expect(mocks.routineFindFirst).toHaveBeenCalledWith({
       where: {
         id: "routine-old",
         userId: "user-1",
@@ -745,7 +744,6 @@ describe("/api/chats/[id] route", () => {
           take: 1,
         },
       },
-      take: 2,
     });
     expect(body.messages).toHaveLength(1);
     expect(body.messages[0]).toEqual({
@@ -763,66 +761,42 @@ describe("/api/chats/[id] route", () => {
   });
 
   it.each([
-    [
-      "no matching routine card part",
-      [
-        {
-          id: "assistant-old",
-          role: "ASSISTANT",
-          parts: [],
-          createdAt: new Date("2026-07-01T10:00:00.000Z"),
-          attachments: [],
-        },
-      ],
-    ],
-    [
-      "an unrelated extra message",
-      [
-        {
-          id: "assistant-old",
-          role: "ASSISTANT",
-          parts: [
-            { type: "text", text: "Prova questa routine." },
-            {
-              type: "data-coachingRoutine",
-              data: {
-                title: "Reset lontano",
-                trigger: "Dopo un errore",
-                durationLabel: null,
-                steps: ["Fermati", "Espira"],
-                completionCue: "Riparti",
-              },
-            },
-          ],
-          createdAt: new Date("2026-07-01T10:00:00.000Z"),
-          attachments: [],
-        },
-        {
-          id: "unrelated",
-          role: "USER",
-          parts: [{ type: "text", text: "Unrelated" }],
-          createdAt: new Date("2026-07-01T10:01:00.000Z"),
-          attachments: [],
-        },
-      ],
-    ],
-  ])("GET rejects targeted hydration with %s", async (_, messages) => {
-    mocks.messageFindMany.mockResolvedValue(messages);
-    mocks.routineFindMany.mockResolvedValue([
-      {
+    ["the message has no routine proposal", { parts: [] }, {}],
+    ["the message has no text", { parts: [{ type: "text", text: "" }] }, {}],
+    ["the saved routine differs from the proposal", {}, { title: "Altro" }],
+    ["the message does not exist", null, {}],
+    ["the routine does not belong to the message", {}, null],
+  ])("GET rejects targeted hydration when %s", async (_, message, routine) => {
+    const proposal = {
+      title: "Reset lontano",
+      trigger: "Dopo un errore",
+      durationLabel: null,
+      steps: ["Fermati", "Espira"],
+      completionCue: "Riparti",
+    };
+    mocks.messageFindFirst.mockResolvedValue(
+      message && {
+        id: "assistant-old",
+        parts: [
+          { type: "text", text: "Prova questa routine." },
+          { type: "data-coachingRoutine", data: proposal },
+        ],
+        createdAt: new Date("2026-07-01T10:00:00.000Z"),
+        ...message,
+      },
+    );
+    mocks.routineFindFirst.mockResolvedValue(
+      routine && {
         id: "routine-old",
         sourceChatId: "chat-1",
         sourceAssistantMessageId: "assistant-old",
         status: "ACTIVE",
-        title: "Reset lontano",
-        trigger: "Dopo un errore",
-        durationLabel: null,
-        steps: ["Fermati", "Espira"],
-        completionCue: "Riparti",
+        ...proposal,
         archivedAt: null,
         attempts: [],
+        ...routine,
       },
-    ]);
+    );
 
     const response = await GET(
       new Request(
@@ -864,7 +838,9 @@ describe("/api/chats/[id] route", () => {
 
     expect(response.status).toBe(403);
     expect(mocks.messageFindMany).not.toHaveBeenCalled();
+    expect(mocks.messageFindFirst).not.toHaveBeenCalled();
     expect(mocks.routineFindMany).not.toHaveBeenCalled();
+    expect(mocks.routineFindFirst).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -889,7 +865,9 @@ describe("/api/chats/[id] route", () => {
 
     expect(response.status).toBe(403);
     expect(mocks.messageFindMany).not.toHaveBeenCalled();
+    expect(mocks.messageFindFirst).not.toHaveBeenCalled();
     expect(mocks.routineFindMany).not.toHaveBeenCalled();
+    expect(mocks.routineFindFirst).not.toHaveBeenCalled();
   });
 
   it("GET keeps a private guest proposal but never hydrates saved routines", async () => {
@@ -904,12 +882,12 @@ describe("/api/chats/[id] route", () => {
       user: { id: "user-1", role: "USER", isGuest: true },
       error: null,
     });
-    mocks.userFindUnique.mockResolvedValue({
+    mockViewerReads(mocks, {
       role: "USER",
       isGuest: true,
       preferences: { showTechnicalMetrics: true },
     });
-    mocks.messageFindMany.mockResolvedValue([
+    mockMessageReads(mocks, [
       {
         id: "assistant-guest",
         role: "ASSISTANT",
@@ -962,7 +940,7 @@ describe("/api/chats/[id] route", () => {
       createdAt: new Date("2026-08-08T10:00:00.000Z"),
       updatedAt: new Date("2026-08-08T10:02:00.000Z"),
     });
-    mocks.messageFindMany.mockResolvedValue([
+    mockMessageReads(mocks, [
       {
         id: "assistant-public",
         role: "ASSISTANT",
@@ -1028,7 +1006,7 @@ describe("/api/chats/[id] route", () => {
         createdAt: new Date("2026-08-08T10:00:00.000Z"),
         updatedAt: new Date("2026-08-08T10:02:00.000Z"),
       });
-      mocks.messageFindMany.mockResolvedValue([
+      mockMessageReads(mocks, [
         {
           id: "assistant-malformed",
           role: "ASSISTANT",

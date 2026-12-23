@@ -2,6 +2,7 @@ import { auth } from "@clerk/nextjs/server";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { Suspense } from "react";
+import { displayBold } from "@/components/fonts/display-bold";
 import { isStripeBilling, isStripeTestBilling } from "@/lib/billing/config";
 import { getStripe } from "@/lib/billing/stripe";
 import {
@@ -23,7 +24,9 @@ export default function CheckoutPage({
       <Link href="/pricing" className="text-sm underline underline-offset-4">
         Torna ai piani
       </Link>
-      <h1 className="mt-6 font-display text-4xl font-bold uppercase sm:text-5xl">
+      <h1
+        className={`${displayBold.variable} mt-6 font-display text-4xl font-bold uppercase sm:text-5xl`}
+      >
         Attiva il tuo piano
       </h1>
       <p className="mt-3 mb-10 text-sm text-muted-foreground">

@@ -52,8 +52,13 @@ jobs:
       (github.event_name == 'pull_request' &&
        github.event.pull_request.head.repo.full_name == github.repository &&
        github.actor != 'dependabot[bot]')
-    runs-on: ubuntu-latest
+    # Playwright 1.60 cannot install Chromium on Ubuntu 26.04 (ubuntu-latest).
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [integration, e2e]
     env:
       # Dependency installation runs Prisma generate but never connects.
       DATABASE_URL: postgresql://ci:ci@localhost:5432/anthon_ci
@@ -101,6 +106,7 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Run integration suite on ephemeral Neon
+        if: matrix.suite == 'integration'
         env:
           DATABASE_URL: ${{ secrets.NEON_DEVELOPMENT_DATABASE_URL }}
           NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
@@ -108,9 +114,11 @@ jobs:
         run: bun run test:integration
 
       - name: Install Chromium
+        if: matrix.suite == 'e2e'
         run: bunx playwright install --with-deps chromium
 
       - name: Run guest E2E on ephemeral Neon
+        if: matrix.suite == 'e2e'
         env:
           DATABASE_URL: ${{ secrets.NEON_DEVELOPMENT_DATABASE_URL }}
           NEON_API_KEY: ${{ secrets.NEON_API_KEY }}

@@ -1,32 +1,21 @@
 "use client";
 
-import { useChat } from "@ai-sdk/react";
-import { DefaultChatTransport, safeValidateUIMessages } from "ai";
 import { AnimatePresence, m, useReducedMotion } from "framer-motion";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { z } from "zod";
 import { Button } from "@/components/ui/button";
-import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { useConfirm } from "@/hooks/use-confirm";
-import { CAPABILITY_USAGE_VALUES } from "@/lib/ai/capability-usage";
 import {
   type ChatUIMessage,
   convertToUIMessages,
   extractTextFromParts,
   hasPendingVoiceGeneration,
   hasPersistedAssistantResponseForClientMessage,
-  prepareChatRequest,
 } from "@/lib/chat-client";
 import { reportClientError } from "@/lib/client-error-reporting";
-import {
-  parseRoutineSourceHydrationPayload,
-  type RoutineCardData,
-  routineCardDataSchema,
-  storedRoutineProposalSchema,
-} from "@/lib/coaching/routine";
+import type { RoutineCardData } from "@/lib/coaching/routine";
 import { trackRoutineAnalytics } from "@/lib/coaching/routine-analytics-client";
 import {
   archiveRoutine,
@@ -51,10 +40,14 @@ import {
   createClientTraceCollector,
   submitClientTrace,
 } from "@/lib/response-profiler/client-trace";
-import { ProfilingChatTransport } from "@/lib/response-profiler/profiling-chat-transport";
 import type { AttachmentData, ChatData } from "@/types/chat";
 import { ChatHeader } from "../../../(chat)/components/ChatHeader";
 import { ChatInput } from "../../../(chat)/components/ChatInput";
+import { DeferredConfirmDialog } from "../../../(chat)/components/deferred-dialogs";
+import {
+  chatEngine,
+  whenMessagesCanRender,
+} from "../../../(chat)/components/deferred-modules";
 import {
   EmptyChatWelcome,
   MessageList,
@@ -62,62 +55,19 @@ import {
 import { SuggestedActions } from "../../../(chat)/components/SuggestedActions";
 import { createChatInputWarmup } from "../chat-input-warmup";
 import { useChatContext } from "../layout-client";
+import { MessageNotSentError } from "./chat-session";
+import { useChatSession } from "./use-chat-session";
 
-interface DeleteSnapshot {
-  cancelled: boolean;
-  previousMessages: AnthonUIMessage[];
-  previousChatData: ChatData;
-}
-
+const DELETE_UNDO_MS = 5_000;
 const VOICE_GENERATION_POLL_INITIAL_DELAY_MS = 750;
 const VOICE_GENERATION_POLL_MAX_ATTEMPTS = 30;
-const routineListSchema = routineCardDataSchema.array();
 
 function createWebClientMessageId() {
   return `web-${crypto.randomUUID()}`;
 }
 
-const messageMetadataSchema = z.object({
-  inputTokens: z.number().optional(),
-  outputTokens: z.number().optional(),
-  generationTimeMs: z.number().optional(),
-  reasoningTimeMs: z.number().optional(),
-  ragAttempted: z.boolean().optional(),
-  ragUsed: z.boolean().optional(),
-  ragChunksCount: z.number().int().nonnegative().optional(),
-  capabilitiesUsed: z.array(z.enum(CAPABILITY_USAGE_VALUES)).optional(),
-});
-
-const modelComparisonSlotSchema = z.object({
-  status: z.enum(["pending", "streaming", "completed", "failed"]),
-  text: z.string(),
-});
-
-const chatDataPartSchemas = {
-  aiCapabilities: z.object({
-    capabilities: z.array(z.enum(CAPABILITY_USAGE_VALUES)),
-  }),
-  coachingRoutine: storedRoutineProposalSchema,
-  modelComparison: z.object({
-    pairId: z.string(),
-    noticeRequired: z.boolean(),
-    status: z.enum(["generating", "ready", "resolved", "partial_failed"]),
-    slots: z.object({
-      A: modelComparisonSlotSchema,
-      B: modelComparisonSlotSchema,
-    }),
-  }),
-  modelComparisonDelta: z.object({
-    pairId: z.string(),
-    slot: z.enum(["A", "B"]),
-    delta: z.string(),
-  }),
-  aiPhase: z.object({
-    phase: z.enum(["preparing", "reasoning"]),
-  }),
-};
-
 function isExpectedChatRejection(error: Error, isGuest: boolean) {
+  if (error instanceof MessageNotSentError) return true;
   try {
     const payload = JSON.parse(error.message);
 
@@ -161,12 +111,17 @@ export function ChatConversationClient({
   const apiBase = isGuest ? "/api/guest" : "/api";
 
   const [chatData, setChatData] = useState<ChatData>(initialChatData);
-  const [input, setInputState] = useState("");
-  const draftVersionRef = useRef(0);
-  const setInput = useCallback((value: string) => {
-    draftVersionRef.current += 1;
-    setInputState(value);
-  }, []);
+  const [input, setInput] = useState("");
+  const [returnedAttachments, setReturnedAttachments] =
+    useState<AttachmentData[]>();
+  /** Gives back a message that never left the browser, before any newer draft. */
+  const returnToComposer = useCallback(
+    (text: string, attachments: AttachmentData[] | undefined) => {
+      setInput((draft) => [text, draft].filter(Boolean).join("\n\n"));
+      if (attachments?.length) setReturnedAttachments([...attachments]);
+    },
+    [],
+  );
   const [focusRequestId, setFocusRequestId] = useState(0);
   const [deletingMessageId, setDeletingMessageId] = useState<string | null>(
     null,
@@ -248,11 +203,11 @@ export function ChatConversationClient({
     void fetch(`/api/coaching/routines/${requestedCheckInRoutineId}`)
       .then(async (response) => {
         if (!response.ok) return null;
-        const payload: unknown = await response.json();
-        const parsed = z
-          .object({ routine: routineCardDataSchema })
-          .safeParse(payload);
-        return parsed.success ? parsed.data.routine : null;
+        const [payload, { parseRequestedRoutine }] = await Promise.all([
+          response.json() as Promise<unknown>,
+          chatEngine.load(),
+        ]);
+        return parseRequestedRoutine(payload);
       })
       .then((routine) => {
         if (!cancelled && routine) {
@@ -315,7 +270,10 @@ export function ChatConversationClient({
     try {
       const response = await fetch(`${apiBase}/chats/${chatId}`);
       if (response.ok) {
-        const data = await response.json();
+        const [data] = await Promise.all([
+          response.json(),
+          whenMessagesCanRender(),
+        ]);
         setChatData(data);
         return convertToUIMessages(data.messages);
       }
@@ -340,7 +298,10 @@ export function ChatConversationClient({
         `${apiBase}/chats/${chatId}?cursor=${chatData.pagination.nextCursor}&limit=50`,
       );
       if (response.ok) {
-        const data = await response.json();
+        const [data] = await Promise.all([
+          response.json(),
+          whenMessagesCanRender(),
+        ]);
         const olderRoutines = (data.routines ?? []) as ChatData["routines"];
         setMessages((current) => {
           const byId = new Map(
@@ -418,25 +379,28 @@ export function ChatConversationClient({
     },
     [chatData.isOwner, chatData.visibility, isGuest, releaseClientTrace],
   );
-  const transport = useMemo(
-    () =>
-      isGuest
-        ? new DefaultChatTransport<ChatUIMessage>({
-            api: "/api/guest/chat",
-            body: { chatId },
-            prepareSendMessagesRequest: prepareChatRequest,
-          })
-        : new ProfilingChatTransport<ChatUIMessage>({
-            api: "/api/chat",
-            body: { chatId },
-            prepareSendMessagesRequest: prepareChatRequest,
-            getCollector: (clientMessageId) =>
-              clientMessageId
-                ? clientTraceCollectorsRef.current.get(clientMessageId)
-                : undefined,
-          }),
-    [chatId, isGuest],
-  );
+  /**
+   * A message sent again after its old version left the server. The AI SDK
+   * reports a failed request only through `onError` and `onFinish`.
+   */
+  const resentMessageRef = useRef<{
+    id: string;
+    text: string;
+    error?: Error;
+  } | null>(null);
+  const giveBackIfLost = (
+    { id, text, error }: NonNullable<typeof resentMessageRef.current>,
+    serverMessages: ChatUIMessage[],
+  ) => {
+    const isStored = serverMessages.some(
+      (message) => message.id === id || message.clientMessageId === id,
+    );
+    if (isStored) return;
+    returnToComposer(text, undefined);
+    if (error && !isExpectedChatRejection(error, isGuest)) {
+      toast.error("Invio messaggio fallito");
+    }
+  };
   const inputWarmup = useMemo(
     () => createChatInputWarmup({ chatId }),
     [chatId],
@@ -450,16 +414,16 @@ export function ChatConversationClient({
     setMessages,
     stop,
     clearError,
-  } = useChat<ChatUIMessage>({
+  } = useChatSession({
     id: chatId,
+    isGuest,
     messages: initialMessages,
     // Rendering Markdown for every stream chunk can exhaust React's nested
     // update limit on longer, consecutive turns. Batch visual updates while
     // preserving the underlying stream and final response.
     throttle: 50,
-    messageMetadataSchema,
-    dataPartSchemas: chatDataPartSchemas,
-    transport,
+    getTraceCollector: (clientMessageId) =>
+      clientTraceCollectorsRef.current.get(clientMessageId),
     onData: (part) => {
       if (part.type === "data-aiPhase") {
         setIsAssistantReasoning(part.data.phase === "reasoning");
@@ -492,6 +456,8 @@ export function ChatConversationClient({
       const submittedAdaptation = submittedRoutineAdaptationRef.current;
       submittedRoutineAdaptationRef.current = null;
       setIsResponseSettling(false);
+      const resent = resentMessageRef.current;
+      resentMessageRef.current = null;
 
       // The streamed response is already visible. Reconcile persisted chat
       // data in the background so a slow refresh does not extend the loading
@@ -505,6 +471,7 @@ export function ChatConversationClient({
         }
 
         setMessages(newMessages);
+        if (resent) giveBackIfLost(resent, newMessages);
         if (completedClientMessageId && completedCollector) {
           const persistedAssistant = newMessages.find(
             (message) =>
@@ -547,7 +514,8 @@ export function ChatConversationClient({
         }
       });
     },
-    onError: () => {
+    onError: (error) => {
+      if (resentMessageRef.current) resentMessageRef.current.error = error;
       setIsAssistantReasoning(false);
       const clientMessageId = activeClientTraceIdRef.current;
       if (clientMessageId) {
@@ -671,48 +639,21 @@ export function ChatConversationClient({
         });
         const response = await fetch(`${apiBase}/chats/${chatId}?${query}`);
         if (!response.ok) throw new Error("Source hydration failed");
-        const payload: unknown = await response.json();
-        const parsedSource = parseRoutineSourceHydrationPayload(payload, {
-          routineId: requestedCheckInRoutineId,
-          sourceChatId: chatId,
-          sourceAssistantMessageId: targetSourceAssistantMessageId,
-        });
-        if (!parsedSource)
-          throw new Error("Source hydration payload is invalid");
-        const sourceRoutine = parsedSource.routine;
-        const validatedUiMessages =
-          await safeValidateUIMessages<AnthonUIMessage>({
-            messages: convertToUIMessages([parsedSource.message]),
-            dataSchemas: chatDataPartSchemas,
+        const [payload, { parseRoutineSource }] = await Promise.all([
+          response.json() as Promise<unknown>,
+          chatEngine.load(),
+        ]);
+        const { routine: sourceRoutine, message: sourceMessage } =
+          await parseRoutineSource(payload, {
+            routineId: requestedCheckInRoutineId,
+            sourceChatId: chatId,
+            sourceAssistantMessageId: targetSourceAssistantMessageId,
           });
-        if (
-          !validatedUiMessages.success ||
-          validatedUiMessages.data.length !== 1
-        ) {
-          throw new Error("Source hydration messages are invalid");
-        }
-        const validatedSourceMessage = validatedUiMessages.data[0];
-        if (
-          validatedSourceMessage.id !== targetSourceAssistantMessageId ||
-          validatedSourceMessage.role !== "assistant"
-        ) {
-          throw new Error("Source hydration message is invalid");
-        }
-        const sourceData: Pick<ChatData, "messages"> = {
-          messages: [
-            {
-              ...parsedSource.message,
-              parts: validatedSourceMessage.parts,
-            },
-          ],
-        };
         const mergeSource = (current: ChatData): ChatData => {
           const messagesById = new Map(
             current.messages.map((message) => [message.id, message]),
           );
-          for (const message of sourceData.messages) {
-            messagesById.set(message.id, message);
-          }
+          messagesById.set(sourceMessage.id, sourceMessage);
           const routinesById = new Map(
             current.routines.map((routine) => [routine.id, routine]),
           );
@@ -836,7 +777,10 @@ export function ChatConversationClient({
         throw new Error(`Chat refresh failed with ${response.status}`);
       }
 
-      const payload: unknown = await response.json();
+      const [payload, { parseRoutineList }] = await Promise.all([
+        response.json() as Promise<unknown>,
+        chatEngine.load(),
+      ]);
       if (
         typeof payload !== "object" ||
         payload === null ||
@@ -846,12 +790,12 @@ export function ChatConversationClient({
       ) {
         throw new Error("Chat refresh payload is invalid");
       }
-      const parsedRoutines = routineListSchema.safeParse(payload.routines);
-      if (!parsedRoutines.success) {
+      const routines = parseRoutineList(payload.routines);
+      if (!routines) {
         throw new Error("Chat refresh routines are invalid");
       }
 
-      const data = { ...payload, routines: parsedRoutines.data } as ChatData;
+      const data = { ...payload, routines } as ChatData;
       return {
         data,
         messages: convertToUIMessages(data.messages),
@@ -1028,16 +972,13 @@ export function ChatConversationClient({
     [handleSaveRoutine],
   );
 
-  const handleAdaptRoutine = useCallback(
-    (routineId: string, title: string) => {
-      const prompt = `Vorrei adattare la routine "${title}" dopo l'ultimo tentativo. Aiutami a renderla più efficace.`;
-      pendingRoutineAdaptationRef.current = null;
-      routineAdaptationDraftRef.current = { routineId, prompt };
-      setInput(prompt);
-      setFocusRequestId((current) => current + 1);
-    },
-    [setInput],
-  );
+  const handleAdaptRoutine = useCallback((routineId: string, title: string) => {
+    const prompt = `Vorrei adattare la routine "${title}" dopo l'ultimo tentativo. Aiutami a renderla più efficace.`;
+    pendingRoutineAdaptationRef.current = null;
+    routineAdaptationDraftRef.current = { routineId, prompt };
+    setInput(prompt);
+    setFocusRequestId((current) => current + 1);
+  }, []);
 
   const hasUnresolvedVoiceGeneration = hasPendingVoiceGeneration(
     chatData.messages,
@@ -1201,7 +1142,6 @@ export function ChatConversationClient({
     });
     const clientMessageId = isGuest ? undefined : createWebClientMessageId();
     if (clientMessageId) beginClientTrace(clientMessageId);
-    const initialDraftVersion = draftVersionRef.current;
     sendMessage({
       ...(clientMessageId ? { id: clientMessageId } : {}),
       role: "user",
@@ -1212,9 +1152,14 @@ export function ChatConversationClient({
       }
       pendingInitialMessageSubmittedRef.current = false;
       submittedRoutineAdaptationRef.current = null;
-      if (draftVersionRef.current === initialDraftVersion) {
-        setInput(pendingInitialMessage ?? "");
+      if (pendingRoutineChatContext?.mode === "adapt") {
+        routineAdaptationDraftRef.current = {
+          routineId: pendingRoutineChatContext.routineId,
+          prompt: pendingInitialMessage ?? "",
+        };
       }
+      returnToComposer(pendingInitialMessage ?? "", pendingInitialAttachments);
+      if (error instanceof MessageNotSentError) return;
       reportClientError(error, { source: "chat.send_initial_message" });
       toast.error("Invio messaggio fallito");
     });
@@ -1227,8 +1172,8 @@ export function ChatConversationClient({
     consumePendingRoutineChatContext,
     isGuest,
     releaseClientTrace,
+    returnToComposer,
     sendMessage,
-    setInput,
     status,
   ]);
 
@@ -1252,7 +1197,7 @@ export function ChatConversationClient({
       setInput(savedDraft);
       window.sessionStorage.removeItem(draftKey);
     }
-  }, [chatId, setInput]);
+  }, [chatId]);
 
   // Sync local changes back to layout cache
   useEffect(() => {
@@ -1387,6 +1332,40 @@ export function ChatConversationClient({
     };
   }, [chatError, chatId, isGuest, status]);
 
+  /** Set while a deletion can be undone, or is on its way to the server. */
+  const pendingDeletionRef = useRef<(() => Promise<boolean>) | null>(null);
+
+  /**
+   * The server deletes a message with everything after it, so a message sent
+   * before a pending deletion ends would disappear too. Its sender is in flight
+   * before it waits here, which keeps a new deletion from starting.
+   */
+  const settlePendingDeletions = async (
+    orStopped: ReturnType<typeof createStoppableWait>,
+  ) => {
+    while (pendingDeletionRef.current) {
+      const deleted = await orStopped(pendingDeletionRef.current());
+      // The visitor has already read that the deletion failed.
+      if (!deleted) throw new MessageNotSentError();
+    }
+  };
+
+  const setSubmitInFlight = (inFlight: boolean) => {
+    submitInFlightRef.current = inFlight;
+    setIsSubmitInFlight(inFlight);
+  };
+
+  const stopWaitingRef = useRef<(() => void) | null>(null);
+  /** Ends with a rejection what a message waits for, when Stop is pressed. */
+  const createStoppableWait = () => {
+    const stopped = new Promise<never>((_, reject) => {
+      stopWaitingRef.current = () => reject(new MessageNotSentError());
+    });
+    // Stop can come while nothing waits.
+    stopped.catch(() => {});
+    return <T,>(work: Promise<T>) => Promise.race([work, stopped]);
+  };
+
   const handleSubmit = async (
     e: React.FormEvent,
     attachments?: AttachmentData[],
@@ -1400,19 +1379,24 @@ export function ChatConversationClient({
       return;
     }
 
-    submitInFlightRef.current = true;
+    setSubmitInFlight(true);
+    const orStopped = createStoppableWait();
     if (status === "error") {
       clearError();
     }
-    setIsSubmitInFlight(true);
     setIsResponseSettling(true);
     setIsAssistantReasoning(false);
-    const submittedInput = input;
+    // A recording is sent alone. The composer hides a draft that waits behind
+    // it, as after a recording that came back.
+    const isRecording = attachments?.some(({ contentType }) =>
+      contentType.startsWith("audio/"),
+    );
+    const submittedInput = isRecording ? "" : input;
     const adaptationRoutineId =
       routineAdaptationDraftRef.current?.prompt === submittedInput
         ? routineAdaptationDraftRef.current.routineId
         : null;
-    routineAdaptationDraftRef.current = null;
+    if (!isRecording) routineAdaptationDraftRef.current = null;
     pendingRoutineAdaptationRef.current = null;
     submittedRoutineAdaptationRef.current = adaptationRoutineId
       ? {
@@ -1426,7 +1410,6 @@ export function ChatConversationClient({
       : null;
 
     let clientMessageId: string | undefined;
-    let submittedDraftVersion = draftVersionRef.current;
     try {
       const parts: AnthonUIMessage["parts"] = [];
       if (submittedInput.trim()) {
@@ -1446,8 +1429,8 @@ export function ChatConversationClient({
           } as any);
         });
       }
-      setInput("");
-      submittedDraftVersion = draftVersionRef.current;
+      if (!isRecording) setInput("");
+      await settlePendingDeletions(orStopped);
       clientMessageId = isGuest ? undefined : createWebClientMessageId();
       if (clientMessageId) beginClientTrace(clientMessageId);
       await sendMessage({
@@ -1462,21 +1445,22 @@ export function ChatConversationClient({
       pendingRoutineAdaptationRef.current = null;
       submittedRoutineAdaptationRef.current = null;
       setIsResponseSettling(false);
-      if (draftVersionRef.current === submittedDraftVersion) {
-        setInput(submittedInput);
+      if (adaptationRoutineId) {
+        routineAdaptationDraftRef.current = {
+          routineId: adaptationRoutineId,
+          prompt: submittedInput,
+        };
       }
+      returnToComposer(submittedInput, attachments);
       if (error instanceof Error && isExpectedChatRejection(error, isGuest)) {
         return;
       }
       reportClientError(error, { source: "chat.send_message" });
       toast.error("Invio messaggio fallito");
     } finally {
-      submitInFlightRef.current = false;
-      setIsSubmitInFlight(false);
+      setSubmitInFlight(false);
     }
   };
-
-  const deleteStateRef = useRef<DeleteSnapshot | null>(null);
 
   const handleDeleteMessage = async (messageId: string) => {
     const confirmed = await confirm({
@@ -1489,13 +1473,20 @@ export function ChatConversationClient({
     });
 
     if (!confirmed) return;
+    while (pendingDeletionRef.current) {
+      if (!(await pendingDeletionRef.current())) return;
+      // A message waited for the same deletion. It leaves now, and this
+      // deletion would take it away.
+      if (submitInFlightRef.current) {
+        toast.error("Messaggio non eliminato: c’è un invio in corso");
+        return;
+      }
+    }
 
-    deleteStateRef.current = {
-      cancelled: false,
-      previousMessages: [...streamingMessages],
-      previousChatData: chatData,
+    const restore = () => {
+      setMessages(streamingMessages);
+      setChatData(chatData);
     };
-
     const msgIndex = streamingMessages.findIndex((m) => m.id === messageId);
     if (msgIndex !== -1) {
       setMessages(streamingMessages.slice(0, msgIndex));
@@ -1503,98 +1494,128 @@ export function ChatConversationClient({
 
     setDeletingMessageId(messageId);
 
-    toast("Messaggio eliminato", {
+    const endDeletion = () => {
+      pendingDeletionRef.current = null;
+      setDeletingMessageId(null);
+    };
+    const deleteOnServer = async () => {
+      let deleted = false;
+      try {
+        const response = await fetch(
+          `${apiBase}/chat/messages?id=${messageId}`,
+          {
+            method: "DELETE",
+          },
+        );
+        deleted = response.ok;
+      } catch (err) {
+        reportClientError(err, { source: "chat.delete_message" });
+      }
+      if (deleted) {
+        await refreshChatData();
+        try {
+          await refreshActiveRoutine();
+        } catch {
+          router.refresh();
+        }
+      } else {
+        restore();
+        toast.error("Eliminazione fallita");
+      }
+      endDeletion();
+      return deleted;
+    };
+
+    let deletion: Promise<boolean> | undefined;
+    const commit = () => {
+      clearTimeout(deadline);
+      toast.dismiss(toastId);
+      deletion ??= deleteOnServer();
+      return deletion;
+    };
+    pendingDeletionRef.current = commit;
+
+    // The deadline is not the one of the toast, which stops with the chat when
+    // the visitor opens another section.
+    const deadline = setTimeout(commit, DELETE_UNDO_MS);
+    const toastId = toast("Messaggio eliminato", {
       description: "Clicca per annullare",
       action: {
         label: "Annulla",
         onClick: () => {
-          if (deleteStateRef.current) {
-            deleteStateRef.current.cancelled = true;
-            setMessages(deleteStateRef.current.previousMessages);
-            setChatData(deleteStateRef.current.previousChatData);
-            setDeletingMessageId(null);
-            toast.success("Eliminazione annullata");
-          }
+          // The toast leaves the screen a moment after the deadline.
+          if (deletion) return;
+          clearTimeout(deadline);
+          restore();
+          endDeletion();
+          toast.success("Eliminazione annullata");
         },
       },
-      duration: 5000,
-      onAutoClose: async () => {
-        if (deleteStateRef.current?.cancelled) return;
-        try {
-          const response = await fetch(
-            `${apiBase}/chat/messages?id=${messageId}`,
-            {
-              method: "DELETE",
-            },
-          );
-          if (response.ok) {
-            await refreshChatData();
-            try {
-              await refreshActiveRoutine();
-            } catch {
-              router.refresh();
-            }
-          } else {
-            if (deleteStateRef.current) {
-              setMessages(deleteStateRef.current.previousMessages);
-              setChatData(deleteStateRef.current.previousChatData);
-            }
-            toast.error("Eliminazione fallita");
-          }
-        } catch (err) {
-          reportClientError(err, { source: "chat.delete_message" });
-          if (deleteStateRef.current) {
-            setMessages(deleteStateRef.current.previousMessages);
-            setChatData(deleteStateRef.current.previousChatData);
-          }
-          toast.error("Eliminazione fallita");
-        } finally {
-          setDeletingMessageId(null);
-          deleteStateRef.current = null;
-        }
-      },
+      duration: Number.POSITIVE_INFINITY,
     });
   };
 
   const handleSaveEdit = async () => {
-    if (!editingMessageId || !editContent.trim()) return;
+    if (!editingMessageId || !editContent.trim() || submitInFlightRef.current) {
+      return;
+    }
+    setSubmitInFlight(true);
+    const orStopped = createStoppableWait();
     const newContent = editContent.trim();
+    const editedMessageId = editingMessageId;
+    const previousMessages = streamingMessages.slice(
+      0,
+      streamingMessages.findIndex(({ id }) => id === editedMessageId),
+    );
+
+    let isOldMessageDeleted = false;
 
     try {
+      // The server deletes the old message, so first make sure the new one can
+      // be sent.
+      await orStopped(chatEngine.load());
+      await settlePendingDeletions(orStopped);
       const response = await fetch("/api/chat/messages", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          messageId: editingMessageId,
+          messageId: editedMessageId,
           content: newContent,
         }),
       });
 
       if (response.ok) {
-        const editedMessageId = editingMessageId;
+        isOldMessageDeleted = true;
         setEditingMessageId(null);
         setEditContent("");
-        const newMsgs = await refreshChatData();
-        if (newMsgs) {
-          setMessages(newMsgs);
-          beginClientTrace(editedMessageId);
-          sendMessage({
-            id: editedMessageId,
-            role: "user",
-            parts: [{ type: "text", text: newContent }],
-            messageId: editedMessageId,
-          }).catch((error) => {
-            releaseClientTrace(editedMessageId, { abandon: true });
-            reportClientError(error, { source: "chat.resend_edited_message" });
-            toast.error("Invio messaggio fallito");
-          });
-        }
+        setMessages(previousMessages);
+        const refreshedMessages = await orStopped(refreshChatData());
+        if (refreshedMessages) setMessages(refreshedMessages);
+        beginClientTrace(editedMessageId);
+        resentMessageRef.current = { id: editedMessageId, text: newContent };
+        // A new message: the server has just deleted the one it replaces.
+        sendMessage({
+          id: editedMessageId,
+          role: "user",
+          parts: [{ type: "text", text: newContent }],
+        }).catch((error) => {
+          resentMessageRef.current = null;
+          releaseClientTrace(editedMessageId, { abandon: true });
+          returnToComposer(newContent, undefined);
+          if (isExpectedChatRejection(error, isGuest)) return;
+          reportClientError(error, { source: "chat.resend_edited_message" });
+          toast.error("Invio messaggio fallito");
+        });
       } else {
         toast.error("Impossibile modificare il messaggio");
       }
     } catch (err) {
+      if (isOldMessageDeleted) returnToComposer(newContent, undefined);
+      if (err instanceof MessageNotSentError) return;
       reportClientError(err, { source: "chat.edit_message" });
       toast.error("Impossibile modificare il messaggio");
+    } finally {
+      setSubmitInFlight(false);
     }
   };
 
@@ -1626,10 +1647,17 @@ export function ChatConversationClient({
     );
     if (userMessageIndex === -1) return;
 
+    setSubmitInFlight(true);
+    const orStopped = createStoppableWait();
+    try {
+      await settlePendingDeletions(orStopped);
+    } catch {
+      setSubmitInFlight(false);
+      return;
+    }
+
     const previousMessages = streamingMessages;
     let deleteSucceeded = false;
-    submitInFlightRef.current = true;
-    setIsSubmitInFlight(true);
     setIsResponseSettling(true);
     setIsRegenerating(true);
     if (status === "error") {
@@ -1642,6 +1670,8 @@ export function ChatConversationClient({
     setMessages(streamingMessages.slice(0, userMessageIndex + 1));
 
     try {
+      // The delete is final, so first make sure the prompt can be sent again.
+      await orStopped(chatEngine.load());
       const response = await fetch(
         `${apiBase}/chat/messages?id=${userMessage.id}`,
         {
@@ -1655,6 +1685,7 @@ export function ChatConversationClient({
       }
       deleteSucceeded = true;
       beginClientTrace(userMessage.id);
+      resentMessageRef.current = { id: userMessage.id, text: userText };
       await sendMessage({
         id: userMessage.id,
         role: "user",
@@ -1666,6 +1697,8 @@ export function ChatConversationClient({
       if (!deleteSucceeded) {
         setMessages(previousMessages);
       } else {
+        resentMessageRef.current = null;
+        returnToComposer(userText, undefined);
         const refreshedMessages = await refreshChatData();
         if (refreshedMessages) {
           setMessages(refreshedMessages);
@@ -1679,8 +1712,7 @@ export function ChatConversationClient({
       reportClientError(err, { source: "chat.regenerate" });
       toast.error("Impossibile rigenerare la risposta");
     } finally {
-      submitInFlightRef.current = false;
-      setIsSubmitInFlight(false);
+      setSubmitInFlight(false);
       setIsRegenerating(false);
     }
   };
@@ -1848,10 +1880,12 @@ export function ChatConversationClient({
         input={input}
         focusRequestId={focusRequestId}
         setInput={setInput}
+        returnedAttachments={returnedAttachments}
         onInputWarmup={inputWarmup.schedule}
         onSubmit={handleSubmit}
         isLoading={isLoading}
         onStop={() => {
+          stopWaitingRef.current?.();
           stop();
           setIsResponseSettling(false);
         }}
@@ -1863,7 +1897,7 @@ export function ChatConversationClient({
         }
       />
 
-      <ConfirmDialog
+      <DeferredConfirmDialog
         open={isOpen}
         onOpenChange={(open) => {
           if (open) {

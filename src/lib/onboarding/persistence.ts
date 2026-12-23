@@ -1,5 +1,5 @@
 import { revalidateTag } from "next/cache";
-import type { Prisma } from "@/generated/prisma/client";
+import { Prisma } from "@/generated/prisma/client";
 import { invalidateCoachingContextPromptCaches } from "@/lib/ai/coaching-context-cache";
 import { prisma } from "@/lib/db";
 import { trackOnboardingEvent } from "./analytics";
@@ -99,7 +99,13 @@ async function assertIncomplete(userId: string) {
 }
 
 async function loadOrCreateSession(userId: string) {
-  await assertIncomplete(userId);
+  const where = { userId_version: { userId, version: ONBOARDING_VERSION } };
+  const [, existing] = await Promise.all([
+    assertIncomplete(userId),
+    prisma.onboardingSession.findUnique({ where }),
+  ]);
+  if (existing) return existing;
+
   const firstQuestion = ONBOARDING_QUESTIONS[0];
   const initialMessages: StoredMessage[] = [
     {
@@ -108,17 +114,39 @@ async function loadOrCreateSession(userId: string) {
       content: firstQuestion.question,
     },
   ];
-  return prisma.onboardingSession.upsert({
-    where: { userId_version: { userId, version: ONBOARDING_VERSION } },
-    update: {},
-    create: {
+  // Two first loads can race: the later insert keeps the stored session.
+  await prisma.onboardingSession.createMany({
+    data: {
       userId,
       version: ONBOARDING_VERSION,
       draft: jsonValue(createEmptyOnboardingState().draft),
       skippedFields: jsonValue([]),
       transcript: jsonValue(initialMessages),
     },
+    skipDuplicates: true,
   });
+  return prisma.onboardingSession.findUniqueOrThrow({ where });
+}
+
+/** Writes only over the version it was computed from. */
+async function updateSession(
+  { id, updatedAt }: { id: string; updatedAt: Date },
+  data: Prisma.OnboardingSessionUpdateInput,
+) {
+  try {
+    return await prisma.onboardingSession.update({
+      where: { id, updatedAt },
+      data,
+    });
+  } catch (error) {
+    if (
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === "P2025"
+    ) {
+      throw new OnboardingStepStaleError();
+    }
+    throw error;
+  }
 }
 
 export async function getOnboardingSessionDto(userId: string) {
@@ -195,15 +223,12 @@ export async function applyOnboardingAnswer(input: {
               modelResult.assistantMessage),
     },
   ];
-  const updated = await prisma.onboardingSession.update({
-    where: { id: session.id },
-    data: {
-      status: next.status,
-      currentStep: next.currentStep,
-      draft: jsonValue(next.draft),
-      skippedFields: jsonValue(next.skippedFields),
-      transcript: jsonValue(nextMessages),
-    },
+  const updated = await updateSession(session, {
+    status: next.status,
+    currentStep: next.currentStep,
+    draft: jsonValue(next.draft),
+    skippedFields: jsonValue(next.skippedFields),
+    transcript: jsonValue(nextMessages),
   });
   trackOnboardingEvent(input.userId, "onboarding_step_completed", {
     version: ONBOARDING_VERSION,
@@ -238,17 +263,14 @@ export async function editOnboardingField(input: {
       content: question.question,
     },
   ];
-  const updated = await prisma.onboardingSession.update({
-    where: { id: session.id },
-    data: {
-      status: "IN_PROGRESS",
-      currentStep,
-      draft: jsonValue(draft),
-      skippedFields: jsonValue(
-        state.skippedFields.filter((field) => field !== input.field),
-      ),
-      transcript: jsonValue(messages),
-    },
+  const updated = await updateSession(session, {
+    status: "IN_PROGRESS",
+    currentStep,
+    draft: jsonValue(draft),
+    skippedFields: jsonValue(
+      state.skippedFields.filter((field) => field !== input.field),
+    ),
+    transcript: jsonValue(messages),
   });
   return toDto(toState(updated), parseMessages(updated.transcript));
 }

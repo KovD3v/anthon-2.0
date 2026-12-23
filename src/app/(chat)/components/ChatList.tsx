@@ -3,16 +3,21 @@
 import { AnimatePresence, m, useReducedMotion } from "framer-motion";
 import { Check, Loader2, Pencil, Plus, Trash2, X } from "lucide-react";
 import Link from "next/link";
-import { useState } from "react";
+import { useDeferredValue, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { duration, ease } from "@/lib/motion";
 import { getCreateChatButtonState } from "../chat/create-chat-ui";
 import { ChatIcon } from "./ChatIcon";
 import { groupChatsByPeriod, type SidebarChat } from "./chat-periods";
 
+/** More rows than a phone can show, so nothing visible arrives late. */
+const FIRST_ROWS = 30;
+
 interface ChatListProps {
   chats: SidebarChat[];
   isLoading: boolean;
+  /** True until the first list arrives: an empty list is not final yet. */
+  isAwaitingChats?: boolean;
   isCreatingChat: boolean;
   currentChatId: string | null;
   deletingChatId: string | null;
@@ -20,12 +25,12 @@ interface ChatListProps {
   onSelect: (id: string) => void;
   onCreate: () => void;
   onRename: (id: string, newTitle: string) => Promise<boolean>;
-  onPreFetch: (id: string) => void;
 }
 
 export function ChatList({
   chats,
   isLoading,
+  isAwaitingChats = false,
   isCreatingChat,
   currentChatId,
   deletingChatId,
@@ -33,13 +38,17 @@ export function ChatList({
   onSelect,
   onCreate,
   onRename,
-  onPreFetch,
 }: ChatListProps) {
   const createChatButton = getCreateChatButtonState({
     isCreating: isCreatingChat,
     idleLabel: "Nuova Chat",
   });
-  const chatGroups = groupChatsByPeriod(chats);
+  // The phone sidebar mounts this list when it opens. The rows below the fold
+  // follow in a render of their own, so they do not delay the opening.
+  const showsAllRows = useDeferredValue(true, false);
+  const chatGroups = groupChatsByPeriod(
+    showsAllRows ? chats : chats.slice(0, FIRST_ROWS),
+  );
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -70,7 +79,8 @@ export function ChatList({
         ) : chats.length === 0 ? (
           <m.p
             initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
+            animate={{ opacity: isAwaitingChats ? 0 : 1 }}
+            aria-hidden={isAwaitingChats}
             className="px-2 py-8 text-center text-sm text-muted-foreground"
           >
             Nessuna conversazione ancora. Clicca su "Nuova Chat" per iniziare!
@@ -109,7 +119,6 @@ export function ChatList({
                             isDeleting={deletingChatId === chat.id}
                             onDelete={() => onDelete(chat.id)}
                             onClick={() => onSelect(chat.id)}
-                            onPreFetch={() => onPreFetch(chat.id)}
                             onRename={(newTitle) => onRename(chat.id, newTitle)}
                           />
                         ))}
@@ -132,7 +141,6 @@ function ChatItem({
   isDeleting,
   onDelete,
   onClick,
-  onPreFetch,
   onRename,
 }: {
   chat: SidebarChat;
@@ -140,7 +148,6 @@ function ChatItem({
   isDeleting: boolean;
   onDelete: () => void;
   onClick: () => void;
-  onPreFetch: () => void;
   onRename: (newTitle: string) => Promise<boolean>;
 }) {
   const [showActions, setShowActions] = useState(false);
@@ -148,12 +155,6 @@ function ChatItem({
   const [renameValue, setRenameValue] = useState(chat.title);
   const [isSavingRename, setIsSavingRename] = useState(false);
   const shouldReduceMotion = useReducedMotion();
-
-  const handleMouseEnter = () => {
-    setShowActions(true);
-    // Pre-fetch chat data on hover
-    onPreFetch();
-  };
 
   const handleRename = async () => {
     if (!renameValue.trim() || renameValue === chat.title) {
@@ -201,7 +202,7 @@ function ChatItem({
       }}
       transition={{ duration: duration.fast, ease: ease.out }}
       className="group relative list-none"
-      onMouseEnter={handleMouseEnter}
+      onMouseEnter={() => setShowActions(true)}
       onMouseLeave={() => setShowActions(false)}
       onTouchEnd={handleTouchEnd}
     >
@@ -209,7 +210,6 @@ function ChatItem({
       <Link
         href={`/chat/${chat.id}`}
         data-testid={`chat-link-${chat.id}`}
-        prefetch={true}
         onClick={onClick}
         className={`flex w-full items-center gap-2 rounded-xl px-3 py-3 sm:py-2.5 text-sm transition-[background-color,color,box-shadow,transform] active:scale-[0.98] ${
           isActive

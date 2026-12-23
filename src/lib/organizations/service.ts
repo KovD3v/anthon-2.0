@@ -109,7 +109,7 @@ export async function listOrganizations() {
     pendingOwnerEmail: string | null;
     ownerUser: { id: string; email: string | null } | null;
     contract: Prisma.OrganizationContractGetPayload<object> | null;
-    memberships: Array<{ id: string }>;
+    _count: { memberships: number };
     createdAt: Date;
     updatedAt: Date;
   }>;
@@ -122,9 +122,8 @@ export async function listOrganizations() {
         ownerUser: {
           select: { id: true, email: true },
         },
-        memberships: {
-          where: { status: "ACTIVE" },
-          select: { id: true },
+        _count: {
+          select: { memberships: { where: { status: "ACTIVE" } } },
         },
       },
     });
@@ -150,7 +149,7 @@ export async function listOrganizations() {
     pendingOwnerEmail: organization.pendingOwnerEmail,
     owner: organization.ownerUser,
     contract: organization.contract,
-    activeMembers: organization.memberships.length,
+    activeMembers: organization._count.memberships,
     createdAt: organization.createdAt,
     updatedAt: organization.updatedAt,
   }));

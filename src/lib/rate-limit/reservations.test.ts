@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   reservationAggregate: vi.fn(),
   reservationCreate: vi.fn(),
   reservationUpdate: vi.fn(),
+  reservationSettle: vi.fn(),
   dailyUsageFindUnique: vi.fn(),
   dailyUsageUpsert: vi.fn(),
   arbitrateTurn: vi.fn(),
@@ -23,6 +24,7 @@ const tx = {
     aggregate: mocks.reservationAggregate,
     create: mocks.reservationCreate,
     update: mocks.reservationUpdate,
+    updateManyAndReturn: mocks.reservationSettle,
   },
   dailyUsage: {
     findUnique: mocks.dailyUsageFindUnique,
@@ -183,6 +185,25 @@ function mockReconciledDecision(
   mocks.reservationFindUnique.mockResolvedValue(existing);
 }
 
+/** Applies writes to one stored row, honoring the guarded settle's filter. */
+function storeReservation(row: ReturnType<typeof reservation>) {
+  let current: Record<string, unknown> = { ...row };
+  mocks.reservationFindUnique.mockImplementation(async () => current);
+  mocks.reservationUpdate.mockImplementation(async ({ data }) => {
+    current = { ...current, ...data };
+    return current;
+  });
+  mocks.reservationSettle.mockImplementation(async ({ where, data }) => {
+    if (
+      Object.entries(where).some(([field, value]) => current[field] !== value)
+    ) {
+      return [];
+    }
+    current = { ...current, ...data };
+    return [current];
+  });
+}
+
 describe("AI usage reservations", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -253,6 +274,20 @@ describe("AI usage reservations", () => {
       retryable: true,
     });
     expect(mocks.queryRaw).toHaveBeenCalledTimes(4);
+  });
+
+  it("announces the user lock after taking it and before deciding", async () => {
+    const queriesAtLock: number[] = [];
+
+    await reserveAiUsage({
+      userId: "user-1",
+      requestKey: "message-1",
+      limits: finiteLimits,
+      onUserLocked: () => queriesAtLock.push(mocks.queryRaw.mock.calls.length),
+    });
+
+    expect(queriesAtLock).toEqual([1]);
+    expect(mocks.queryRaw).toHaveBeenCalledTimes(2);
   });
 
   it("uses one decision query after the user lock for a fresh reservation", async () => {
@@ -722,7 +757,7 @@ describe("AI usage reservations", () => {
   });
 
   it("fences reconciliation by the current claim token", async () => {
-    mocks.reservationFindUnique.mockResolvedValue(reservation());
+    storeReservation(reservation());
 
     await expect(
       reconcileAiUsageInTransaction(tx as never, {
@@ -736,13 +771,44 @@ describe("AI usage reservations", () => {
     expect(mocks.reservationUpdate).not.toHaveBeenCalled();
   });
 
+  it("locks the user, then settles and charges without re-reading the claim", async () => {
+    storeReservation(reservation());
+
+    await expect(
+      reconcileAiUsageInTransaction(tx as never, {
+        reservationId: "reservation-1",
+        claimToken: "claim-current",
+        userId: "user-1",
+        metrics,
+      }),
+    ).resolves.toEqual({ charged: true });
+
+    const order = (mock: { mock: { invocationCallOrder: number[] } }) =>
+      mock.mock.invocationCallOrder[0] ?? 0;
+    expect(order(mocks.queryRaw)).toBeLessThan(order(mocks.reservationSettle));
+    expect(order(mocks.reservationSettle)).toBeLessThan(
+      order(mocks.dailyUsageUpsert),
+    );
+    expect(mocks.reservationFindUnique).not.toHaveBeenCalled();
+  });
+
+  it("does not charge a released reservation", async () => {
+    storeReservation({ ...reservation(), status: "RELEASED" as never });
+
+    await expect(
+      reconcileAiUsageInTransaction(tx as never, {
+        reservationId: "reservation-1",
+        claimToken: "claim-current",
+        userId: "user-1",
+        metrics,
+        allowAlreadyReconciled: true,
+      }),
+    ).rejects.toThrow("Usage reservation is released");
+    expect(mocks.dailyUsageUpsert).not.toHaveBeenCalled();
+  });
+
   it("charges exactly once when an already-reconciled result is attached", async () => {
-    let current = reservation();
-    mocks.reservationFindUnique.mockImplementation(() => current);
-    mocks.reservationUpdate.mockImplementation(({ data }) => {
-      current = { ...current, ...data };
-      return current;
-    });
+    storeReservation(reservation());
 
     await expect(
       reconcileAiUsageInTransaction(tx as never, {
@@ -776,12 +842,7 @@ describe("AI usage reservations", () => {
   });
 
   it("stores bounded recovery and never charges the retry twice", async () => {
-    let current = reservation();
-    mocks.reservationFindUnique.mockImplementation(() => current);
-    mocks.reservationUpdate.mockImplementation(({ data }) => {
-      current = { ...current, ...data };
-      return current;
-    });
+    storeReservation(reservation());
     const longText = "x".repeat(140 * 1024);
     const capabilityDecision = {
       rag: true,
@@ -871,8 +932,8 @@ describe("AI usage reservations", () => {
         outcome: "recovered",
         reservationId: "reservation-1",
         claimToken: "claim-current",
-        recoveryText: current.recoveryText,
-        recoveryMetrics: current.recoveryMetrics,
+        recoveryText: persisted.recoveryText,
+        recoveryMetrics: persisted.recoveryMetrics,
       }),
     );
     const recovered = await reserveAiUsage({

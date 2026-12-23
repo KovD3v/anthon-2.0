@@ -7,7 +7,8 @@ import { clerkClient } from "@clerk/nextjs/server";
 import { waitUntil } from "@vercel/functions";
 import { unstable_cache } from "next/cache";
 import { unstable_rethrow } from "next/navigation";
-import type { UserRole } from "@/generated/prisma";
+import { cache } from "react";
+import type { SubscriptionStatus, UserRole } from "@/generated/prisma";
 import { resolveAuthenticatedClerkId } from "@/lib/auth-identity";
 import { prisma } from "@/lib/db";
 import { isE2ERuntimeEnabled } from "@/lib/e2e-runtime";
@@ -81,8 +82,9 @@ const getCachedUserByClerkId = unstable_cache(
  * PERFORMANCE: This function is optimized to avoid slow Clerk API calls.
  * Profile syncing is now done asynchronously in the background.
  * User lookups are cached for 60 seconds to reduce database queries.
+ * React cache shares one lookup between the layout and page of a render.
  */
-export async function getAuthUser(): Promise<AuthResult> {
+export const getAuthUser = cache(async (): Promise<AuthResult> => {
   try {
     const clerkId = await resolveAuthenticatedClerkId();
 
@@ -182,7 +184,7 @@ export async function getAuthUser(): Promise<AuthResult> {
     });
     return { user: null, error: "Authentication error" };
   }
-}
+});
 
 /**
  * Sync missing user data from Clerk asynchronously.
@@ -256,19 +258,51 @@ async function syncUserFromClerk(
   }
 }
 
-/**
- * Get the full user record with all relations.
- */
-export async function getFullUser(userId: string) {
-  return prisma.user.findUnique({
-    where: { id: userId },
-    include: {
-      profile: true,
-      preferences: true,
-      subscription: true,
-    },
-  });
+interface UserAccountRow {
+  clerkId: string | null;
+  role: UserRole;
+  isGuest: boolean;
+  billingSyncedAt: Date | null;
+  subscriptionStatus: SubscriptionStatus | null;
+  planId: string | null;
 }
+
+/**
+ * Current account state, read again on every call. One statement: with two, a
+ * billing sync that commits between them would pair its new `billingSyncedAt`
+ * with the old subscription. Raw SQL bypasses the soft-delete extension, so its
+ * filter is explicit.
+ */
+export async function readUserAccount(userId: string) {
+  const [row] = await prisma.$queryRaw<UserAccountRow[]>`
+    SELECT
+      u."clerkId",
+      u.role::text AS role,
+      u."isGuest",
+      u."billingSyncedAt",
+      s.status::text AS "subscriptionStatus",
+      s."planId"
+    FROM "User" u
+    LEFT JOIN "Subscription" s ON s."userId" = u.id
+    WHERE u.id = ${userId}
+      AND u."deletedAt" IS NULL
+  `;
+  if (!row) return null;
+
+  const { subscriptionStatus, planId, ...user } = row;
+  return {
+    ...user,
+    subscription: subscriptionStatus
+      ? { status: subscriptionStatus, planId }
+      : null,
+  };
+}
+
+/**
+ * Current account state, read fresh on every request and shared between the
+ * layout and page of one render.
+ */
+export const getUserAccount = cache(readUserAccount);
 
 /**
  * Check if user is an admin (ADMIN or SUPER_ADMIN).

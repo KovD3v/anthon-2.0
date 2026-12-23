@@ -26,14 +26,14 @@ interface SearchResult {
 }
 
 interface SearchDialogProps {
-  isOpen: boolean;
-  onClose: () => void;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   onResultNavigation?: () => void;
 }
 
 export function SearchDialog({
-  isOpen,
-  onClose,
+  open,
+  onOpenChange,
   onResultNavigation,
 }: SearchDialogProps) {
   const shouldReduceMotion = useReducedMotion();
@@ -84,16 +84,11 @@ export function SearchDialog({
   function handleResultClick(result: SearchResult) {
     router.push(`/chat/${result.chatId}`);
     onResultNavigation?.();
-    onClose();
+    onOpenChange(false);
   }
 
   return (
-    <Dialog
-      open={isOpen}
-      onOpenChange={(open) => {
-        if (!open) onClose();
-      }}
-    >
+    <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         showCloseButton={false}
         className="top-1/4 w-[calc(100%-2rem)] max-w-xl translate-y-0 gap-0 overflow-hidden rounded-2xl border-border/70 p-0 dark:border-white/10"
@@ -135,7 +130,7 @@ export function SearchDialog({
             variant="ghost"
             size="icon"
             className="h-8 w-8 shrink-0"
-            onClick={onClose}
+            onClick={() => onOpenChange(false)}
             aria-label="Chiudi ricerca"
           >
             <X className="h-4 w-4" />

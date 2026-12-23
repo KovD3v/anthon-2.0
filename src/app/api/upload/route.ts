@@ -152,27 +152,26 @@ export async function POST(request: Request) {
       );
     }
 
-    // 5. Optional: Verify chat ownership if chatId is provided
+    // 5. Read the chat (when chatId is provided) and the billing state together.
     const chatId = formData.get("chatId") as string | null;
-    if (chatId) {
-      const chat = await prisma.chat.findFirst({
-        where: { id: chatId, userId: user.id },
-      });
-
-      if (!chat) {
-        return Response.json(
-          { error: "Chat not found or access denied" },
-          { status: 404 },
-        );
-      }
+    const [chat, fullUser] = await Promise.all([
+      chatId
+        ? prisma.chat.findFirst({ where: { id: chatId, userId: user.id } })
+        : null,
+      prisma.user.findUnique({
+        where: { id: user.id },
+        include: { subscription: true },
+      }),
+    ]);
+    if (chatId && !chat) {
+      return Response.json(
+        { error: "Chat not found or access denied" },
+        { status: 404 },
+      );
     }
 
     // 6. Resolve the winning personal/organization policy and atomically
     // reserve this exact object and byte count before external storage work.
-    const fullUser = await prisma.user.findUnique({
-      where: { id: user.id },
-      include: { subscription: true },
-    });
     if (!fullUser) {
       return Response.json({ error: "Unauthorized" }, { status: 401 });
     }

@@ -4,6 +4,8 @@ const mocks = vi.hoisted(() => ({
   cookies: vi.fn(),
   userFindFirst: vi.fn(),
   userCreate: vi.fn(),
+  subscriptionFindFirst: vi.fn(),
+  connection: vi.fn(),
   chatCreate: vi.fn(),
   cookieGet: vi.fn(),
   cookieSet: vi.fn(),
@@ -17,12 +19,15 @@ vi.mock("next/headers", () => ({
   cookies: mocks.cookies,
 }));
 
+vi.mock("next/server", () => ({ connection: mocks.connection }));
+
 vi.mock("@/lib/db", () => ({
   prisma: {
     user: {
       findFirst: mocks.userFindFirst,
       create: mocks.userCreate,
     },
+    subscription: { findFirst: mocks.subscriptionFindFirst },
     chat: {
       create: mocks.chatCreate,
     },
@@ -44,6 +49,7 @@ import {
   authenticateGuest,
   clearGuestCookie,
   createGuestChatForSession,
+  getGuestForRender,
   getGuestTokenFromCookies,
   hashGuestToken,
 } from "./guest-auth";
@@ -53,6 +59,9 @@ describe("lib/guest-auth", () => {
     mocks.cookies.mockReset();
     mocks.userFindFirst.mockReset();
     mocks.userCreate.mockReset();
+    mocks.subscriptionFindFirst.mockReset();
+    mocks.subscriptionFindFirst.mockResolvedValue(null);
+    mocks.connection.mockReset();
     mocks.chatCreate.mockReset();
     mocks.cookieGet.mockReset();
     mocks.cookieSet.mockReset();
@@ -112,7 +121,6 @@ describe("lib/guest-auth", () => {
       id: "guest-1",
       isGuest: true,
       role: "USER",
-      subscription: null,
     });
 
     const result = await authenticateGuest(
@@ -135,6 +143,76 @@ describe("lib/guest-auth", () => {
       "Guest Auth: Lookup existing guest user",
       expect.any(Function),
     );
+  });
+
+  it("authenticateGuest reads the guest and its subscription for the same active token", async () => {
+    mocks.cookieGet.mockReturnValue({ value: "existing-token" });
+    mocks.userFindFirst.mockResolvedValue({
+      id: "guest-1",
+      isGuest: true,
+      role: "USER",
+    });
+    mocks.subscriptionFindFirst.mockResolvedValue({
+      status: "TRIAL",
+      planId: "basic",
+    });
+
+    const result = await authenticateGuest(
+      new Request("http://localhost/api/guest/chat"),
+    );
+
+    const activeGuest = {
+      isGuest: true,
+      guestTokenHash: hashGuestToken("existing-token"),
+      guestConvertedAt: null,
+    };
+    expect(mocks.userFindFirst).toHaveBeenCalledWith({
+      where: activeGuest,
+      select: { id: true, isGuest: true, role: true },
+    });
+    expect(mocks.subscriptionFindFirst).toHaveBeenCalledWith({
+      where: { user: activeGuest },
+      select: { status: true, planId: true },
+    });
+    expect(result.user.subscription).toEqual({
+      status: "TRIAL",
+      planId: "basic",
+    });
+  });
+
+  it("getGuestForRender does not reach the database without a cookie", async () => {
+    mocks.cookieGet.mockReturnValue(undefined);
+
+    await expect(getGuestForRender()).resolves.toBeNull();
+    expect(mocks.connection).not.toHaveBeenCalled();
+    expect(mocks.userFindFirst).not.toHaveBeenCalled();
+  });
+
+  it("getGuestForRender waits for a real request before querying", async () => {
+    mocks.cookieGet.mockReturnValue({ value: "existing-token" });
+    mocks.userFindFirst.mockResolvedValue({ id: "guest-1", role: "USER" });
+    let resolveConnection: () => void = () => undefined;
+    mocks.connection.mockReturnValue(
+      new Promise<void>((resolve) => {
+        resolveConnection = resolve;
+      }),
+    );
+
+    const pending = getGuestForRender();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(mocks.connection).toHaveBeenCalledOnce();
+    expect(mocks.userFindFirst).not.toHaveBeenCalled();
+
+    resolveConnection();
+    await expect(pending).resolves.toEqual({ id: "guest-1", role: "USER" });
+    expect(mocks.userFindFirst).toHaveBeenCalledWith({
+      where: {
+        isGuest: true,
+        guestTokenHash: hashGuestToken("existing-token"),
+        guestConvertedAt: null,
+      },
+      select: { id: true, role: true },
+    });
   });
 
   it("authenticateGuest creates user and sets cookie when no token exists", async () => {
@@ -263,7 +341,6 @@ describe("lib/guest-auth", () => {
       id: "guest-1",
       isGuest: true,
       role: "USER",
-      subscription: null,
     });
     mocks.chatCreate.mockResolvedValue({
       id: "chat-existing",

@@ -211,6 +211,102 @@
     animation: auth-step-in 200ms cubic-bezier(0.23, 1, 0.32, 1);
   }
 
+  /* Entrances run from the static HTML, so content never waits for hydration.
+     They start at 0.01 because browsers ignore opacity 0 content when they
+     record the first and largest paint. Durations match src/lib/motion.ts. */
+  @keyframes enter-fade {
+    from {
+      opacity: 0.01;
+    }
+  }
+
+  @keyframes enter-up {
+    from {
+      opacity: 0.01;
+      transform: translateY(12px);
+    }
+  }
+
+  @keyframes enter-scale {
+    from {
+      opacity: 0.01;
+      transform: scale(0.95);
+    }
+  }
+
+  @keyframes enter-sweep {
+    from {
+      transform: scaleX(0);
+    }
+  }
+
+  .enter-fade,
+  .enter-up,
+  .enter-scale,
+  .enter-sweep {
+    animation: enter-fade 250ms cubic-bezier(0.23, 1, 0.32, 1) backwards;
+  }
+
+  .enter-up {
+    animation-name: enter-up;
+  }
+
+  .enter-scale {
+    animation-name: enter-scale;
+  }
+
+  .enter-sweep {
+    animation-name: enter-sweep;
+  }
+
+  /* Scroll reveals (components/ui/reveal.tsx). */
+  .reveal[data-reveal="hidden"],
+  [data-reveal="hidden"] .reveal-item {
+    opacity: 0;
+  }
+
+  .reveal-up[data-reveal="shown"],
+  [data-reveal="shown"] .reveal-item {
+    animation: enter-up 250ms cubic-bezier(0.23, 1, 0.32, 1) backwards;
+  }
+
+  .reveal-scale[data-reveal="shown"] {
+    animation: enter-scale 250ms cubic-bezier(0.23, 1, 0.32, 1) backwards;
+  }
+
+  @media (hover: hover) and (prefers-reduced-motion: no-preference) {
+    .hover-lift {
+      transition: translate 250ms cubic-bezier(0.23, 1, 0.32, 1);
+    }
+
+    .hover-lift:hover {
+      translate: 0 -4px;
+    }
+  }
+
+  .mobile-menu {
+    grid-template-rows: 1fr;
+    margin-top: 8px;
+    transition:
+      grid-template-rows 250ms cubic-bezier(0.77, 0, 0.175, 1),
+      margin-top 250ms cubic-bezier(0.77, 0, 0.175, 1),
+      opacity 250ms cubic-bezier(0.77, 0, 0.175, 1);
+  }
+
+  @starting-style {
+    .mobile-menu {
+      grid-template-rows: 0fr;
+      margin-top: 0;
+      opacity: 0;
+    }
+  }
+
+  .mobile-menu[data-closing="true"] {
+    grid-template-rows: 0fr;
+    margin-top: 0;
+    opacity: 0;
+  }
+
   @keyframes scenario-progress {
     from {
       transform: scaleX(0);
@@ -276,8 +372,20 @@
 
   /* Movement is disabled at the component level so brief opacity and color
      transitions can continue to communicate state changes. */
-  .auth-step {
+  .auth-step,
+  .enter-sweep {
     animation: none;
+  }
+
+  .enter-up,
+  .enter-scale,
+  .reveal[data-reveal="shown"],
+  [data-reveal="shown"] .reveal-item {
+    animation-name: enter-fade;
+  }
+
+  .mobile-menu {
+    transition-property: opacity;
   }
 }
 

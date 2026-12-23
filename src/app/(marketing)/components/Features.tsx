@@ -1,8 +1,5 @@
-"use client";
-
-import { m } from "framer-motion";
 import { Activity, BarChart3, Brain, Shield, Target, Zap } from "lucide-react";
-import { defaultTransition, fadeUp, staggerContainer } from "@/lib/motion";
+import { Reveal } from "@/components/ui/reveal";
 
 const features = [
   {
@@ -57,42 +54,30 @@ export function Features() {
     >
       <div className="container mx-auto px-4 md:px-6">
         <div className="mb-12 max-w-3xl">
-          <m.h2
-            variants={fadeUp}
-            initial="hidden"
-            whileInView="show"
-            viewport={{ once: true }}
-            transition={defaultTransition}
+          <Reveal
+            as="h2"
+            variant="up"
             className="font-display text-4xl font-bold uppercase leading-none tracking-tight sm:text-5xl"
           >
             La preparazione mentale entra in campo con te
-          </m.h2>
-          <m.p
-            variants={fadeUp}
-            initial="hidden"
-            whileInView="show"
-            viewport={{ once: true }}
-            transition={{ ...defaultTransition, delay: 0.1 }}
+          </Reveal>
+          <Reveal
+            as="p"
+            variant="up"
+            style={{ animationDelay: "100ms" }}
             className="mt-5 max-w-2xl text-lg leading-relaxed text-muted-foreground"
           >
             Preparati prima della gara, ritrova il ritmo nei momenti difficili e
             guarda cosa cambia nel tempo.
-          </m.p>
+          </Reveal>
         </div>
 
-        <m.div
-          variants={staggerContainer(0.08)}
-          initial="hidden"
-          whileInView="show"
-          viewport={{ once: true }}
-          className="mx-auto grid max-w-5xl grid-cols-1 gap-3 md:grid-cols-2"
-        >
-          {features.map((feature) => (
-            <m.div
+        <Reveal className="mx-auto grid max-w-5xl grid-cols-1 gap-3 md:grid-cols-2">
+          {features.map((feature, index) => (
+            <div
               key={feature.id}
-              variants={fadeUp}
-              transition={defaultTransition}
-              whileHover={{ y: -4 }}
+              style={{ animationDelay: `${index * 80}ms` }}
+              className="reveal-item hover-lift"
             >
               <article className="group flex h-full min-h-72 flex-col justify-between rounded-2xl border border-border bg-background p-6 transition-[background-color,border-color] duration-300 hover:border-brand-yellow/70 hover:bg-brand-yellow/5 sm:p-8">
                 <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-border bg-card transition-[background-color,border-color,transform] duration-300 [@media(hover:hover)_and_(pointer:fine)_and_(prefers-reduced-motion:no-preference)]:group-hover:rotate-[-3deg] group-hover:border-brand-yellow group-hover:bg-brand-yellow motion-reduce:transition-[background-color,border-color]">
@@ -107,9 +92,9 @@ export function Features() {
                   </p>
                 </div>
               </article>
-            </m.div>
+            </div>
           ))}
-        </m.div>
+        </Reveal>
       </div>
     </section>
   );

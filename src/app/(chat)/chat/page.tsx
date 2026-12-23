@@ -10,8 +10,8 @@ import {
 } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { PageWrapper } from "@/components/ui/page-wrapper";
 import { useConfirm } from "@/hooks/use-confirm";
 import {
@@ -22,8 +22,13 @@ import {
   saveRoutineOutcome,
 } from "@/lib/coaching/routine-client";
 import { ChatInput } from "../components/ChatInput";
-import { RoutineCheckInForm } from "../components/RoutineCheckInForm";
+import { DeferredConfirmDialog } from "../components/deferred-dialogs";
+import { deferModule, useDeferredModule } from "../lib/deferred-module";
 import { useChatContext } from "./layout-client";
+
+const routineCheckInForm = deferModule(
+  () => import("../components/RoutineCheckInForm"),
+);
 
 const starterPrompts = [
   {
@@ -234,6 +239,16 @@ export default function ChatPage() {
     landingCheckInRequest?.navigationEpoch === chatNavigationEpoch
       ? returningPendingCheckInRoutine
       : null;
+  const checkIn = useDeferredModule(
+    routineCheckInForm,
+    landingCheckInRoutine !== null,
+    () => {
+      // Close the request, so that the next click starts a new one.
+      setLandingCheckInRequest(null);
+      router.replace("/chat");
+      toast.error("Connessione non disponibile. Controlla la rete e riprova.");
+    },
+  );
   const hasReturningPath =
     mostRecentChat !== null || returningActiveRoutine !== null;
 
@@ -264,7 +279,7 @@ export default function ChatPage() {
               </p>
             </div>
 
-            {landingCheckInRoutine && (
+            {landingCheckInRoutine && checkIn && (
               <section className="mb-6 rounded-2xl border border-primary/30 bg-primary/5 p-5 text-left shadow-sm">
                 <p className="font-mono text-[0.65rem] uppercase tracking-[0.18em] text-primary">
                   Check-in routine
@@ -272,7 +287,7 @@ export default function ChatPage() {
                 <h2 className="font-display mt-2 text-2xl font-bold uppercase leading-none">
                   {landingCheckInRoutine.proposal.title}
                 </h2>
-                <RoutineCheckInForm
+                <checkIn.RoutineCheckInForm
                   routine={landingCheckInRoutine}
                   onCreateAttempt={handleCreateRoutineAttempt}
                   onSaveOutcome={handleSaveRoutineOutcome}
@@ -405,7 +420,7 @@ export default function ChatPage() {
           isCreatingChat ? "Apertura della conversazione…" : undefined
         }
       />
-      <ConfirmDialog
+      <DeferredConfirmDialog
         open={isOpen}
         onOpenChange={(open) => {
           if (open) {

@@ -101,6 +101,27 @@ async function repairLegacyWebThread({
   });
 }
 
+const threadSelect = {
+  id: true,
+  userId: true,
+  channel: true,
+  chatId: true,
+} as const;
+
+/** Read-only counterpart of ensureConversationThread for a known thread. */
+export async function findConversationThread({
+  userId,
+  channel,
+  externalThreadId,
+}: Omit<ConversationThreadInput, "chatId">) {
+  return prisma.conversationThread.findUnique({
+    where: {
+      userId_channel_externalThreadId: { userId, channel, externalThreadId },
+    },
+    select: threadSelect,
+  });
+}
+
 /**
  * Resolves the durable, channel-local scope for raw conversational history.
  * Persistent profile and memory remain deliberately user-scoped elsewhere.
@@ -127,7 +148,7 @@ export async function ensureConversationThread({
         externalThreadId,
         ...(chatId ? { chatId } : {}),
       },
-      select: { id: true, userId: true, channel: true, chatId: true },
+      select: threadSelect,
     });
   } catch (error) {
     // Guest conversion normally moves the thread owner atomically. The only

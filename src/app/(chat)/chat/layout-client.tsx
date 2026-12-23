@@ -6,6 +6,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
   createContext,
+  startTransition,
   useCallback,
   useContext,
   useEffect,
@@ -16,22 +17,14 @@ import {
 } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { ConfirmDialog } from "@/components/ui/confirm-dialog";
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetTitle,
-} from "@/components/ui/sheet";
 import { useConfirm } from "@/hooks/use-confirm";
 import { useKeyboardShortcut } from "@/hooks/useKeyboardShortcut";
 import { normalizeChatIcon } from "@/lib/chat-icons";
 import { reportClientError } from "@/lib/client-error-reporting";
 import type { RoutineCardData } from "@/lib/coaching/routine";
-import {
-  buildRoutineChatPrompt,
-  type PendingRoutineChatContext,
-  type RoutineChatMode,
+import type {
+  PendingRoutineChatContext,
+  RoutineChatMode,
 } from "@/lib/coaching/routine-chat";
 import {
   fetchActiveRoutineForReturn,
@@ -42,11 +35,18 @@ import { installDocumentScrollLock } from "@/lib/document-scroll-lock";
 import { installChatViewportSizing } from "@/lib/visual-viewport";
 import type { AttachmentData, Chat, ChatData, UsageData } from "@/types/chat";
 import { ChatList } from "../../(chat)/components/ChatList";
+import "../../(chat)/components/deferred-modules";
+import {
+  DeferredConfirmDialog,
+  DeferredMobileSidebarSheet,
+  DeferredSearchDialog,
+} from "../../(chat)/components/deferred-dialogs";
 import { RoutineSidebarShelf } from "../../(chat)/components/RoutineSidebarShelf";
-import { SearchDialog } from "../../(chat)/components/SearchDialog";
 import { SidebarBottom } from "../../(chat)/components/SidebarBottom";
 import { SidebarHeader } from "../../(chat)/components/SidebarHeader";
 import { UsageBanner } from "../../(chat)/components/UsageBanner";
+import { usePreloadDeferredModules } from "../../(chat)/lib/deferred-module";
+import "../../(chat)/lib/retained-html";
 
 // -----------------------------------------------------
 // Types
@@ -54,6 +54,8 @@ import { UsageBanner } from "../../(chat)/components/UsageBanner";
 
 interface CreateChatOptions {
   initialMessage?: string;
+  /** For a message whose code is deferred. Loaded while the chat is created. */
+  loadInitialMessage?: () => Promise<string>;
   initialAttachments?: AttachmentData[];
   routineContext?: PendingRoutineChatContext;
   title?: string;
@@ -157,7 +159,6 @@ interface ChatContextType {
   ) => Promise<string | null>;
   deleteChat: (id: string) => Promise<boolean>;
   refreshChats: () => Promise<void>;
-  preFetchChat: (id: string) => Promise<void>;
   getCachedChat: (id: string) => ChatData | null;
   navigateToChat: (id: string) => void;
   renameChat: (id: string, newTitle: string) => Promise<boolean>;
@@ -206,6 +207,16 @@ const emptyRoutineCollection: RoutineCollectionState = {
 };
 
 const ChatContext = createContext<ChatContextType | null>(null);
+
+function withKnownIcons(chats: unknown): Chat[] {
+  if (!Array.isArray(chats)) return [];
+  return chats.map((chat: Chat) => ({
+    ...chat,
+    icon: normalizeChatIcon(chat.icon),
+  }));
+}
+
+const loadRoutineChat = () => import("@/lib/coaching/routine-chat");
 
 export function useChatContext() {
   const context = useContext(ChatContext);
@@ -306,6 +317,7 @@ function MobileLandingSidebarTrigger({
 interface SidebarContentsProps {
   chats: Chat[];
   isLoading: boolean;
+  isAwaitingChats: boolean;
   isCreatingChat: boolean;
   currentChatId: string | null;
   deletingChatId: string | null;
@@ -314,7 +326,6 @@ interface SidebarContentsProps {
   onCreate: (options?: CreateChatOptions) => Promise<string | null>;
   onSearch?: () => void;
   onRename: (id: string, newTitle: string) => Promise<boolean>;
-  onPreFetch: (id: string) => void;
   onClose: () => void;
   isGuest: boolean;
   routineCollection: RoutineCollectionState;
@@ -322,11 +333,13 @@ interface SidebarContentsProps {
   isRoutineCollectionLoading: boolean;
   routinesEnabled: boolean;
   onRetryRoutineCollection: () => void;
+  onOpenRoutines?: () => void;
 }
 
 function SidebarContents({
   chats,
   isLoading,
+  isAwaitingChats,
   isCreatingChat,
   currentChatId,
   deletingChatId,
@@ -335,7 +348,6 @@ function SidebarContents({
   onCreate,
   onSearch,
   onRename,
-  onPreFetch,
   onClose,
   isGuest,
   routineCollection,
@@ -343,6 +355,7 @@ function SidebarContents({
   isRoutineCollectionLoading,
   routinesEnabled,
   onRetryRoutineCollection,
+  onOpenRoutines,
 }: SidebarContentsProps) {
   return (
     <div className="flex h-full w-72 flex-col pt-[env(safe-area-inset-top)]">
@@ -356,6 +369,7 @@ function SidebarContents({
         <ChatList
           chats={chats}
           isLoading={isLoading}
+          isAwaitingChats={isAwaitingChats}
           isCreatingChat={isCreatingChat}
           currentChatId={currentChatId}
           deletingChatId={deletingChatId}
@@ -363,7 +377,6 @@ function SidebarContents({
           onSelect={onSelect}
           onCreate={onCreate}
           onRename={onRename}
-          onPreFetch={onPreFetch}
         />
       </div>
       {!isGuest &&
@@ -374,6 +387,7 @@ function SidebarContents({
           isLoading={isRoutineCollectionLoading}
           error={routineCollectionError}
           onRetry={onRetryRoutineCollection}
+          onNavigate={onOpenRoutines}
         />
       ) : null}
       <div className="shrink-0" data-testid="sidebar-profile">
@@ -408,15 +422,18 @@ export function LayoutClient({
   isGuest: boolean;
   sidebarSlot?: React.ReactNode;
 }) {
+  usePreloadDeferredModules();
   const { user } = useUser();
   const router = useRouter();
   const pathname = usePathname();
+  // The conversation often hydrates after this shell. Until then an urgent change
+  // of the chat context makes React replace its server HTML with the loading
+  // skeleton, so what changes the context without the visitor's action does so
+  // in a transition.
   const [chats, setChats] = useState<Chat[]>(() =>
-    initialChats.map((chat) => ({
-      ...chat,
-      icon: normalizeChatIcon(chat.icon),
-    })),
+    withKnownIcons(initialChats),
   );
+  const [hasSidebarData, setHasSidebarData] = useState(false);
   const [activeRoutine, setActiveRoutine] = useState<RoutineCardData | null>(
     initialActiveRoutine,
   );
@@ -434,8 +451,9 @@ export function LayoutClient({
   const [routineCollectionError, setRoutineCollectionError] = useState<
     string | null
   >(null);
-  const [isRoutineCollectionLoading, setIsRoutineCollectionLoading] =
-    useState(false);
+  const [isRoutineCollectionLoading, setIsRoutineCollectionLoading] = useState(
+    !isGuest,
+  );
   const [
     routineCollectionLoadingMoreStatus,
     setRoutineCollectionLoadingMoreStatus,
@@ -453,7 +471,6 @@ export function LayoutClient({
     isCreateChatRequestPending || isCreateChatNavigationPending;
   const isMobileSidebarViewport = useIsMobileSidebarViewport();
   const isMobileSidebarViewportRef = useRef(isMobileSidebarViewport);
-  isMobileSidebarViewportRef.current = isMobileSidebarViewport;
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [isDesktopSidebarOpen, setIsDesktopSidebarOpen] = useState(true);
   const sidebarReturnFocusRef = useRef<HTMLElement | null>(null);
@@ -487,6 +504,7 @@ export function LayoutClient({
   }, [isDesktopSidebarOpen, isMobileSidebarViewport]);
 
   useEffect(() => {
+    isMobileSidebarViewportRef.current = isMobileSidebarViewport;
     if (!isMobileSidebarViewport) {
       setIsMobileSidebarOpen(false);
     }
@@ -515,7 +533,7 @@ export function LayoutClient({
         }
       : null;
   const openSidebar = useCallback(() => {
-    if (isMobileSidebarViewport) {
+    if (isMobileSidebarViewportRef.current) {
       sidebarReturnFocusRef.current =
         document.activeElement instanceof HTMLElement
           ? document.activeElement
@@ -524,17 +542,12 @@ export function LayoutClient({
       return;
     }
     setIsDesktopSidebarOpen(true);
-  }, [isMobileSidebarViewport]);
+  }, []);
 
   // Sync state with initial data on change (HMR support)
   useEffect(() => {
     if (sidebarHydratedRef.current) return;
-    setChats(
-      initialChats.map((chat) => ({
-        ...chat,
-        icon: normalizeChatIcon(chat.icon),
-      })),
-    );
+    startTransition(() => setChats(withKnownIcons(initialChats)));
   }, [initialChats]);
 
   useEffect(() => {
@@ -560,17 +573,15 @@ export function LayoutClient({
 
   const hydrateSidebarData = useCallback((data: ChatSidebarHydrationData) => {
     sidebarHydratedRef.current = true;
-    setChats(
-      data.chats.map((chat) => ({
-        ...chat,
-        icon: normalizeChatIcon(chat.icon),
-      })),
-    );
-    setUsageData(data.usageData);
-    setCoachingGoal(data.coachingGoal);
     activeRoutineRefreshIdRef.current += 1;
-    setActiveRoutine(data.activeRoutine);
-    setRoutinesEnabled(data.routinesEnabled);
+    startTransition(() => {
+      setHasSidebarData(true);
+      setChats(withKnownIcons(data.chats));
+      setUsageData(data.usageData);
+      setCoachingGoal(data.coachingGoal);
+      setActiveRoutine(data.activeRoutine);
+      setRoutinesEnabled(data.routinesEnabled);
+    });
   }, []);
 
   const applyRoutineCollection = useCallback(
@@ -590,9 +601,11 @@ export function LayoutClient({
     const refreshId = routineCollectionRefreshIdRef.current + 1;
     routineCollectionRefreshIdRef.current = refreshId;
     routineCollectionPageLoadingRef.current = null;
-    setIsRoutineCollectionLoading(true);
-    setRoutineCollectionLoadingMoreStatus(null);
-    setRoutineCollectionError(null);
+    startTransition(() => {
+      setIsRoutineCollectionLoading(true);
+      setRoutineCollectionLoadingMoreStatus(null);
+      setRoutineCollectionError(null);
+    });
 
     try {
       const [active, archived] = await Promise.all([
@@ -605,14 +618,18 @@ export function LayoutClient({
         archived: { total: archived.total, nextCursor: archived.nextCursor },
       };
       if (routineCollectionRefreshIdRef.current === refreshId) {
-        applyRoutineCollection(() => collection);
-        setIsRoutineCollectionLoading(false);
+        startTransition(() => {
+          applyRoutineCollection(() => collection);
+          setIsRoutineCollectionLoading(false);
+        });
       }
       return collection;
     } catch {
       if (routineCollectionRefreshIdRef.current === refreshId) {
-        setRoutineCollectionError("Routine non disponibili");
-        setIsRoutineCollectionLoading(false);
+        startTransition(() => {
+          setRoutineCollectionError("Routine non disponibili");
+          setIsRoutineCollectionLoading(false);
+        });
       }
       return emptyRoutineCollection;
     }
@@ -678,11 +695,10 @@ export function LayoutClient({
         if (routineCollectionRefreshIdRef.current === refreshId) {
           setRoutineCollectionError("Routine non disponibili");
         }
-      } finally {
-        if (routineCollectionRefreshIdRef.current === refreshId) {
-          routineCollectionPageLoadingRef.current = null;
-          setRoutineCollectionLoadingMoreStatus(null);
-        }
+      }
+      if (routineCollectionRefreshIdRef.current === refreshId) {
+        routineCollectionPageLoadingRef.current = null;
+        setRoutineCollectionLoadingMoreStatus(null);
       }
     },
     [applyRoutineCollection, isGuest],
@@ -732,17 +748,14 @@ export function LayoutClient({
     return routine;
   }, [isGuest, refreshRoutineCollection]);
 
-  const navigateToRoutine = useCallback(
-    (routine: RoutineCardData) => {
-      if (isMobileSidebarViewport) {
-        setIsMobileSidebarOpen(false);
-      }
-      startChatNavigation(() => {
-        router.push(getRoutineCheckInHref(routine), { scroll: false });
-      });
-    },
-    [isMobileSidebarViewport, router],
-  );
+  const navigateToRoutine = (routine: RoutineCardData) => {
+    if (isMobileSidebarViewportRef.current) {
+      setIsMobileSidebarOpen(false);
+    }
+    startChatNavigation(() => {
+      router.push(getRoutineCheckInHref(routine), { scroll: false });
+    });
+  };
 
   const openRoutineCheckIn = navigateToRoutine;
 
@@ -766,7 +779,7 @@ export function LayoutClient({
         }
         const data = (await res.json()) as UsageData;
         if (!cancelled) {
-          setUsageData(data);
+          startTransition(() => setUsageData(data));
         }
       } catch (error) {
         reportClientError(error, { source: "chat.refresh_usage" });
@@ -794,14 +807,6 @@ export function LayoutClient({
   }, [isGuest]);
 
   // Keyboard shortcuts
-  useKeyboardShortcut({
-    key: "n",
-    modifiers: ["meta"],
-    callback: () => {
-      createChat();
-    },
-  });
-
   useKeyboardShortcut({
     key: "/",
     modifiers: ["meta"],
@@ -831,7 +836,6 @@ export function LayoutClient({
 
   // Chat data cache for avoiding redundant API calls
   const chatCacheRef = useRef<Map<string, ChatData>>(new Map());
-  const preFetchingIdsRef = useRef<Set<string>>(new Set());
   const createChatPromiseRef = useRef<Promise<string | null> | null>(null);
   const pendingInitialMessagesRef = useRef<Map<string, string>>(new Map());
   const pendingInitialAttachmentsRef = useRef<Map<string, AttachmentData[]>>(
@@ -841,7 +845,6 @@ export function LayoutClient({
     Map<string, PendingRoutineChatContext>
   >(new Map());
   const chatViewportRef = useRef<HTMLDivElement>(null);
-  const MAX_CACHE_SIZE = 20;
 
   // Get current chat ID from pathname
   const currentChatId = pathname?.split("/chat/")?.[1] || null;
@@ -863,47 +866,10 @@ export function LayoutClient({
       const response = await fetch(`${apiBase}/chats`);
       if (response.ok) {
         const data = await response.json();
-        const nextChats = Array.isArray(data.chats) ? data.chats : [];
-        setChats(
-          nextChats.map((chat: Chat) => ({
-            ...chat,
-            icon: normalizeChatIcon(chat.icon),
-          })),
-        );
+        setChats(withKnownIcons(data.chats));
       }
     } catch (error) {
       reportClientError(error, { source: "chat.fetch_chats" });
-    }
-  }
-
-  // Pre-fetch chat data on hover
-  async function preFetchChat(id: string) {
-    router.prefetch(`/chat/${id}`);
-
-    if (chatCacheRef.current.has(id) || preFetchingIdsRef.current.has(id)) {
-      return;
-    }
-
-    preFetchingIdsRef.current.add(id);
-
-    try {
-      const response = await fetch(`${apiBase}/chats/${id}`);
-      if (response.ok) {
-        const data = await response.json();
-
-        if (chatCacheRef.current.size >= MAX_CACHE_SIZE) {
-          const firstKey = chatCacheRef.current.keys().next().value;
-          if (firstKey) {
-            chatCacheRef.current.delete(firstKey);
-          }
-        }
-
-        chatCacheRef.current.set(id, data);
-      }
-    } catch {
-      // prefetch failures are non-critical; suppress noise
-    } finally {
-      preFetchingIdsRef.current.delete(id);
     }
   }
 
@@ -964,12 +930,14 @@ export function LayoutClient({
       return createChatPromiseRef.current;
     }
 
-    const initialMessage = options.initialMessage?.trim();
     const initialAttachments = options.initialAttachments?.length
       ? [...options.initialAttachments]
       : undefined;
 
     const createChatPromise = (async () => {
+      const initialMessage = options.loadInitialMessage
+        ? await options.loadInitialMessage()
+        : options.initialMessage?.trim();
       const response = await fetch(`${apiBase}/chats`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -994,7 +962,6 @@ export function LayoutClient({
           visibility: chat.visibility,
           createdAt: chat.createdAt,
           updatedAt: chat.updatedAt,
-          messageCount: 0,
         };
 
         setChats((prev) => [newChat, ...prev]);
@@ -1053,17 +1020,27 @@ export function LayoutClient({
     createChatPromiseRef.current = createChatPromise;
     setIsCreateChatRequestPending(true);
 
+    let createdChatId: string | null = null;
     try {
-      return await createChatPromise;
+      createdChatId = await createChatPromise;
     } catch (error) {
       reportClientError(error, { source: "chat.create_chat" });
       toast.error("Creazione conversazione fallita");
-      return null;
-    } finally {
-      createChatPromiseRef.current = null;
-      setIsCreateChatRequestPending(false);
     }
+    createChatPromiseRef.current = null;
+    setIsCreateChatRequestPending(false);
+    return createdChatId;
   };
+
+  // Declared after createChat: a hook between a function and an earlier use of it
+  // keeps React Compiler from memoizing the function, and with it the context.
+  useKeyboardShortcut({
+    key: "n",
+    modifiers: ["meta"],
+    callback: () => {
+      createChat();
+    },
+  });
 
   const createRoutineChat = (routine: RoutineCardData, mode: RoutineChatMode) =>
     createChat({
@@ -1072,9 +1049,13 @@ export function LayoutClient({
       // already actionable in the new chat, so do not spend a model turn
       // restating it. Adaptation still needs an Anthon turn to propose a new
       // version from the user's feedback.
-      ...(mode === "adapt"
-        ? { initialMessage: buildRoutineChatPrompt(routine, mode) }
-        : {}),
+      loadInitialMessage:
+        mode === "adapt"
+          ? async () => {
+              const { buildRoutineChatPrompt } = await loadRoutineChat();
+              return buildRoutineChatPrompt(routine, mode);
+            }
+          : undefined,
       routineContext: { mode, routineId: routine.id, routine },
     });
 
@@ -1132,6 +1113,7 @@ export function LayoutClient({
     }
 
     setDeletingChatId(id);
+    let isDeleted = false;
     try {
       const response = await fetch(`${apiBase}/chats/${id}`, {
         method: "DELETE",
@@ -1158,17 +1140,16 @@ export function LayoutClient({
         // Refresh chat list in the background (non-blocking)
         refreshChats().catch(() => {});
 
-        return true;
+        isDeleted = true;
       } else {
         toast.error("Eliminazione conversazione fallita");
       }
     } catch (error) {
       reportClientError(error, { source: "chat.delete_chat" });
       toast.error("Eliminazione conversazione fallita");
-    } finally {
-      setDeletingChatId(null);
     }
-    return false;
+    setDeletingChatId(null);
+    return isDeleted;
   };
 
   return (
@@ -1186,7 +1167,6 @@ export function LayoutClient({
         createRoutineChat,
         deleteChat,
         refreshChats,
-        preFetchChat,
         getCachedChat,
         navigateToChat,
         renameChat,
@@ -1221,67 +1201,57 @@ export function LayoutClient({
         }}
       >
         {isMobileSidebarViewport && (
-          <Sheet
+          <DeferredMobileSidebarSheet
             open={isMobileSidebarOpen}
             onOpenChange={setIsMobileSidebarOpen}
+            onRestoreFocus={() => {
+              if (
+                isMobileSidebarViewportRef.current &&
+                isRenderedVisible(sidebarReturnFocusRef.current)
+              ) {
+                sidebarReturnFocusRef.current.focus();
+                return;
+              }
+
+              const desktopSidebarControl =
+                desktopSidebarRef.current?.querySelector<HTMLButtonElement>(
+                  'button[aria-label="Chiudi la barra laterale"]',
+                ) ?? null;
+              if (isRenderedVisible(desktopSidebarControl)) {
+                desktopSidebarControl.focus();
+                return;
+              }
+
+              focusVisibleMainContent(mainContentRef.current);
+            }}
           >
-            <SheetContent
-              side="left"
-              showCloseButton={false}
-              className="w-72 max-w-[85vw] gap-0 p-0"
-              onCloseAutoFocus={(event) => {
-                event.preventDefault();
-                if (
-                  isMobileSidebarViewportRef.current &&
-                  isRenderedVisible(sidebarReturnFocusRef.current)
-                ) {
-                  sidebarReturnFocusRef.current.focus();
-                  return;
-                }
-
-                const desktopSidebarControl =
-                  desktopSidebarRef.current?.querySelector<HTMLButtonElement>(
-                    'button[aria-label="Chiudi la barra laterale"]',
-                  ) ?? null;
-                if (isRenderedVisible(desktopSidebarControl)) {
-                  desktopSidebarControl.focus();
-                  return;
-                }
-
-                focusVisibleMainContent(mainContentRef.current);
+            <SidebarContents
+              chats={chats}
+              isLoading={isLoading}
+              isAwaitingChats={!hasSidebarData}
+              isCreatingChat={isCreatingChat}
+              currentChatId={currentChatId}
+              deletingChatId={deletingChatId}
+              onDelete={deleteChat}
+              onSelect={(id) => {
+                navigateToChat(id);
+                setIsMobileSidebarOpen(false);
               }}
-            >
-              <SheetTitle className="sr-only">Conversazioni</SheetTitle>
-              <SheetDescription className="sr-only">
-                Elenco delle tue conversazioni.
-              </SheetDescription>
-              <SidebarContents
-                chats={chats}
-                isLoading={isLoading}
-                isCreatingChat={isCreatingChat}
-                currentChatId={currentChatId}
-                deletingChatId={deletingChatId}
-                onDelete={deleteChat}
-                onSelect={(id) => {
-                  navigateToChat(id);
-                  setIsMobileSidebarOpen(false);
-                }}
-                onCreate={createChat}
-                onSearch={user ? () => setIsSearchOpen(true) : undefined}
-                onRename={renameChat}
-                onPreFetch={preFetchChat}
-                onClose={() => setIsMobileSidebarOpen(false)}
-                isGuest={isGuest}
-                routineCollection={routineCollection}
-                routineCollectionError={routineCollectionError}
-                isRoutineCollectionLoading={isRoutineCollectionLoading}
-                routinesEnabled={routinesEnabled}
-                onRetryRoutineCollection={() => {
-                  void refreshRoutineCollection();
-                }}
-              />
-            </SheetContent>
-          </Sheet>
+              onCreate={createChat}
+              onSearch={user ? () => setIsSearchOpen(true) : undefined}
+              onRename={renameChat}
+              onClose={() => setIsMobileSidebarOpen(false)}
+              isGuest={isGuest}
+              routineCollection={routineCollection}
+              routineCollectionError={routineCollectionError}
+              isRoutineCollectionLoading={isRoutineCollectionLoading}
+              routinesEnabled={routinesEnabled}
+              onRetryRoutineCollection={() => {
+                void refreshRoutineCollection();
+              }}
+              onOpenRoutines={() => setIsMobileSidebarOpen(false)}
+            />
+          </DeferredMobileSidebarSheet>
         )}
 
         {!isMobileSidebarViewport && (
@@ -1298,6 +1268,7 @@ export function LayoutClient({
             <SidebarContents
               chats={chats}
               isLoading={isLoading}
+              isAwaitingChats={!hasSidebarData}
               isCreatingChat={isCreatingChat}
               currentChatId={currentChatId}
               deletingChatId={deletingChatId}
@@ -1306,7 +1277,6 @@ export function LayoutClient({
               onCreate={createChat}
               onSearch={user ? () => setIsSearchOpen(true) : undefined}
               onRename={renameChat}
-              onPreFetch={preFetchChat}
               onClose={() => setIsDesktopSidebarOpen(false)}
               isGuest={isGuest}
               routineCollection={routineCollection}
@@ -1350,16 +1320,16 @@ export function LayoutClient({
         </main>
       </div>
       {sidebarSlot}
-      <SearchDialog
-        isOpen={isSearchOpen}
-        onClose={() => setIsSearchOpen(false)}
+      <DeferredSearchDialog
+        open={isSearchOpen}
+        onOpenChange={setIsSearchOpen}
         onResultNavigation={() => {
           if (isMobileSidebarViewport) {
             setIsMobileSidebarOpen(false);
           }
         }}
       />
-      <ConfirmDialog
+      <DeferredConfirmDialog
         open={isOpen}
         onOpenChange={setIsOpen}
         onConfirm={handleConfirm}

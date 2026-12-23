@@ -3,7 +3,7 @@
 import { useAuth, useSignIn } from "@clerk/nextjs";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, Suspense, use, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   AuthErrorSummary,
@@ -23,7 +23,11 @@ import { MfaChallenge } from "./mfa-challenge";
 
 type ResetStep = "email" | "code" | "password" | "challenge";
 
-export function ForgotPasswordFlow({ continuation }: { continuation: string }) {
+export function ForgotPasswordFlow({
+  continuation,
+}: {
+  continuation: Promise<string>;
+}) {
   const router = useRouter();
   const { isLoaded, isSignedIn } = useAuth();
   const { signIn, errors, fetchStatus } = useSignIn();
@@ -35,14 +39,22 @@ export function ForgotPasswordFlow({ continuation }: { continuation: string }) {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (isLoaded && isSignedIn) router.replace(continuation);
+    if (!isLoaded || !isSignedIn) return;
+    let active = true;
+    void continuation.then((destination) => {
+      if (active) router.replace(destination);
+    });
+    return () => {
+      active = false;
+    };
   }, [continuation, isLoaded, isSignedIn, router]);
 
   async function finalize() {
+    const destination = await continuation;
     const { error: finalizeError } = await signIn.finalize({
       navigate: ({ session, decorateUrl }) => {
         if (session?.currentTask) return;
-        navigateAfterAuth(router, continuation, decorateUrl);
+        navigateAfterAuth(router, destination, decorateUrl);
       },
     });
     if (finalizeError) setError(getAuthErrorMessage(finalizeError));
@@ -258,16 +270,30 @@ export function ForgotPasswordFlow({ continuation }: { continuation: string }) {
               ) : (
                 <span />
               )}
-              <Link
-                href={`/sign-in?${new URLSearchParams({ redirect_url: continuation })}`}
-                className="font-semibold text-foreground underline-offset-4 hover:underline"
+              <Suspense
+                fallback={
+                  <span className="font-semibold text-muted-foreground">
+                    Torna all’accesso
+                  </span>
+                }
               >
-                Torna all’accesso
-              </Link>
+                <SignInLink continuation={continuation} />
+              </Suspense>
             </div>
           </>
         )}
       </AuthStepTransition>
     </AuthFormPanel>
+  );
+}
+
+function SignInLink({ continuation }: { continuation: Promise<string> }) {
+  return (
+    <Link
+      href={`/sign-in?${new URLSearchParams({ redirect_url: use(continuation) })}`}
+      className="font-semibold text-foreground underline-offset-4 hover:underline"
+    >
+      Torna all’accesso
+    </Link>
   );
 }

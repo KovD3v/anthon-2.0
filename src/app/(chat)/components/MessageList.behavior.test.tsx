@@ -10,12 +10,22 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps, HTMLAttributes, ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { renderToString } from "react-dom/server";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { type ChatUIMessage, convertToUIMessages } from "@/lib/chat-client";
 import {
   parseRoutineSourceHydrationPayload,
   type RoutineCardData,
 } from "@/lib/coaching/routine";
+import { messageActionsMenu, whenMessagesCanRender } from "./deferred-modules";
 import { MessageList } from "./MessageList";
 
 const mocks = vi.hoisted(() => ({
@@ -161,6 +171,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+// The page loads this code on the first interaction.
+beforeAll(async () => {
+  await Promise.all([whenMessagesCanRender(), messageActionsMenu.load()]);
+});
+
 beforeEach(() => {
   mocks.copy.mockReset();
   mocks.motionLayoutProps.length = 0;
@@ -270,6 +285,33 @@ describe("MessageList rendered interactions", () => {
         ],
       });
       expect(screen.queryByText(/Fatto privato/)).toBeNull();
+    },
+  );
+
+  it.each([
+    ["the latest message", 0, 1000],
+    ["the row a reader already scrolled to", -250, 350],
+  ])(
+    "takes over the server markup at %s",
+    async (_, readerOffset, expected) => {
+      const list = <MessageList {...renderMessageList().props} />;
+      cleanup();
+      const root = document.createElement("div");
+      root.innerHTML = renderToString(list);
+      document.body.append(root);
+      const container = root.querySelector<HTMLElement>(
+        "[data-chat-scroll]",
+      ) as HTMLElement;
+      expect(container.hasAttribute("data-start-at-end")).toBe(true);
+      Object.defineProperty(container, "scrollHeight", { value: 1000 });
+      Object.defineProperty(container, "clientHeight", { value: 400 });
+      container.scrollTop = readerOffset;
+
+      render(list, { container: root, hydrate: true });
+
+      expect(container.isConnected).toBe(true);
+      expect(container.hasAttribute("data-start-at-end")).toBe(false);
+      expect(container.scrollTop).toBe(expected);
     },
   );
 
@@ -918,6 +960,22 @@ describe("MessageList rendered interactions", () => {
     expect(details?.hasAttribute("open")).toBe(false);
   });
 
+  it("opens the overflow menu from the keyboard on its first item and returns the focus", async () => {
+    const user = userEvent.setup();
+    renderMessageList({ messages: [assistantMessage] });
+    const getTrigger = () =>
+      screen.getByRole("button", { name: "Altre azioni sul messaggio" });
+
+    getTrigger().focus();
+    await user.keyboard("{Enter}");
+    const firstItem = await screen.findByRole("menuitem", {
+      name: "Copia messaggio",
+    });
+    await waitFor(() => expect(document.activeElement).toBe(firstItem));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(getTrigger()));
+  });
+
   it("keeps secondary message actions in the overflow menu", async () => {
     const user = userEvent.setup();
     const assistantView = renderMessageList({ messages: [assistantMessage] });
@@ -926,7 +984,7 @@ describe("MessageList rendered interactions", () => {
       screen.getByRole("button", { name: "Altre azioni sul messaggio" }),
     );
     expect(
-      screen.getByRole("menuitem", { name: "Copia messaggio" }),
+      await screen.findByRole("menuitem", { name: "Copia messaggio" }),
     ).toBeTruthy();
     expect(
       screen.getByRole("menuitem", { name: "Rigenera risposta" }),
@@ -948,7 +1006,7 @@ describe("MessageList rendered interactions", () => {
       screen.getByRole("button", { name: "Altre azioni sul messaggio" }),
     );
     await user.click(
-      screen.getByRole("menuitem", { name: "Modifica messaggio" }),
+      await screen.findByRole("menuitem", { name: "Modifica messaggio" }),
     );
     expect(userView.props.onEditStart).toHaveBeenCalledWith(
       "user-1",

@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
   invalidateFacts: vi.fn(),
   invalidatePrompts: vi.fn(),
   source: vi.fn(),
+  memories: vi.fn(),
+  responses: vi.fn(),
   thread: vi.fn(),
 }));
 vi.mock("@/lib/db", () => {
@@ -22,8 +24,8 @@ vi.mock("@/lib/db", () => {
       findUnique: mocks.dedupe,
       create: mocks.create,
     },
-    memory: { updateMany: mocks.update },
-    message: { findFirst: mocks.source },
+    memory: { updateMany: mocks.update, findMany: mocks.memories },
+    message: { findFirst: mocks.source, findMany: mocks.responses },
     conversationThread: { findFirst: mocks.thread },
   };
   return {
@@ -83,6 +85,13 @@ describe("turn memory changes", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.revisions.mockResolvedValue([revision]);
+    mocks.memories.mockResolvedValue([current]);
+    mocks.responses.mockResolvedValue([
+      {
+        sourceInboundMessageId: "source-1",
+        metadata: { memoryConsolidation: "completed" },
+      },
+    ]);
     mocks.revision.mockResolvedValue(revision);
     mocks.dedupe.mockResolvedValue(null);
     mocks.update.mockResolvedValue({ count: 1 });
@@ -114,6 +123,25 @@ describe("turn memory changes", () => {
         }),
       }),
     );
+  });
+  it("reads facts and response state only for the revisions it found", async () => {
+    await getTurnMemoryChanges("user-1", "chat-1", ["source-1"]);
+    expect(mocks.memories).toHaveBeenCalledWith({
+      where: { id: { in: ["memory-1"] } },
+      select: { id: true, value: true, status: true, expiresAt: true },
+    });
+    expect(mocks.responses).toHaveBeenCalledWith({
+      where: { sourceInboundMessageId: { in: ["source-1"] } },
+      select: { sourceInboundMessageId: true, metadata: true },
+    });
+  });
+  it("skips the related lookups when the page has no revision", async () => {
+    mocks.revisions.mockResolvedValue([]);
+    expect(
+      (await getTurnMemoryChanges("user-1", "chat-1", ["source-1"])).size,
+    ).toBe(0);
+    expect(mocks.memories).not.toHaveBeenCalled();
+    expect(mocks.responses).not.toHaveBeenCalled();
   });
   it("locks before reading and uses a full compare-and-swap for undo", async () => {
     expect(await undoMemoryRevision("user-1", "memory-1", "revision-1")).toBe(
@@ -208,7 +236,12 @@ describe("turn memory changes", () => {
         generatedResponse: { metadata: { memoryConsolidation: "pending" } },
       },
     };
-    mocks.revisions.mockResolvedValue([pending]);
+    mocks.responses.mockResolvedValue([
+      {
+        sourceInboundMessageId: "source-1",
+        metadata: { memoryConsolidation: "pending" },
+      },
+    ]);
     mocks.revision.mockResolvedValue(pending);
     expect(
       getMemoryConsolidationStatus(

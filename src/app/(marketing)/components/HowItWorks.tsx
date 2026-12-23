@@ -1,9 +1,6 @@
-"use client";
-
-import { m } from "framer-motion";
 import { MessageSquare, Sparkles, TrendingUp } from "lucide-react";
 import { Card } from "@/components/ui/card";
-import { defaultTransition, fadeUp, staggerContainer } from "@/lib/motion";
+import { Reveal } from "@/components/ui/reveal";
 
 const steps = [
   {
@@ -34,42 +31,30 @@ export function HowItWorks() {
     <section id="how-it-works" className="bg-background py-16 md:py-24">
       <div className="container mx-auto px-4 md:px-6">
         <div className="mb-14 text-center">
-          <m.h2
-            variants={fadeUp}
-            initial="hidden"
-            whileInView="show"
-            viewport={{ once: true }}
-            transition={defaultTransition}
+          <Reveal
+            as="h2"
+            variant="up"
             className="font-display text-4xl font-bold uppercase tracking-tight sm:text-5xl"
           >
             Come funziona Anthon
-          </m.h2>
-          <m.p
-            variants={fadeUp}
-            initial="hidden"
-            whileInView="show"
-            viewport={{ once: true }}
-            transition={{ ...defaultTransition, delay: 0.1 }}
+          </Reveal>
+          <Reveal
+            as="p"
+            variant="up"
+            style={{ animationDelay: "100ms" }}
             className="mx-auto mt-4 max-w-2xl text-lg text-muted-foreground"
           >
             Parti da una situazione precisa. Esci dalla chat con qualcosa da
             provare.
-          </m.p>
+          </Reveal>
         </div>
 
-        <m.div
-          variants={staggerContainer(0.12)}
-          initial="hidden"
-          whileInView="show"
-          viewport={{ once: true }}
-          className="relative mx-auto grid max-w-4xl grid-cols-1 gap-4"
-        >
-          {steps.map((step) => (
-            <m.div
+        <Reveal className="relative mx-auto grid max-w-4xl grid-cols-1 gap-4">
+          {steps.map((step, index) => (
+            <div
               key={step.id}
-              variants={fadeUp}
-              transition={defaultTransition}
-              whileHover={{ y: -4 }}
+              style={{ animationDelay: `${index * 120}ms` }}
+              className="reveal-item hover-lift"
             >
               <Card className="group grid h-full rounded-2xl bg-card p-6 text-left shadow-none transition-[border-color,box-shadow] duration-300 hover:border-brand-yellow/60 hover:shadow-[0_20px_50px_-36px_rgba(0,0,0,0.7)] sm:grid-cols-[auto_1fr] sm:gap-8 sm:p-8">
                 <div className="mb-7 flex h-16 w-16 items-center justify-center rounded-xl bg-brand-yellow text-[#171714] transition-transform duration-300 [@media(hover:hover)_and_(pointer:fine)_and_(prefers-reduced-motion:no-preference)]:group-hover:rotate-3 motion-reduce:transition-none sm:mb-0">
@@ -84,9 +69,9 @@ export function HowItWorks() {
                   </p>
                 </div>
               </Card>
-            </m.div>
+            </div>
           ))}
-        </m.div>
+        </Reveal>
       </div>
     </section>
   );

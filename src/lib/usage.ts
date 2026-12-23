@@ -1,23 +1,41 @@
 import { cache } from "react";
 import type { UserRole } from "@/generated/prisma";
-import { getFullUser } from "@/lib/auth";
+import { getUserAccount } from "@/lib/auth";
 import { resolveEffectiveEntitlements } from "@/lib/organizations/entitlements";
 import { getDailyUsage } from "@/lib/rate-limit";
 
-export const getSharedUsageData = cache(
-  async (userId: string, userRole: UserRole) => {
-    const fullUser = await getFullUser(userId);
-    const subscriptionStatus = fullUser?.subscription?.status;
-    const planId = fullUser?.subscription?.planId;
-
-    const usage = await getDailyUsage(userId);
-    const effectiveEntitlements = await resolveEffectiveEntitlements({
+/** Primitive arguments let React cache share one lookup within a render. */
+export const getSharedEntitlements = cache(
+  (
+    userId: string,
+    subscriptionStatus: string | undefined,
+    userRole: UserRole,
+    planId: string | null | undefined,
+    isGuest: boolean | undefined,
+  ) =>
+    resolveEffectiveEntitlements({
       userId,
       subscriptionStatus,
       userRole,
       planId,
-      isGuest: fullUser?.isGuest,
-    });
+      isGuest,
+    }),
+);
+
+export const getSharedUsageData = cache(
+  async (userId: string, userRole: UserRole) => {
+    const [account, usage] = await Promise.all([
+      getUserAccount(userId),
+      getDailyUsage(userId),
+    ]);
+    const subscriptionStatus = account?.subscription?.status;
+    const effectiveEntitlements = await getSharedEntitlements(
+      userId,
+      subscriptionStatus,
+      userRole,
+      account?.subscription?.planId,
+      account?.isGuest,
+    );
 
     const limits = {
       maxRequestsPerDay: effectiveEntitlements.limits.maxRequestsPerDay,

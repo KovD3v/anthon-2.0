@@ -4,13 +4,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   getAuthUser: vi.fn(),
   getSharedChatWithRetry: vi.fn(),
-  convertGuestForAuthenticatedUser: vi.fn(),
-  getGuestTokenFromCookies: vi.fn(),
-  hashGuestToken: vi.fn(),
-  guestUserFindFirst: vi.fn(),
+  convertGuestDuringRender: vi.fn(),
+  getGuestForRender: vi.fn(),
+  connection: vi.fn(),
   notFound: vi.fn(),
 }));
 
+vi.mock("next/server", () => ({ connection: mocks.connection }));
 vi.mock("next/navigation", () => ({ notFound: mocks.notFound }));
 vi.mock("@/components/ui/page-wrapper", () => ({
   PageWrapper: ({ children }: { children: ReactNode }) => children,
@@ -19,15 +19,11 @@ vi.mock("@/lib/auth", () => ({ getAuthUser: mocks.getAuthUser }));
 vi.mock("@/lib/chat", () => ({
   getSharedChatWithRetry: mocks.getSharedChatWithRetry,
 }));
-vi.mock("@/lib/db", () => ({
-  prisma: { user: { findFirst: mocks.guestUserFindFirst } },
-}));
 vi.mock("@/lib/guest-auth", () => ({
-  getGuestTokenFromCookies: mocks.getGuestTokenFromCookies,
-  hashGuestToken: mocks.hashGuestToken,
+  getGuestForRender: mocks.getGuestForRender,
 }));
 vi.mock("@/lib/guest-conversion", () => ({
-  convertGuestForAuthenticatedUser: mocks.convertGuestForAuthenticatedUser,
+  convertGuestDuringRender: mocks.convertGuestDuringRender,
 }));
 vi.mock("./chat-conversation-client", () => ({
   ChatConversationClient: () => null,
@@ -45,7 +41,7 @@ describe("ChatConversationPage", () => {
       user: { id: "user-1" },
       error: null,
     });
-    mocks.convertGuestForAuthenticatedUser.mockResolvedValue("migrated");
+    mocks.convertGuestDuringRender.mockResolvedValue("migrated");
     mocks.getSharedChatWithRetry.mockResolvedValue({
       id: "chat-1",
       title: "Una chat",
@@ -74,7 +70,7 @@ describe("ChatConversationPage", () => {
 
   it("converts a guest before checking the authenticated chat", async () => {
     const order: string[] = [];
-    mocks.convertGuestForAuthenticatedUser.mockImplementation(async () => {
+    mocks.convertGuestDuringRender.mockImplementation(async () => {
       order.push("convert");
       return "migrated";
     });
@@ -99,13 +95,34 @@ describe("ChatConversationPage", () => {
     });
 
     expect(order).toEqual(["convert", "chat"]);
-    expect(mocks.convertGuestForAuthenticatedUser).toHaveBeenCalledWith(
-      "user-1",
-      { canMutateCookies: false },
-    );
+    expect(mocks.convertGuestDuringRender).toHaveBeenCalledWith("user-1");
     expect(mocks.getSharedChatWithRetry).toHaveBeenCalledWith(
       "chat-1",
       "user-1",
     );
+  });
+
+  it("reads a guest conversation with the guest identity", async () => {
+    mocks.getAuthUser.mockResolvedValue({ user: null, error: "No auth" });
+    mocks.getGuestForRender.mockResolvedValue({ id: "guest-1", role: "USER" });
+
+    await ChatConversationPage({ params: Promise.resolve({ id: "chat-1" }) });
+
+    expect(mocks.convertGuestDuringRender).not.toHaveBeenCalled();
+    expect(mocks.getSharedChatWithRetry).toHaveBeenCalledWith(
+      "chat-1",
+      "guest-1",
+    );
+  });
+
+  it("does not read the conversation during a prefetch render", async () => {
+    // connection() stays pending while Next.js prerenders a prefetch.
+    mocks.connection.mockReturnValue(new Promise(() => undefined));
+
+    void ChatConversationPage({ params: Promise.resolve({ id: "chat-1" }) });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(mocks.connection).toHaveBeenCalledOnce();
+    expect(mocks.getSharedChatWithRetry).not.toHaveBeenCalled();
   });
 });

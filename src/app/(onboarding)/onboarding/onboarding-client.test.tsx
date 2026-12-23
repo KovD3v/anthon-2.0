@@ -106,6 +106,78 @@ describe("OnboardingClient", () => {
     );
   });
 
+  it("catches up when another tab has already answered this question", async () => {
+    const nextState = {
+      ...initialState,
+      currentStep: 1,
+      question: "Quanti anni hai?",
+      messages: [
+        ...initialState.messages,
+        { id: "user-1", role: "user" as const, content: "Giulia" },
+        {
+          id: "assistant-2",
+          role: "assistant" as const,
+          content: "Quanti anni hai?",
+        },
+      ],
+    };
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(
+        Response.json({ code: "ONBOARDING_STEP_STALE" }, { status: 409 }),
+      )
+      .mockResolvedValueOnce(Response.json(nextState))
+      .mockResolvedValueOnce(Response.json(nextState));
+    const user = userEvent.setup();
+    render(<OnboardingClient initialState={initialState} nextPath="/chat" />);
+
+    await user.type(screen.getByLabelText("La tua risposta"), "Marta");
+    await user.click(screen.getByRole("button", { name: "Invia risposta" }));
+
+    expect(
+      await screen.findByText(
+        "Hai già risposto in un’altra scheda. Continua da qui.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText("Marta")).toBeNull();
+    expect(screen.getByText("Quanti anni hai?")).toBeTruthy();
+
+    await user.type(screen.getByLabelText("La tua risposta"), "31");
+    await user.click(screen.getByRole("button", { name: "Invia risposta" }));
+
+    expect(
+      JSON.parse(String(vi.mocked(fetch).mock.calls[2]?.[1]?.body)),
+    ).toMatchObject({ expectedStep: 1, text: "31" });
+  });
+
+  it.each([
+    { status: "IN_PROGRESS" as const, button: "Invia risposta" },
+    { status: "REVIEW" as const, button: "Conferma e inizia" },
+  ])(
+    "opens the app when another tab completed the profile ($status here)",
+    async ({ status, button }) => {
+      vi.mocked(fetch).mockImplementation(async () =>
+        Response.json({ code: "ONBOARDING_ALREADY_COMPLETE" }, { status: 409 }),
+      );
+      const user = userEvent.setup();
+      render(
+        <OnboardingClient
+          initialState={{ ...initialState, status }}
+          nextPath="/chat/next"
+        />,
+      );
+
+      if (status === "IN_PROGRESS") {
+        await user.type(screen.getByLabelText("La tua risposta"), "Marta");
+      }
+      await user.click(screen.getByRole("button", { name: button }));
+
+      await waitFor(() =>
+        expect(mocks.replace).toHaveBeenCalledExactlyOnceWith("/chat/next"),
+      );
+      expect(screen.queryByText(/Ricarica|Controlla/)).toBeNull();
+    },
+  );
+
   it("keeps Enter available for a new line on mobile", () => {
     setViewportWidth(390);
     render(<OnboardingClient initialState={initialState} nextPath="/chat" />);

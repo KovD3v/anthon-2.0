@@ -1,6 +1,4 @@
 import {
-  createUIMessageStream,
-  createUIMessageStreamResponse,
   isStepCount,
   type ModelMessage,
   type PrepareStepFunction,
@@ -36,6 +34,7 @@ import {
   type MemoryRecallDecision,
   resolveMemoryRecallMode,
 } from "@/lib/ai/memory-recall-release";
+import { streamMultimodalCompletion } from "@/lib/ai/multimodal-completion";
 import {
   getMultimodalMediaKind,
   hasSupportedOpenRouterMedia,
@@ -45,7 +44,6 @@ import {
   type MultimodalMediaKind,
   modelSupportsMultimodalMediaKind,
   normalizeMediaType,
-  toOpenRouterMessages,
 } from "@/lib/ai/multimodal-media";
 import {
   getModelById,
@@ -62,6 +60,7 @@ import {
   type AiGenerationTelemetryContext,
   captureAiGenerationMetadata,
 } from "@/lib/ai/telemetry";
+import type { ThreadHistory } from "@/lib/ai/thread-context";
 import { ToolOutcomeTracker } from "@/lib/ai/tool-outcomes";
 import { resolveToolPolicy, type ToolPolicy } from "@/lib/ai/tool-policy";
 import { redactToolCalls, type SafeToolCall } from "@/lib/ai/tool-privacy";
@@ -444,6 +443,8 @@ interface StreamChatOptions {
   skipConversationHistory?: boolean;
   conversationThreadId?: string;
   userMessageId?: string;
+  /** History rows of this thread, already being read by the caller. */
+  threadHistory?: Promise<ThreadHistory>;
   pendingMemoryApproval?: PendingMemoryApproval;
   inputOrigin?: "text" | "transcribed_voice" | "direct_media";
   resolvedMemoryTarget?: string | null;
@@ -1248,258 +1249,6 @@ function buildUnsupportedMediaNotice(
   return `Questi allegati non sono disponibili per l'analisi diretta in questa sessione: ${formatted}. Rispondi senza inventare contenuti del file e chiedi una descrizione testuale o un'immagine se serve.`;
 }
 
-type StreamResponseOptions = {
-  status?: number;
-  statusText?: string;
-  headers?: HeadersInit;
-  consumeSseStream?: (options: { stream: ReadableStream<string> }) => void;
-  messageMetadata?: (input: { part: unknown }) => unknown;
-};
-
-type DirectMultimodalCompletion = {
-  text: string;
-  metrics: AIMetrics;
-};
-
-function extractOpenRouterResponseText(response: unknown) {
-  const choice = (
-    response as {
-      choices?: Array<{
-        message?: {
-          content?: unknown;
-          reasoning?: unknown;
-        };
-      }>;
-    }
-  ).choices?.[0];
-  const content = choice?.message?.content;
-
-  if (typeof content === "string" && content.trim().length > 0) {
-    return content;
-  }
-
-  if (Array.isArray(content)) {
-    const text = content
-      .map((part) =>
-        part && typeof part === "object" && "text" in part
-          ? (part as { text?: unknown }).text
-          : undefined,
-      )
-      .filter((part): part is string => typeof part === "string")
-      .join("");
-    if (text.trim().length > 0) {
-      return text;
-    }
-  }
-
-  const reasoning = choice?.message?.reasoning;
-  return typeof reasoning === "string" && reasoning.trim().length > 0
-    ? reasoning
-    : "";
-}
-
-async function runOpenRouterMultimodalCompletion({
-  modelId,
-  systemPrompt,
-  messages,
-  startTime,
-  ragUsed,
-  ragChunksCount,
-  ragAttempted,
-  voiceOutput,
-  telemetryContext,
-  onFinish,
-  abortSignal,
-  traceCollector,
-  costOperation,
-}: {
-  modelId: string;
-  systemPrompt: string;
-  messages: ModelMessage[];
-  startTime: number;
-  ragUsed: boolean;
-  ragChunksCount: number;
-  ragAttempted: boolean;
-  voiceOutput: boolean;
-  telemetryContext: AiGenerationTelemetryContext;
-  onFinish?: (result: { text: string; metrics: AIMetrics }) => void;
-  abortSignal?: AbortSignal;
-  traceCollector?: ServerTraceCollector;
-  costOperation: AiOperation;
-}): Promise<DirectMultimodalCompletion> {
-  const apiKey = process.env.OPENROUTER_API_KEY;
-  if (!apiKey) {
-    throw new Error("OPENROUTER_API_KEY is required for multimodal chat");
-  }
-
-  const openRouterMessages = await toOpenRouterMessages(
-    systemPrompt,
-    messages,
-    abortSignal,
-  );
-  abortSignal?.throwIfAborted();
-
-  const attemptTrace = startModelAttemptTrace(traceCollector, {
-    attemptSequence: 1,
-    model: modelId,
-  });
-  let response: Response;
-  try {
-    response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-        "X-Title": "Anthon",
-        ...(process.env.NEXT_PUBLIC_APP_URL
-          ? { "HTTP-Referer": process.env.NEXT_PUBLIC_APP_URL }
-          : {}),
-      },
-      body: JSON.stringify({
-        model: modelId,
-        messages: openRouterMessages,
-        usage: { include: true },
-        ...getOpenRouterProviderOptionsForModel(modelId),
-      }),
-      signal: abortSignal,
-    });
-  } catch (error) {
-    await recordAiOperationFailure(costOperation, modelId, error);
-    if (abortSignal?.aborted) attemptTrace.cancel();
-    else attemptTrace.fail();
-    throw error;
-  }
-
-  const payload = await response.json().catch(() => ({}));
-  await recordAiOperation({
-    operation: costOperation,
-    modelId,
-    failed: !response.ok || !extractOpenRouterResponseText(payload).trim(),
-    providerMetadata: { openrouter: { usage: payload.usage } },
-  });
-  if (!response.ok) {
-    attemptTrace.fail();
-    throw new Error(
-      `OpenRouter multimodal chat failed: ${response.status} ${JSON.stringify(payload)}`,
-    );
-  }
-
-  const text = extractOpenRouterResponseText(payload);
-  if (!text.trim()) {
-    attemptTrace.empty();
-    throw new Error("OpenRouter multimodal chat returned no text content");
-  }
-  const usage = (
-    payload as {
-      usage?: {
-        prompt_tokens?: number;
-        completion_tokens?: number;
-        total_tokens?: number;
-        cost?: number;
-      };
-    }
-  ).usage;
-  const providerMetadata = {
-    openrouter: {
-      id: (payload as { id?: unknown }).id,
-      model: (payload as { model?: unknown }).model,
-      provider: (payload as { provider?: unknown }).provider,
-      usage,
-    },
-  };
-  attemptTrace.observeTextDelta(text);
-  attemptTrace.complete(
-    extractSelectedProvider(providerMetadata as Record<string, unknown>),
-  );
-  const metrics = extractAIMetrics(modelId, startTime, {
-    text,
-    usage: {
-      promptTokens: usage?.prompt_tokens,
-      completionTokens: usage?.completion_tokens,
-      totalTokens: usage?.total_tokens,
-    },
-    providerMetadata,
-    reasoningTimeMs: traceCollector?.getReasoningTimeMs(),
-    ragAttempted,
-    ragUsed,
-    ragChunksCount,
-    voiceOutput,
-  });
-  captureAiGenerationMetadata({ context: telemetryContext, metrics });
-
-  await onFinish?.({ text, metrics });
-
-  return { text, metrics };
-}
-
-function createDirectMultimodalStreamResult(
-  completionPromise: Promise<DirectMultimodalCompletion>,
-) {
-  const toUIMessageStream = (
-    options: StreamResponseOptions & { sendFinish?: boolean } = {},
-  ) => {
-    const { messageMetadata, sendFinish = true } = options;
-    return createUIMessageStream({
-      execute: async ({ writer }) => {
-        const { text, metrics } = await completionPromise;
-        const textId = "text-1";
-        const finishPart = {
-          type: "finish" as const,
-          finishReason: "stop" as const,
-          usage: {
-            inputTokens: metrics.inputTokens,
-            outputTokens: metrics.outputTokens,
-          },
-          totalUsage: {
-            inputTokens: metrics.inputTokens,
-            outputTokens: metrics.outputTokens,
-          },
-        };
-        const metadata =
-          messageMetadata?.({ part: finishPart }) ??
-          ({
-            inputTokens: metrics.inputTokens,
-            outputTokens: metrics.outputTokens,
-            generationTimeMs: metrics.generationTimeMs,
-            reasoningTimeMs: metrics.reasoningTimeMs ?? undefined,
-          } satisfies Record<string, unknown>);
-        const write = writer.write as (part: unknown) => void;
-
-        write({ type: "start" });
-        write({ type: "start-step" });
-        write({ type: "text-start", id: textId });
-        write({ type: "text-delta", id: textId, delta: text });
-        write({ type: "text-end", id: textId });
-        write({ type: "finish-step" });
-        if (sendFinish) {
-          write({
-            type: "finish",
-            finishReason: finishPart.finishReason,
-            messageMetadata: metadata,
-          });
-        }
-      },
-      onError: (error) =>
-        error instanceof Error ? error.message : "Image chat failed.",
-    });
-  };
-
-  return {
-    textStream: (async function* () {
-      const { text } = await completionPromise;
-      yield text;
-    })(),
-    toUIMessageStream,
-    toUIMessageStreamResponse: (options: StreamResponseOptions = {}) => {
-      const { messageMetadata, ...responseOptions } = options;
-      return createUIMessageStreamResponse({
-        ...responseOptions,
-        stream: toUIMessageStream({ messageMetadata }),
-      });
-    },
-  };
-}
-
 function getExplicitWebRule({
   enabled,
   confidence,
@@ -1588,6 +1337,7 @@ export async function streamChat({
   skipConversationHistory = false,
   conversationThreadId,
   userMessageId,
+  threadHistory,
   pendingMemoryApproval,
   inputOrigin: requestedInputOrigin,
   resolvedMemoryTarget = null,
@@ -1770,6 +1520,7 @@ export async function streamChat({
                     maxRawChars: turnPlan.history.maxRawChars,
                   },
                   userMessageId,
+                  threadHistory,
                 );
                 return context.messages;
               }
@@ -2306,7 +2057,7 @@ export async function streamChat({
   );
 
   if (hasDirectMultimodalMedia) {
-    const completionPromise = runOpenRouterMultimodalCompletion({
+    const completion = streamMultimodalCompletion({
       costOperation,
       modelId,
       systemPrompt: effectiveSystemPrompt,
@@ -2371,16 +2122,13 @@ export async function streamChat({
       hasDirectMultimodalMedia,
     });
 
-    return Object.assign(
-      createDirectMultimodalStreamResult(completionPromise),
-      {
-        turnDecision,
-        turnPlan,
-        capabilityDecision,
-        capabilityPlannerMode,
-        memoryRecallDecision,
-      },
-    );
+    return Object.assign(completion, {
+      turnDecision,
+      turnPlan,
+      capabilityDecision,
+      capabilityPlannerMode,
+      memoryRecallDecision,
+    });
   }
 
   // Stream the response
@@ -2461,91 +2209,100 @@ export async function streamChat({
         totalTokens?: number;
       };
     }) => {
-      await Promise.all(costTasks);
-      const meteredUsage = totalUsage ?? usage;
-      const selectedProvider = extractSelectedProvider(
-        providerMetadata as Record<string, unknown>,
-      );
-      if (text.trim()) modelAttemptTrace.complete(selectedProvider);
-      else modelAttemptTrace.empty(selectedProvider);
+      try {
+        const meteredUsage = totalUsage ?? usage;
+        const selectedProvider = extractSelectedProvider(
+          providerMetadata as Record<string, unknown>,
+        );
+        if (text.trim()) modelAttemptTrace.complete(selectedProvider);
+        else modelAttemptTrace.empty(selectedProvider);
 
-      // Extract AI metrics including cost calculation.
-      const metrics = await extractAIMetrics(executedModelId, startTime, {
-        text,
-        usage: {
-          promptTokens: meteredUsage?.inputTokens,
-          completionTokens: meteredUsage?.outputTokens,
-          totalTokens: meteredUsage?.totalTokens,
-        },
-        providerMetadata: providerMetadata as Record<string, unknown>,
-        reasoningTimeMs: traceCollector?.getReasoningTimeMs(),
-        preferProviderUsage: !totalUsage,
-        providerCostUsd: sumCosts(collectedOpenRouterCosts),
-        collectedToolCalls:
-          collectedToolCalls.length > 0 ? collectedToolCalls : undefined,
-        toolTiming:
-          collectedToolCalls.length > 0
-            ? {
-                ...toolTiming,
-                toolExecutionMs: toolTimingState.toolExecutionMs,
-              }
-            : undefined,
-        ragUsed: ragUsage.used,
-        ragChunksCount: ragUsage.chunkCount,
-        ragAttempted: ragUsage.attempted,
-        routineUsed: routineProposal !== undefined,
-        voiceOutput: capabilityDecision.voiceOutput,
-      });
-      metrics.memoryRecall = {
-        mode: memoryRecallDecision.mode,
-        reason: memoryRecallDecision.reason,
-        factCount: recallContext.factCount,
-        evidenceCount: recallContext.evidenceCount,
-        factRecallMs: recallContext.factRecallMs,
-        conversationRecallMs: recallContext.conversationRecallMs,
-        degraded: recallContext.degraded,
-      };
-      metrics.toolOutcomes = toolOutcomes.summary();
-      metrics.capabilitiesUsed = filterCapabilityUsageByDecision(
-        metrics.capabilitiesUsed,
-        capabilityDecision,
-        capabilityPlannerMode,
-        toolPlan.modelSelectsTools,
-      );
-      if (
-        memoryRecallDecision.mode === "active" &&
-        recallContext.factCount + recallContext.evidenceCount > 0
-      ) {
-        metrics.capabilitiesUsed = [
-          ...new Set([...(metrics.capabilitiesUsed ?? []), "recall" as const]),
-        ];
-      }
-      if (routineProposal !== undefined) {
-        metrics.routineProposal = routineProposal;
-      }
-      captureAiGenerationMetadata({ context: telemetryContext, metrics });
-
-      if (collectedToolCalls.length > 0) {
-        aiLogger.info("ai.tool_loop.timing", "AI tool loop timing captured", {
-          userId,
-          chatId,
-          modelId,
-          toolCallCount: metrics.toolCallCount,
-          toolResultChars: metrics.toolResultChars,
-          toolTiming: metrics.toolTiming,
-        });
-      }
-
-      if (onFinish) {
-        attachTurnTrace(metrics);
-        await onFinish({
+        // Extract AI metrics including cost calculation.
+        const metrics = await extractAIMetrics(executedModelId, startTime, {
           text,
-          metrics,
-          turnDecision,
+          usage: {
+            promptTokens: meteredUsage?.inputTokens,
+            completionTokens: meteredUsage?.outputTokens,
+            totalTokens: meteredUsage?.totalTokens,
+          },
+          providerMetadata: providerMetadata as Record<string, unknown>,
+          reasoningTimeMs: traceCollector?.getReasoningTimeMs(),
+          preferProviderUsage: !totalUsage,
+          providerCostUsd: sumCosts(collectedOpenRouterCosts),
+          collectedToolCalls:
+            collectedToolCalls.length > 0 ? collectedToolCalls : undefined,
+          toolTiming:
+            collectedToolCalls.length > 0
+              ? {
+                  ...toolTiming,
+                  toolExecutionMs: toolTimingState.toolExecutionMs,
+                }
+              : undefined,
+          ragUsed: ragUsage.used,
+          ragChunksCount: ragUsage.chunkCount,
+          ragAttempted: ragUsage.attempted,
+          routineUsed: routineProposal !== undefined,
+          voiceOutput: capabilityDecision.voiceOutput,
+        });
+        metrics.memoryRecall = {
+          mode: memoryRecallDecision.mode,
+          reason: memoryRecallDecision.reason,
+          factCount: recallContext.factCount,
+          evidenceCount: recallContext.evidenceCount,
+          factRecallMs: recallContext.factRecallMs,
+          conversationRecallMs: recallContext.conversationRecallMs,
+          degraded: recallContext.degraded,
+        };
+        metrics.toolOutcomes = toolOutcomes.summary();
+        metrics.capabilitiesUsed = filterCapabilityUsageByDecision(
+          metrics.capabilitiesUsed,
           capabilityDecision,
           capabilityPlannerMode,
-          memoryRecallDecision,
-        });
+          toolPlan.modelSelectsTools,
+        );
+        if (
+          memoryRecallDecision.mode === "active" &&
+          recallContext.factCount + recallContext.evidenceCount > 0
+        ) {
+          metrics.capabilitiesUsed = [
+            ...new Set([
+              ...(metrics.capabilitiesUsed ?? []),
+              "recall" as const,
+            ]),
+          ];
+        }
+        if (routineProposal !== undefined) {
+          metrics.routineProposal = routineProposal;
+        }
+        captureAiGenerationMetadata({ context: telemetryContext, metrics });
+
+        if (collectedToolCalls.length > 0) {
+          aiLogger.info("ai.tool_loop.timing", "AI tool loop timing captured", {
+            userId,
+            chatId,
+            modelId,
+            toolCallCount: metrics.toolCallCount,
+            toolResultChars: metrics.toolResultChars,
+            toolTiming: metrics.toolTiming,
+          });
+        }
+
+        if (onFinish) {
+          attachTurnTrace(metrics);
+          await onFinish({
+            text,
+            metrics,
+            turnDecision,
+            capabilityDecision,
+            capabilityPlannerMode,
+            memoryRecallDecision,
+          });
+        }
+      } finally {
+        // Cost counters start at each step end and never reject. Persistence
+        // overlaps them, and a failed one still waits for them: callers without
+        // waitUntil would lose them otherwise.
+        await Promise.all(costTasks);
       }
     },
     onStepEnd: (step: StepResult<ToolSet>) => {

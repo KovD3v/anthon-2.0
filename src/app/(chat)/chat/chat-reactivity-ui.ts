@@ -1,5 +1,4 @@
 import type { UIMessage } from "ai";
-import { getRoutineProposalFromParts } from "@/lib/coaching/routine";
 
 export type ChatRequestStatus = "ready" | "submitted" | "streaming" | "error";
 
@@ -150,11 +149,14 @@ export function getAssistantMessageLifecycle({
   isLatest,
   pendingLabel,
   hasRenderableAttachment = false,
+  hasRoutineProposal = false,
 }: {
   message: UIMessage;
   isLatest: boolean;
   pendingLabel: string | null;
   hasRenderableAttachment?: boolean;
+  /** Computed by the caller, so this module stays free of the validators. */
+  hasRoutineProposal?: boolean;
 }): AssistantMessageLifecycle {
   if (message.role !== "assistant") {
     return "content";
@@ -165,8 +167,6 @@ export function getAssistantMessageLifecycle({
   const hasModelComparison = message.parts?.some(
     (part) => part.type === "data-modelComparison",
   );
-  const hasRoutineProposal =
-    getRoutineProposalFromParts(message.parts) !== null;
   if (
     hasText ||
     hasFilePart ||

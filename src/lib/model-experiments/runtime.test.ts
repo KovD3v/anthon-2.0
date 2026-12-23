@@ -293,6 +293,14 @@ describe("model comparison runtime", () => {
     });
   });
 
+  it("skips the pair probe for a message stored by the same request", async () => {
+    const input = { ...runtimeInput(), isNewSourceMessage: true };
+    const response = await tryCreateModelComparisonResponse(input);
+
+    expect(await response?.text()).toBe("comparison-stream");
+    expect(mocks.findPair).not.toHaveBeenCalled();
+  });
+
   it("streams and persists two successful variants before marking the pair ready", async () => {
     const input = runtimeInput();
     const response = await tryCreateModelComparisonResponse(input);

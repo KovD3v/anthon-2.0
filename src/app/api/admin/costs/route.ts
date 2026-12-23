@@ -24,27 +24,44 @@ export async function GET(req: Request) {
     const whereDate = startDate ? { createdAt: { gte: startDate } } : {};
     const whereVoiceDate = startDate ? { generatedAt: { gte: startDate } } : {};
 
-    // 1. Fetch AI Costs from Messages
-    const aiCosts = await prisma.message.aggregate({
-      _sum: { costUsd: true, inputTokens: true, outputTokens: true },
-      where: { ...whereDate, role: "ASSISTANT", costUsd: { not: null } },
-    });
+    const [
+      aiCosts,
+      aiCostByModel,
+      voiceCosts,
+      // Total cost over time (daily breakdown)
+      aiCostDaily,
+      attribution,
+    ] = await Promise.all([
+      prisma.message.aggregate({
+        _sum: { costUsd: true, inputTokens: true, outputTokens: true },
+        where: { ...whereDate, role: "ASSISTANT", costUsd: { not: null } },
+      }),
+      prisma.message.groupBy({
+        by: ["model"],
+        _sum: { costUsd: true },
+        _count: true,
+        where: { ...whereDate, role: "ASSISTANT", model: { not: null } },
+      }),
+      prisma.voiceUsage.aggregate({
+        _sum: { costUsd: true, characterCount: true },
+        where: whereVoiceDate,
+      }),
+      prisma.$queryRaw<Array<{ date: string; cost: number }>>`
+        SELECT
+          to_char("createdAt"::date, 'YYYY-MM-DD') AS date,
+          SUM("costUsd") AS cost
+        FROM "Message"
+        WHERE "deletedAt" IS NULL
+          AND role = 'ASSISTANT'
+          AND "costUsd" IS NOT NULL
+          AND "createdAt" >= ${startDate ?? new Date(0)}
+        GROUP BY "createdAt"::date
+        ORDER BY date
+      `,
+      getOperationCostBreakdown(startDate),
+    ]);
 
-    // 2. Fetch AI Cost Breakdown by Model
-    const aiCostByModel = await prisma.message.groupBy({
-      by: ["model"],
-      _sum: { costUsd: true },
-      _count: true,
-      where: { ...whereDate, role: "ASSISTANT", model: { not: null } },
-    });
-
-    // 3. Fetch Voice Costs from VoiceUsage
-    const voiceCosts = await prisma.voiceUsage.aggregate({
-      _sum: { costUsd: true, characterCount: true },
-      where: whereVoiceDate,
-    });
-
-    // 4. Infrastructure Costs (Static/Estimated for now)
+    // Infrastructure Costs (Static/Estimated for now)
     // These values could eventually come from a config or external API
     const infraCosts = {
       clerk: {
@@ -68,37 +85,8 @@ export async function GET(req: Request) {
       },
     };
 
-    // 5. Total Cost over time (Daily breakdown)
-    const aiCostDailyRaw = await prisma.message.groupBy({
-      by: ["createdAt"],
-      _sum: { costUsd: true },
-      where: {
-        role: "ASSISTANT",
-        costUsd: { not: null },
-        ...(startDate ? { createdAt: { gte: startDate } } : {}),
-      },
-      orderBy: { createdAt: "asc" },
-    });
-
-    // Manually group by date string because groupBy: ["createdAt"] includes time
-    const costByDayMap = new Map<string, number>();
-    for (const m of aiCostDailyRaw) {
-      const dateStr = m.createdAt.toISOString().split("T")[0];
-      costByDayMap.set(
-        dateStr,
-        (costByDayMap.get(dateStr) || 0) + (m._sum.costUsd || 0),
-      );
-    }
-
-    const aiCostDaily = Array.from(costByDayMap.entries()).map(
-      ([date, cost]) => ({
-        date,
-        cost,
-      }),
-    );
-
     return NextResponse.json({
-      attribution: await getOperationCostBreakdown(startDate),
+      attribution,
       summary: {
         totalAiCost: aiCosts._sum.costUsd || 0,
         totalVoiceCost: voiceCosts._sum.costUsd || 0,

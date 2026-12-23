@@ -49,6 +49,8 @@ export async function checkRateLimit(
   isGuest?: boolean,
 ): Promise<RateLimitResult> {
   const usagePromise = getDailyUsage(userId);
+  // It can fail before the entitlements below settle; awaiting it reports that.
+  usagePromise.catch(() => undefined);
   let entitlements: EffectiveEntitlements;
   try {
     entitlements = await resolveEffectiveEntitlements({

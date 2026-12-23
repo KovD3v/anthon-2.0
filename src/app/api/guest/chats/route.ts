@@ -38,9 +38,6 @@ export async function GET(request: Request) {
             visibility: true,
             createdAt: true,
             updatedAt: true,
-            _count: {
-              select: { messages: true },
-            },
           },
         }),
     );
@@ -53,7 +50,6 @@ export async function GET(request: Request) {
         visibility: chat.visibility,
         createdAt: chat.createdAt.toISOString(),
         updatedAt: chat.updatedAt.toISOString(),
-        messageCount: chat._count.messages,
       })),
       isGuest: true,
     });

@@ -76,7 +76,6 @@ describe("/api/guest/chats route", () => {
         visibility: "PRIVATE",
         createdAt: new Date("2026-02-16T10:00:00.000Z"),
         updatedAt: new Date("2026-02-16T11:00:00.000Z"),
-        _count: { messages: 2 },
       },
       {
         id: "chat-2",
@@ -85,7 +84,6 @@ describe("/api/guest/chats route", () => {
         visibility: "PRIVATE",
         createdAt: new Date("2026-02-15T10:00:00.000Z"),
         updatedAt: new Date("2026-02-15T11:00:00.000Z"),
-        _count: { messages: 5 },
       },
     ]);
 
@@ -112,9 +110,6 @@ describe("/api/guest/chats route", () => {
         visibility: true,
         createdAt: true,
         updatedAt: true,
-        _count: {
-          select: { messages: true },
-        },
       },
     });
 
@@ -127,7 +122,6 @@ describe("/api/guest/chats route", () => {
           visibility: "PRIVATE",
           createdAt: "2026-02-16T10:00:00.000Z",
           updatedAt: "2026-02-16T11:00:00.000Z",
-          messageCount: 2,
         },
         {
           id: "chat-2",
@@ -136,7 +130,6 @@ describe("/api/guest/chats route", () => {
           visibility: "PRIVATE",
           createdAt: "2026-02-15T10:00:00.000Z",
           updatedAt: "2026-02-15T11:00:00.000Z",
-          messageCount: 5,
         },
       ],
       isGuest: true,

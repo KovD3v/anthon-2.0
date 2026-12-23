@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   getAuthUser: vi.fn(),
-  getFullUser: vi.fn(),
+  getUserAccount: vi.fn(),
   getDailyUsage: vi.fn(),
   resolveEffectiveEntitlements: vi.fn(),
   isBillingSyncStale: vi.fn(),
@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/auth", () => ({
   getAuthUser: mocks.getAuthUser,
-  getFullUser: mocks.getFullUser,
+  getUserAccount: mocks.getUserAccount,
 }));
 
 vi.mock("@/lib/rate-limit", () => ({
@@ -35,7 +35,7 @@ const request = () => new Request("http://localhost/api/usage");
 describe("GET /api/usage", () => {
   beforeEach(() => {
     mocks.getAuthUser.mockReset();
-    mocks.getFullUser.mockReset();
+    mocks.getUserAccount.mockReset();
     mocks.getDailyUsage.mockReset();
     mocks.resolveEffectiveEntitlements.mockReset();
     mocks.isBillingSyncStale.mockReset();
@@ -45,7 +45,7 @@ describe("GET /api/usage", () => {
       user: { id: "user-1", role: "USER" },
       error: null,
     });
-    mocks.getFullUser.mockResolvedValue({
+    mocks.getUserAccount.mockResolvedValue({
       id: "user-1",
       clerkId: "clerk_1",
       isGuest: false,
@@ -171,7 +171,7 @@ describe("GET /api/usage", () => {
   });
 
   it("requires paid access when subscription is missing", async () => {
-    mocks.getFullUser.mockResolvedValue({
+    mocks.getUserAccount.mockResolvedValue({
       id: "user-1",
       clerkId: "clerk_1",
       isGuest: false,
@@ -188,7 +188,7 @@ describe("GET /api/usage", () => {
   });
 
   it("returns organization-funded usage without personal access", async () => {
-    mocks.getFullUser.mockResolvedValue({
+    mocks.getUserAccount.mockResolvedValue({
       id: "user-1",
       clerkId: "clerk_1",
       isGuest: false,
@@ -236,7 +236,7 @@ describe("GET /api/usage", () => {
   });
 
   it("skips Clerk sync when expired billing state was synced recently", async () => {
-    mocks.getFullUser.mockResolvedValue({
+    mocks.getUserAccount.mockResolvedValue({
       id: "user-1",
       clerkId: "clerk_1",
       isGuest: false,
@@ -257,7 +257,7 @@ describe("GET /api/usage", () => {
   });
 
   it("syncs when expired subscription state is stale", async () => {
-    mocks.getFullUser.mockResolvedValue({
+    mocks.getUserAccount.mockResolvedValue({
       id: "user-1",
       clerkId: "clerk_1",
       isGuest: false,
@@ -292,7 +292,7 @@ describe("GET /api/usage", () => {
   });
 
   it("keeps response stable when stale sync returns null", async () => {
-    mocks.getFullUser.mockResolvedValue({
+    mocks.getUserAccount.mockResolvedValue({
       id: "user-1",
       clerkId: "clerk_1",
       isGuest: false,
@@ -311,7 +311,7 @@ describe("GET /api/usage", () => {
   });
 
   it("returns 500 when downstream dependency throws", async () => {
-    mocks.getFullUser.mockRejectedValue(new Error("db failure"));
+    mocks.getUserAccount.mockRejectedValue(new Error("db failure"));
 
     const response = await GET(request());
 

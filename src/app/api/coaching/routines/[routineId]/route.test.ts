@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => {
   };
   return {
     getAuthUser: vi.fn(),
+    queryRaw: vi.fn(async () => []),
     routineFindFirst,
     routineUpdateMany,
     routineUpdate,
@@ -26,6 +27,7 @@ const mocks = vi.hoisted(() => {
 vi.mock("@/lib/auth", () => ({ getAuthUser: mocks.getAuthUser }));
 vi.mock("@/lib/db", () => ({
   prisma: {
+    $queryRaw: mocks.queryRaw,
     routine: {
       findFirst: mocks.routineFindFirst,
       update: mocks.routineUpdate,

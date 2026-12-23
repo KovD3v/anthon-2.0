@@ -445,6 +445,53 @@ describe("external inbound lifecycle", () => {
     );
   });
 
+  it("reads the identity without waiting for the duplicate check", async () => {
+    let finishDuplicateCheck: (value: null) => void = () => undefined;
+    mocks.messageFindFirst.mockReturnValue(
+      new Promise((resolve) => {
+        finishDuplicateCheck = resolve;
+      }),
+    );
+
+    const prepared = prepareExternalChannelInbound(buildEnvelope());
+
+    expect(mocks.channelIdentityFindUnique).toHaveBeenCalledOnce();
+    expect(mocks.ensureConversationThread).not.toHaveBeenCalled();
+    finishDuplicateCheck(null);
+    await expect(prepared).resolves.toMatchObject({ mode: "generate" });
+    expect(mocks.channelIdentityFindUnique).toHaveBeenCalledOnce();
+  });
+
+  it("answers a duplicate even when the parallel identity read fails", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      mocks.channelIdentityFindUnique.mockRejectedValue(new Error("read"));
+      mocks.messageFindFirst.mockResolvedValue(existingInbound("COMPLETED"));
+
+      await expect(
+        prepareExternalChannelInbound(buildEnvelope()),
+      ).resolves.toEqual({ status: "duplicate", reason: "completed" });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(unhandled).not.toHaveBeenCalled();
+      expect(mocks.channelIdentityCreate).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+
+  it("creates nothing when the identity read of a new message fails", async () => {
+    mocks.channelIdentityFindUnique.mockRejectedValue(new Error("read"));
+
+    await expect(
+      prepareExternalChannelInbound(buildEnvelope()),
+    ).rejects.toThrow("read");
+
+    expect(mocks.channelIdentityCreate).not.toHaveBeenCalled();
+    expect(mocks.messageCreate).not.toHaveBeenCalled();
+  });
+
   it("propagates a non-idempotency persistence error without downstream work", async () => {
     mocks.messageCreate.mockRejectedValue(new Error("database unavailable"));
 

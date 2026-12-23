@@ -342,6 +342,43 @@ describe("multimodal media validation", () => {
     },
   );
 
+  it("loads the attachments of a message together and keeps their order", async () => {
+    const first = Promise.withResolvers<Response>();
+    const second = Promise.withResolvers<Response>();
+    const secondBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe1]);
+    const secondUrl = `https://${TRUSTED_HOST}/attachments/user-1/second.jpg`;
+    const jpeg = (bytes: Buffer) =>
+      new Response(new Uint8Array(bytes), {
+        headers: { "Content-Type": "image/jpeg" },
+      });
+    const fetchSpy = vi.fn((url: string | URL | Request) =>
+      String(url) === secondUrl ? second.promise : first.promise,
+    );
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const messages = toOpenRouterMessages("system", [
+      {
+        role: "user",
+        content: [TRUSTED_IMAGE_URL, secondUrl].map((data) => ({
+          type: "file",
+          data,
+          mediaType: "image/jpeg",
+          size: 4,
+        })),
+      },
+    ] as never);
+    await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(2));
+    second.resolve(jpeg(secondBytes));
+    first.resolve(jpeg(JPEG_BYTES));
+
+    const content = JSON.stringify((await messages)[1]?.content);
+    const firstAt = content.indexOf(JPEG_BYTES.toString("base64"));
+    expect(firstAt).toBeGreaterThan(-1);
+    expect(content.indexOf(secondBytes.toString("base64"))).toBeGreaterThan(
+      firstAt,
+    );
+  });
+
   it("rejects oversized metadata and response content length without reading a body", async () => {
     const fetchSpy = vi.fn().mockResolvedValue(
       new Response(PDF_BYTES, {

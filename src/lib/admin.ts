@@ -1,5 +1,11 @@
 import { prisma } from "@/lib/db";
 
+interface MessageOverviewRow {
+  total: bigint;
+  inPeriod: bigint;
+  costUsd: number | null;
+}
+
 /**
  * Calculate start date from range string
  */
@@ -24,37 +30,37 @@ export function getStartDate(range: string): Date | null {
  */
 export async function getOverviewStats(startDate: Date | null) {
   const whereDate = startDate ? { createdAt: { gte: startDate } } : {};
+  const since = startDate ?? new Date(0);
 
-  const [
-    totalUsers,
-    newUsers,
-    totalMessages,
-    newMessages,
-    totalCost,
-    ragDocuments,
-  ] = await Promise.all([
+  const [totalUsers, newUsers, [messages], ragDocuments] = await Promise.all([
     prisma.user.count(),
     prisma.user.count({ where: whereDate }),
-    prisma.message.count(),
-    prisma.message.count({ where: whereDate }),
-    prisma.message.aggregate({
-      _sum: { costUsd: true },
-      where: { ...whereDate, costUsd: { not: null } },
-    }),
+    // One pass over the messages instead of one per figure. Raw SQL bypasses the
+    // soft-delete extension, so its filter is explicit.
+    prisma.$queryRaw<MessageOverviewRow[]>`
+      SELECT
+        COUNT(*) AS total,
+        COUNT(*) FILTER (WHERE "createdAt" >= ${since}) AS "inPeriod",
+        SUM("costUsd") FILTER (WHERE "createdAt" >= ${since}) AS "costUsd"
+      FROM "Message"
+      WHERE "deletedAt" IS NULL
+    `,
     prisma.ragDocument.count(),
   ]);
+  const totalMessages = Number(messages?.total ?? 0);
+  const newMessages = Number(messages?.inPeriod ?? 0);
+  const totalCostUsd = messages?.costUsd ?? 0;
 
   const avgMessagesPerUser = totalUsers > 0 ? totalMessages / totalUsers : 0;
-  const costPerUser =
-    newUsers > 0 ? (totalCost._sum.costUsd || 0) / newUsers : 0;
+  const costPerUser = newUsers > 0 ? totalCostUsd / newUsers : 0;
 
   return {
     totalUsers,
     newUsersInPeriod: newUsers,
     totalMessages,
     messagesInPeriod: newMessages,
-    totalCostUsd: totalCost._sum.costUsd || 0,
-    costInPeriod: totalCost._sum.costUsd || 0,
+    totalCostUsd,
+    costInPeriod: totalCostUsd,
     avgMessagesPerUser: Math.round(avgMessagesPerUser * 10) / 10,
     costPerUser: Math.round(costPerUser * 1000000) / 1000000,
     ragDocuments,

@@ -1,4 +1,8 @@
-import { del, get, put } from "@vercel/blob";
+import type { put as putBlob } from "@vercel/blob";
+
+// The Blob SDK brings its own HTTP client, so it loads with the first stored
+// object instead of with every route that can store one.
+const loadBlobSdk = () => import("@vercel/blob");
 
 const PRIVATE_BLOB_HOST_SUFFIX = ".private.blob.vercel-storage.com";
 const VOICE_PATH_PREFIX = "voice/";
@@ -64,13 +68,16 @@ function getPrivateVoiceBlobPathname(url: string): string {
 
 export async function putPrivateVoiceBlob(
   pathname: string,
-  body: Parameters<typeof put>[1],
+  body: Parameters<typeof putBlob>[1],
 ) {
   assertVoicePathname(pathname);
 
+  const token = getPrivateVoiceBlobToken();
+  const { put } = await loadBlobSdk();
+
   return put(pathname, body, {
     access: "private",
-    token: getPrivateVoiceBlobToken(),
+    token,
     contentType: "audio/mpeg",
     addRandomSuffix: true,
     // Keep the server-side private-store cache short. Browser responses are
@@ -87,13 +94,15 @@ export async function getPrivateVoiceBlob(
   },
 ) {
   const pathname = getPrivateVoiceBlobPathname(url);
+  const token = getPrivateVoiceBlobToken();
+  const { get } = await loadBlobSdk();
 
   // Resolve the URL again from the dedicated token instead of fetching the
   // persisted host directly. This keeps a database value from directing the
   // voice credential to another store, even within Vercel's Blob domain.
   return get(pathname, {
     access: "private",
-    token: getPrivateVoiceBlobToken(),
+    token,
     ifNoneMatch: options?.ifNoneMatch ?? undefined,
     // @vercel/blob forwards these SDK headers to the authenticated store. It
     // has no dedicated Range option, so this preserves media seek semantics.
@@ -107,7 +116,8 @@ export async function getPrivateVoiceBlob(
  * token; cleanup can retain the database row for a later retry.
  */
 export async function deletePrivateVoiceBlob(url: string): Promise<void> {
-  await del(getPrivateVoiceBlobPathname(url), {
-    token: getPrivateVoiceBlobToken(),
-  });
+  const pathname = getPrivateVoiceBlobPathname(url);
+  const token = getPrivateVoiceBlobToken();
+  const { del } = await loadBlobSdk();
+  await del(pathname, { token });
 }

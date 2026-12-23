@@ -11,12 +11,14 @@ export function RoutineSidebarShelf({
   isLoading,
   error,
   onRetry,
+  onNavigate,
 }: {
   routines: RoutineCardData[];
   activeTotal?: number | null;
   isLoading: boolean;
   error: string | null;
   onRetry: () => void;
+  onNavigate?: () => void;
 }) {
   const activeCount =
     activeTotal ??
@@ -31,6 +33,7 @@ export function RoutineSidebarShelf({
     >
       <Link
         href="/chat/routines"
+        onNavigate={onNavigate}
         className="flex min-h-11 min-w-0 items-center gap-2 rounded-xl px-2 py-1.5 outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
         aria-label={`Routine, ${activeLabel}`}
       >

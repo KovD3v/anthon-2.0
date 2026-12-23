@@ -1,6 +1,8 @@
 import "server-only";
 
 import { revalidateTag } from "next/cache";
+import { connection } from "next/server";
+import { cache } from "react";
 import { prisma } from "@/lib/db";
 import {
   clearGuestCookie,
@@ -75,3 +77,14 @@ export async function convertGuestForAuthenticatedUser(
   );
   return "migrated";
 }
+
+/**
+ * Conversion shared by the chat layout and page of one render, so parallel
+ * segments await a single migration. Prefetch renders stop at `connection()`.
+ */
+export const convertGuestDuringRender = cache(async (userId: string) => {
+  if (!(await getGuestTokenFromCookies())) return "no_cookie" as const;
+
+  await connection();
+  return convertGuestForAuthenticatedUser(userId, { canMutateCookies: false });
+});

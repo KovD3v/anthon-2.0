@@ -1,6 +1,3 @@
-"use client";
-
-import { m } from "framer-motion";
 import {
   ArrowRight,
   Brain,
@@ -11,9 +8,9 @@ import {
   Zap,
 } from "lucide-react";
 import Link from "next/link";
+import { displayBold } from "@/components/fonts/display-bold";
 import { Button } from "@/components/ui/button";
 import { PageWrapper } from "@/components/ui/page-wrapper";
-import { defaultTransition, fadeUp } from "@/lib/motion";
 
 export default function HelpPage() {
   const features = [
@@ -72,16 +69,13 @@ export default function HelpPage() {
         <div className="container relative mx-auto max-w-5xl px-4 py-16 sm:px-6 lg:px-8">
           {/* Header */}
           <div className="mb-16 text-center">
-            <m.div
-              variants={fadeUp}
-              initial="hidden"
-              animate="show"
-              transition={defaultTransition}
-            >
+            <div className="enter-up">
               <p className="font-mono text-[0.68rem] font-semibold uppercase tracking-[0.2em] text-muted-foreground">
                 Centro assistenza
               </p>
-              <h1 className="font-display mb-6 mt-4 text-5xl font-bold uppercase leading-none tracking-tight text-foreground sm:text-6xl">
+              <h1
+                className={`${displayBold.variable} font-display mb-6 mt-4 text-5xl font-bold uppercase leading-none tracking-tight text-foreground sm:text-6xl`}
+              >
                 Come usare{" "}
                 <span className="underline decoration-brand-yellow decoration-[0.2em] underline-offset-[0.1em]">
                   Anthon
@@ -91,19 +85,16 @@ export default function HelpPage() {
                 Qui trovi le funzioni principali e le scorciatoie da tastiera
                 per usarle più in fretta.
               </p>
-            </m.div>
+            </div>
           </div>
 
           {/* Features Grid */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-8 mb-24">
             {features.map((feature, index) => (
-              <m.div
+              <div
                 key={feature.title}
-                variants={fadeUp}
-                initial="hidden"
-                animate="show"
-                transition={{ ...defaultTransition, delay: index * 0.08 }}
-                className="group relative overflow-hidden rounded-2xl border border-border bg-card p-8 transition-colors hover:border-foreground/30"
+                style={{ animationDelay: `${index * 80}ms` }}
+                className="enter-up group relative overflow-hidden rounded-2xl border border-border bg-card p-8 transition-colors hover:border-foreground/30"
               >
                 <div className="flex items-start gap-4">
                   <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-brand-yellow text-[#171714]">
@@ -118,17 +109,14 @@ export default function HelpPage() {
                     </p>
                   </div>
                 </div>
-              </m.div>
+              </div>
             ))}
           </div>
 
           {/* Shortcuts Section */}
-          <m.div
-            variants={fadeUp}
-            initial="hidden"
-            animate="show"
-            transition={{ ...defaultTransition, delay: 0.3 }}
-            className="mb-20 rounded-3xl border border-border bg-card p-8 sm:p-12"
+          <div
+            style={{ animationDelay: "300ms" }}
+            className="enter-up mb-20 rounded-3xl border border-border bg-card p-8 sm:p-12"
           >
             <div className="flex items-center gap-2 mb-8">
               <Keyboard className="h-8 w-8 text-foreground" />
@@ -165,7 +153,7 @@ export default function HelpPage() {
                 </div>
               ))}
             </div>
-          </m.div>
+          </div>
 
           {/* CTA */}
           <div className="text-center">

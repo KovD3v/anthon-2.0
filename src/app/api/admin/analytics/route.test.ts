@@ -4,7 +4,6 @@ const mocks = vi.hoisted(() => ({
   requireAdmin: vi.fn(),
   userCount: vi.fn(),
   userFindMany: vi.fn(),
-  messageCount: vi.fn(),
   messageAggregate: vi.fn(),
   messageFindMany: vi.fn(),
   messageGroupBy: vi.fn(),
@@ -24,7 +23,6 @@ vi.mock("@/lib/db", () => ({
       findMany: mocks.userFindMany,
     },
     message: {
-      count: mocks.messageCount,
       aggregate: mocks.messageAggregate,
       findMany: mocks.messageFindMany,
       groupBy: mocks.messageGroupBy,
@@ -42,7 +40,6 @@ describe("GET /api/admin/analytics", () => {
     mocks.requireAdmin.mockReset();
     mocks.userCount.mockReset();
     mocks.userFindMany.mockReset();
-    mocks.messageCount.mockReset();
     mocks.messageAggregate.mockReset();
     mocks.messageFindMany.mockReset();
     mocks.messageGroupBy.mockReset();
@@ -52,7 +49,6 @@ describe("GET /api/admin/analytics", () => {
     mocks.requireAdmin.mockResolvedValue({ errorResponse: null });
 
     mocks.userCount.mockResolvedValue(10);
-    mocks.messageCount.mockResolvedValue(50);
     mocks.messageAggregate.mockResolvedValue({
       _sum: {
         costUsd: 5,
@@ -67,32 +63,6 @@ describe("GET /api/admin/analytics", () => {
       _count: 10,
     });
     mocks.ragDocumentCount.mockResolvedValue(4);
-    mocks.messageFindMany.mockResolvedValue([
-      {
-        createdAt: new Date("2026-02-15T10:00:00.000Z"),
-        userId: "u1",
-        role: "USER",
-        costUsd: 1,
-      },
-      {
-        createdAt: new Date("2026-02-15T12:00:00.000Z"),
-        userId: "u1",
-        role: "ASSISTANT",
-        costUsd: 2,
-      },
-    ]);
-    mocks.userFindMany.mockResolvedValue([
-      {
-        id: "u1",
-        createdAt: new Date("2026-02-15T00:00:00.000Z"),
-      },
-    ]);
-    mocks.messageGroupBy
-      .mockResolvedValueOnce([
-        { userId: "u1", _count: 12 },
-        { userId: "u2", _count: 1 },
-      ])
-      .mockResolvedValueOnce([{ userId: "u1" }]);
     mocks.queryRaw.mockResolvedValue([
       {
         signup: BigInt(1),
@@ -121,6 +91,9 @@ describe("GET /api/admin/analytics", () => {
   });
 
   it("returns overview analytics", async () => {
+    mocks.queryRaw.mockResolvedValue([
+      { total: BigInt(50), inPeriod: BigInt(50), costUsd: 5 },
+    ]);
     const response = await GET(
       new Request(
         "http://localhost/api/admin/analytics?type=overview",
@@ -142,6 +115,20 @@ describe("GET /api/admin/analytics", () => {
   });
 
   it("returns usage analytics", async () => {
+    mocks.queryRaw
+      .mockResolvedValueOnce([{ day: "2026-02-15", count: BigInt(2) }])
+      .mockResolvedValueOnce([{ day: "2026-02-15", count: BigInt(1) }])
+      .mockResolvedValueOnce([
+        {
+          users: BigInt(2),
+          upTo10: BigInt(1),
+          upTo50: BigInt(1),
+          upTo100: BigInt(0),
+          upTo500: BigInt(0),
+          over500: BigInt(0),
+          active: BigInt(1),
+        },
+      ]);
     const response = await GET(
       new Request("http://localhost/api/admin/analytics?type=usage") as never,
     );
@@ -161,11 +148,12 @@ describe("GET /api/admin/analytics", () => {
       activeUsersInPeriod: 1,
       totalUsers: 10,
     });
+    expect(mocks.messageFindMany).not.toHaveBeenCalled();
+    expect(mocks.userFindMany).not.toHaveBeenCalled();
   });
 
   it("returns cost analytics", async () => {
-    // Clear one-time mock queue configured in beforeEach for usage/funnel paths.
-    mocks.messageGroupBy.mockReset();
+    mocks.queryRaw.mockResolvedValue([{ day: "2026-02-15", costUsd: 3 }]);
     mocks.messageGroupBy.mockResolvedValue([
       { model: "gpt-4", _sum: { costUsd: 2.5 }, _count: 5 },
     ]);
@@ -192,6 +180,7 @@ describe("GET /api/admin/analytics", () => {
       ],
       costByDay: { "2026-02-15": 3 },
     });
+    expect(mocks.messageFindMany).not.toHaveBeenCalled();
   });
 
   it("returns funnel analytics", async () => {

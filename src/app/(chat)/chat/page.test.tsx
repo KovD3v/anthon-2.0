@@ -70,7 +70,6 @@ const chat = (id: string, title: string, updatedAt: string): Chat => ({
   updatedAt,
   createdAt: updatedAt,
   visibility: "PRIVATE",
-  messageCount: 2,
 });
 
 const activeRoutine: RoutineCardData = {
@@ -341,7 +340,7 @@ describe("chat landing page", () => {
     await screen.findByRole("group", { name: "Esito del tentativo" });
     await user.click(screen.getByRole("button", { name: "Archivia routine" }));
 
-    const dialog = screen.getByRole("alertdialog", {
+    const dialog = await screen.findByRole("alertdialog", {
       name: "Archiviare la routine?",
     });
     expect(mocks.archiveRoutine).not.toHaveBeenCalled();
@@ -395,7 +394,7 @@ describe("chat landing page", () => {
 
     await screen.findByRole("group", { name: "Esito del tentativo" });
     await user.click(screen.getByRole("button", { name: "Archivia routine" }));
-    const dialog = screen.getByRole("alertdialog", {
+    const dialog = await screen.findByRole("alertdialog", {
       name: "Archiviare la routine?",
     });
     mocks.routerReplace.mockClear();
@@ -432,7 +431,7 @@ describe("chat landing page", () => {
 
     await screen.findByRole("group", { name: "Esito del tentativo" });
     await user.click(screen.getByRole("button", { name: "Archivia routine" }));
-    const dialog = screen.getByRole("alertdialog", {
+    const dialog = await screen.findByRole("alertdialog", {
       name: "Archiviare la routine?",
     });
     mocks.routerReplace.mockClear();
@@ -467,7 +466,7 @@ describe("chat landing page", () => {
 
     await screen.findByRole("group", { name: "Esito del tentativo" });
     await user.click(screen.getByRole("button", { name: "Archivia routine" }));
-    const dialog = screen.getByRole("alertdialog", {
+    const dialog = await screen.findByRole("alertdialog", {
       name: "Archiviare la routine?",
     });
     await user.click(within(dialog).getByRole("button", { name: "Annulla" }));
@@ -506,6 +505,34 @@ describe("chat landing page", () => {
     );
     expect(mocks.openRoutineCheckIn).not.toHaveBeenCalled();
     expect(mocks.createChat).not.toHaveBeenCalled();
+  });
+
+  it("opens the check-in on the next request when its code failed to load", async () => {
+    vi.resetModules();
+    vi.doMock("../components/RoutineCheckInForm", () => {
+      throw new Error("chunk not found");
+    });
+    const { default: FreshChatPage } = await import("./page");
+    mocks.context.activeRoutine = {
+      ...pendingRoutine,
+      sourceChatId: null,
+      sourceAssistantMessageId: null,
+    };
+    mocks.searchParams = new URLSearchParams("checkInRoutineId=routine-1");
+    const view = render(<FreshChatPage />);
+    await waitFor(() =>
+      expect(mocks.routerReplace).toHaveBeenCalledWith("/chat"),
+    );
+    mocks.searchParams = new URLSearchParams();
+    view.rerender(<FreshChatPage />);
+
+    vi.doUnmock("../components/RoutineCheckInForm");
+    mocks.searchParams = new URLSearchParams("checkInRoutineId=routine-1");
+    view.rerender(<FreshChatPage />);
+
+    expect(
+      await screen.findByRole("group", { name: "Esito del tentativo" }),
+    ).toBeTruthy();
   });
 
   it("does not restore a consumed orphan check-in after navigating away and back", async () => {

@@ -6,6 +6,7 @@ import {
 } from "./routine-client";
 
 afterEach(() => {
+  vi.doUnmock("./routine-client-schemas");
   vi.unstubAllGlobals();
 });
 
@@ -150,5 +151,23 @@ describe("fetchActiveRoutineForReturn", () => {
     await expect(fetchRoutineCollection({ status: "ACTIVE" })).rejects.toEqual(
       new RoutineClientError("Risposta del server non valida. Riprova.", 200),
     );
+  });
+});
+
+describe("saveRoutineProposal", () => {
+  it("sends nothing when the response validators cannot load", async () => {
+    vi.resetModules();
+    vi.doMock("./routine-client-schemas", () => {
+      throw new Error("chunk not found");
+    });
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const { saveRoutineProposal } = await import("./routine-client");
+
+    await expect(saveRoutineProposal("assistant-1")).rejects.toMatchObject({
+      name: "RoutineClientError",
+      status: null,
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

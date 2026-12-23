@@ -15,11 +15,11 @@ import { persistAssistantOutput } from "@/lib/channel-flow/persistence";
 import {
   claimWebInboundMessage,
   createWebTextStreamResponse,
-  findExistingWebInboundMessage,
   getWebClientPayloadHash,
   isValidWebClientMessageId,
+  loadRecentWebMessages,
   parseWebTimeZone,
-  recentWebMessagesQuery,
+  resolveWebTurnScope,
   textFromPersistedAssistant,
   WebInboundConflictError,
   webRequestContext,
@@ -29,7 +29,6 @@ import {
   WebAttachmentInputError,
 } from "@/lib/channels/web/attachment-input";
 import { isRoutineFeatureEnabled } from "@/lib/coaching/routine-feature";
-import { ensureConversationThread } from "@/lib/conversations/threads";
 import { connectDatabase, prisma } from "@/lib/db";
 import { LatencyLogger } from "@/lib/latency-logger";
 import { withRequestLogContext } from "@/lib/logger";
@@ -46,21 +45,17 @@ import {
   resolveTechnicalMetricsVisibility,
 } from "@/lib/technical-metrics";
 import { transcribeAudio } from "@/lib/transcription";
-import { decideWebVoiceMode, getVoiceUnavailability } from "@/lib/voice";
+import {
+  decideWebVoiceMode,
+  getSystemLoad,
+  getVoiceUnavailability,
+} from "@/lib/voice";
 import { getVoicePlanConfig } from "@/lib/voice/config";
 import {
   getVoiceGenerationExpiry,
   scheduleVoiceGenerationJob,
   withVoiceGenerationStatus,
 } from "@/lib/voice/generation-jobs";
-
-function hasPersistedChatMessages(chat: {
-  messages?: Array<unknown>;
-  _count?: { messages?: number };
-}): boolean {
-  if (Array.isArray(chat.messages)) return chat.messages.length > 0;
-  return (chat._count?.messages ?? 0) > 0;
-}
 
 export async function handleWebChatPost(request: Request) {
   return withRequestLogContext(
@@ -232,7 +227,7 @@ export async function handleWebChatPost(request: Request) {
           return onboardingRequiredResponse(`/chat/${chatId}`);
         }
 
-        const routineProposalAllowedPromise = isRoutineFeatureEnabled({
+        const routineProposalAllowed = isRoutineFeatureEnabled({
           distinctId: clerkId,
           role: user.role,
           isGuest: user.isGuest,
@@ -242,56 +237,20 @@ export async function handleWebChatPost(request: Request) {
         let planId = user.subscription?.planId;
 
         // Verify chat ownership and resolve the canonical conversation thread.
-        const chatContext = await traceCollector.measure(
-          "chat_lookup",
-          async () => {
-            const chat = await LatencyLogger.measure(
+        let scope: Awaited<ReturnType<typeof resolveWebTurnScope>>;
+        try {
+          scope = await traceCollector.measure("chat_lookup", () =>
+            LatencyLogger.measure(
               "DB: Verify chat ownership",
               () =>
-                prisma.chat.findFirst({
-                  where: { id: chatId, userId: user.id },
-                  select: {
-                    id: true,
-                    title: true,
-                    customTitle: true,
-                    visibility: true,
-                    messages: recentWebMessagesQuery,
-                  },
+                resolveWebTurnScope({
+                  userId: user.id,
+                  chatId,
+                  clientMessageId,
+                  payloadHash: clientPayloadHash,
                 }),
               "🌐 Chat API Request",
-            );
-            if (!chat) return { chat: null, conversationThread: null };
-
-            const conversationThread = await ensureConversationThread({
-              userId: user.id,
-              channel: "WEB",
-              externalThreadId: chatId,
-              chatId,
-            });
-            return { chat, conversationThread };
-          },
-        );
-
-        if (!chatContext.chat || !chatContext.conversationThread) {
-          return Response.json(
-            { error: "Chat not found or access denied" },
-            { status: 404 },
-          );
-        }
-        const { chat, conversationThread } = chatContext;
-
-        let existingInbound: Awaited<
-          ReturnType<typeof findExistingWebInboundMessage>
-        >;
-        try {
-          existingInbound = await traceCollector.measure("inbound_claim", () =>
-            findExistingWebInboundMessage({
-              userId: user.id,
-              chatId,
-              conversationThreadId: conversationThread.id,
-              clientMessageId,
-              payloadHash: clientPayloadHash,
-            }),
+            ),
           );
         } catch (error) {
           if (error instanceof WebInboundConflictError) {
@@ -302,6 +261,14 @@ export async function handleWebChatPost(request: Request) {
           }
           throw error;
         }
+
+        if (!scope) {
+          return Response.json(
+            { error: "Chat not found or access denied" },
+            { status: 404 },
+          );
+        }
+        const { chat, conversationThread, existingInbound } = scope;
 
         if (existingInbound?.generatedResponse) {
           const savedText = textFromPersistedAssistant(
@@ -321,34 +288,32 @@ export async function handleWebChatPost(request: Request) {
           isBillingSyncStale(user.billingSyncedAt) &&
           (!subscriptionStatus || !planId || subscriptionStatus !== "ACTIVE");
 
-        if (shouldSyncSubscription) {
-          const syncedSubscription = await traceCollector.measure(
-            "billing_sync",
-            () =>
-              LatencyLogger.measure(
-                "Billing: Sync personal subscription",
-                () =>
-                  syncPersonalSubscription({
-                    userId: user.id,
-                    clerkUserId: clerkId,
-                    current: {
-                      status: subscriptionStatus,
-                      planId,
-                    },
-                  }),
-                "🌐 Chat API Request",
-              ),
-          );
+        const checkCurrentAccess = async () => {
+          if (shouldSyncSubscription) {
+            const syncedSubscription = await traceCollector.measure(
+              "billing_sync",
+              () =>
+                LatencyLogger.measure(
+                  "Billing: Sync personal subscription",
+                  () =>
+                    syncPersonalSubscription({
+                      userId: user.id,
+                      clerkUserId: clerkId,
+                      current: {
+                        status: subscriptionStatus,
+                        planId,
+                      },
+                    }),
+                  "🌐 Chat API Request",
+                ),
+            );
 
-          subscriptionStatus = syncedSubscription?.status ?? subscriptionStatus;
-          planId = syncedSubscription?.planId ?? planId;
-        }
+            subscriptionStatus =
+              syncedSubscription?.status ?? subscriptionStatus;
+            planId = syncedSubscription?.planId ?? planId;
+          }
 
-        // Check rate limit after ownership verification so missing or
-        // inaccessible chats do not consume quota.
-        const rateLimitResult = await traceCollector.measure(
-          "rate_limit_check",
-          () =>
+          return traceCollector.measure("rate_limit_check", () =>
             LatencyLogger.measure(
               "Rate Limit: Check limits",
               () =>
@@ -361,7 +326,15 @@ export async function handleWebChatPost(request: Request) {
                 ),
               "🌐 Chat API Request",
             ),
-        );
+          );
+        };
+
+        // Check rate limit after ownership verification so missing or
+        // inaccessible chats do not consume quota.
+        const [rateLimitResult, recentMessages] = await Promise.all([
+          checkCurrentAccess(),
+          loadRecentWebMessages(chat.id),
+        ]);
 
         if (!rateLimitResult.allowed) {
           return Response.json(
@@ -379,8 +352,7 @@ export async function handleWebChatPost(request: Request) {
           );
         }
 
-        const requestConversationMessageCount =
-          (chat.messages?.length ?? 0) + 1;
+        const requestConversationMessageCount = recentMessages.length + 1;
 
         let resolvedMessageParts: Awaited<
           ReturnType<typeof resolveOwnedWebMessageParts>
@@ -459,6 +431,21 @@ export async function handleWebChatPost(request: Request) {
           );
         }
 
+        const voicePlanConfig = getVoicePlanConfig(
+          subscriptionStatus,
+          user.role,
+          planId,
+          user.isGuest,
+          rateLimitResult.effectiveEntitlements?.modelTier,
+        );
+        const voiceEnabled = user.preferences?.voiceEnabled ?? true;
+        // A voice note is answered by voice, so its provider load is requested
+        // while the note is still being transcribed.
+        const voiceSystemLoad =
+          hadAudioAttachment && voicePlanConfig.enabled && voiceEnabled
+            ? getSystemLoad()
+            : undefined;
+
         let aiMessageParts: ChannelMessagePart[];
         let aiUserMessageText: string;
         let aiHasAudio: boolean;
@@ -496,7 +483,7 @@ export async function handleWebChatPost(request: Request) {
         }
 
         const recentContext = webRequestContext(
-          chat.messages,
+          recentMessages,
           message.id,
           aiUserMessageText,
         );
@@ -523,13 +510,6 @@ export async function handleWebChatPost(request: Request) {
           }
         }
 
-        const voicePlanConfig = getVoicePlanConfig(
-          subscriptionStatus,
-          user.role,
-          planId,
-          user.isGuest,
-          rateLimitResult.effectiveEntitlements?.modelTier,
-        );
         const voiceDecision = await decideWebVoiceMode({
           userId: user.id,
           chatId,
@@ -538,10 +518,9 @@ export async function handleWebChatPost(request: Request) {
             role,
             content: text.slice(0, 500),
           })),
-          userPreferences: {
-            voiceEnabled: user.preferences?.voiceEnabled ?? true,
-          },
+          userPreferences: { voiceEnabled },
           planConfig: voicePlanConfig,
+          systemLoad: voiceSystemLoad,
           planId,
           hasAttachments: Boolean(hasAttachments),
           abortSignal: request.signal,
@@ -563,7 +542,6 @@ export async function handleWebChatPost(request: Request) {
           });
 
         if (voiceDecision.mode === "VOICE") {
-          const routineProposalAllowed = await routineProposalAllowedPromise;
           const voiceResponse = await handleVoiceFirstWebResponse({
             userId: user.id,
             chatId,
@@ -616,12 +594,13 @@ export async function handleWebChatPost(request: Request) {
           chatId,
           conversationThreadId: conversationThread.id,
           sourceMessageId: message.id,
+          isNewSourceMessage: inboundClaim.created,
           userMessage: aiUserMessageText,
           planId,
           subscriptionStatus,
           hasAttachments: Boolean(hasAttachments),
           effectiveEntitlements: rateLimitResult.effectiveEntitlements,
-          skipConversationHistory: !hasPersistedChatMessages(chat),
+          skipConversationHistory: recentMessages.length === 0,
           onPreparedTurnRejected(context) {
             preparedTurnContext = context;
           },
@@ -629,8 +608,6 @@ export async function handleWebChatPost(request: Request) {
         if (comparisonResponse) {
           return comparisonResponse;
         }
-
-        const routineProposalAllowed = await routineProposalAllowedPromise;
 
         const flowResult = await runChannelFlow({
           channel: "WEB",
@@ -666,7 +643,7 @@ export async function handleWebChatPost(request: Request) {
             responseMode: "text",
             voiceEnabled: voiceUnavailableReason ? false : undefined,
             voiceUnavailableReason,
-            skipConversationHistory: !hasPersistedChatMessages(chat),
+            skipConversationHistory: recentMessages.length === 0,
             routineProposalAllowed,
             preparedTurnContext,
           },
@@ -926,7 +903,7 @@ async function handleVoiceFirstWebResponse({
   hasAudio?: boolean;
   inputOrigin?: "text" | "transcribed_voice" | "direct_media";
   voiceDecision: Awaited<ReturnType<typeof decideWebVoiceMode>>;
-  routineProposalAllowed: boolean;
+  routineProposalAllowed: Promise<boolean>;
   abortSignal?: AbortSignal;
   includeTechnicalMetrics: boolean;
   includeTechnicalDiagnostics: boolean;

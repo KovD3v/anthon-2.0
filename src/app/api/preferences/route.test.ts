@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   getAuthUser: vi.fn(),
   userFindUnique: vi.fn(),
+  preferencesFindUnique: vi.fn(),
   preferencesUpsert: vi.fn(),
 }));
 
@@ -16,6 +17,7 @@ vi.mock("@/lib/db", () => ({
       findUnique: mocks.userFindUnique,
     },
     preferences: {
+      findUnique: mocks.preferencesFindUnique,
       upsert: mocks.preferencesUpsert,
     },
   },
@@ -27,24 +29,22 @@ describe("/api/preferences route", () => {
   beforeEach(() => {
     mocks.getAuthUser.mockReset();
     mocks.userFindUnique.mockReset();
+    mocks.preferencesFindUnique.mockReset();
     mocks.preferencesUpsert.mockReset();
 
     mocks.getAuthUser.mockResolvedValue({
       user: { id: "user-1", role: "USER" },
       error: null,
     });
-    mocks.userFindUnique.mockResolvedValue({
-      id: "user-1",
-      role: "USER",
-      preferences: {
-        userId: "user-1",
-        voiceEnabled: false,
-        tone: "friendly",
-        mode: "coach",
-        language: "EN",
-        push: false,
-        showTechnicalMetrics: null,
-      },
+    mocks.userFindUnique.mockResolvedValue({ id: "user-1", role: "USER" });
+    mocks.preferencesFindUnique.mockResolvedValue({
+      userId: "user-1",
+      voiceEnabled: false,
+      tone: "friendly",
+      mode: "coach",
+      language: "EN",
+      push: false,
+      showTechnicalMetrics: null,
     });
     mocks.preferencesUpsert.mockResolvedValue({
       userId: "user-1",
@@ -83,7 +83,10 @@ describe("/api/preferences route", () => {
     expect(response.status).toBe(200);
     expect(mocks.userFindUnique).toHaveBeenCalledWith({
       where: { id: "user-1" },
-      include: { preferences: true },
+      select: { role: true, deletedAt: true },
+    });
+    expect(mocks.preferencesFindUnique).toHaveBeenCalledWith({
+      where: { userId: "user-1" },
     });
     await expect(response.json()).resolves.toEqual({
       userId: "user-1",
@@ -98,11 +101,8 @@ describe("/api/preferences route", () => {
   });
 
   it("GET falls back to defaults when preferences are missing", async () => {
-    mocks.userFindUnique.mockResolvedValue({
-      id: "user-1",
-      role: "USER",
-      preferences: null,
-    });
+    mocks.userFindUnique.mockResolvedValue({ role: "USER" });
+    mocks.preferencesFindUnique.mockResolvedValue(null);
 
     const response = await GET();
 
@@ -128,11 +128,8 @@ describe("/api/preferences route", () => {
         user: { id: "user-1", role },
         error: null,
       });
-      mocks.userFindUnique.mockResolvedValue({
-        id: "user-1",
-        role,
-        preferences: null,
-      });
+      mocks.userFindUnique.mockResolvedValue({ role });
+      mocks.preferencesFindUnique.mockResolvedValue(null);
 
       const response = await GET();
 
@@ -149,18 +146,15 @@ describe("/api/preferences route", () => {
       user: { id: "user-1", role: "ADMIN" },
       error: null,
     });
-    mocks.userFindUnique.mockResolvedValue({
-      id: "user-1",
-      role: "ADMIN",
-      preferences: {
-        userId: "user-1",
-        voiceEnabled: false,
-        tone: "friendly",
-        mode: "coach",
-        language: "EN",
-        push: false,
-        showTechnicalMetrics: false,
-      },
+    mocks.userFindUnique.mockResolvedValue({ role: "ADMIN" });
+    mocks.preferencesFindUnique.mockResolvedValue({
+      userId: "user-1",
+      voiceEnabled: false,
+      tone: "friendly",
+      mode: "coach",
+      language: "EN",
+      push: false,
+      showTechnicalMetrics: false,
     });
 
     const response = await GET();

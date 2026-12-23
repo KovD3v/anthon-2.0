@@ -1,7 +1,3 @@
-"use client";
-
-import { m } from "framer-motion";
-import { defaultTransition, fadeIn } from "@/lib/motion";
 import { cn } from "@/lib/utils";
 
 export function PageWrapper({
@@ -14,14 +10,6 @@ export function PageWrapper({
   motion?: boolean;
 }) {
   return (
-    <m.div
-      variants={motion ? fadeIn : undefined}
-      initial={motion ? "hidden" : false}
-      animate="show"
-      transition={motion ? defaultTransition : undefined}
-      className={cn(className)}
-    >
-      {children}
-    </m.div>
+    <div className={cn(motion && "enter-fade", className)}>{children}</div>
   );
 }

@@ -3,9 +3,20 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
-export function AuthShell({ children }: { children: ReactNode }) {
+export function AuthShell({
+  children,
+  className,
+}: {
+  children: ReactNode;
+  className?: string;
+}) {
   return (
-    <main className="grid min-h-dvh overflow-x-hidden bg-background lg:grid-cols-[minmax(0,1.05fr)_minmax(440px,0.95fr)]">
+    <main
+      className={cn(
+        "grid min-h-dvh overflow-x-hidden bg-background lg:grid-cols-[minmax(0,1.05fr)_minmax(440px,0.95fr)]",
+        className,
+      )}
+    >
       <section className="relative hidden overflow-hidden border-r border-border bg-foreground text-background lg:flex lg:flex-col lg:justify-between lg:p-12 xl:p-16">
         <Link
           href="/"

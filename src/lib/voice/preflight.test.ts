@@ -123,6 +123,17 @@ describe("voice/preflight", () => {
     vi.restoreAllMocks();
   });
 
+  it("uses a load the caller already requested", async () => {
+    const result = await decideWebVoiceMode({
+      ...baseParams(),
+      userMessage: "Mandami un vocale",
+      systemLoad: Promise.resolve(0.04),
+    });
+
+    expect(result.reason).toBe("Voice provider capacity is unavailable");
+    expect(mocks.getSystemLoad).not.toHaveBeenCalled();
+  });
+
   it("fails eligibility without classifier or provider work", async () => {
     const result = await decideWebVoiceMode({
       ...baseParams(),

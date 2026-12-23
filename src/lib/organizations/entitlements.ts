@@ -1,3 +1,4 @@
+import type { OrganizationContract } from "@/generated/prisma";
 import { prisma } from "@/lib/db";
 import {
   compareEntitlementVectors,
@@ -13,6 +14,22 @@ import type {
   EffectiveEntitlements,
   OrganizationModelTier,
 } from "./types";
+
+type OrganizationContractRow = Pick<
+  OrganizationContract,
+  | "basePlan"
+  | "modelTier"
+  | "maxRequestsPerDay"
+  | "maxInputTokensPerDay"
+  | "maxOutputTokensPerDay"
+  | "maxCostPerDay"
+  | "maxContextMessages"
+> & {
+  organizationId: string;
+  organizationName: string;
+  /** Null, with every contract column, when the organization has no contract. */
+  contractId: string | null;
+};
 
 interface ResolveEffectiveEntitlementsInput {
   userId: string;
@@ -97,49 +114,39 @@ export async function resolveEffectiveEntitlements(
     return toEffectiveEntitlements(source);
   }
 
-  const memberships = await prisma.organizationMembership.findMany({
-    where: {
-      userId: input.userId,
-      status: "ACTIVE",
-      organization: {
-        status: "ACTIVE",
-      },
-    },
-    select: {
-      organizationId: true,
-      organization: {
-        select: {
-          name: true,
-          contract: {
-            select: {
-              basePlan: true,
-              modelTier: true,
-              maxRequestsPerDay: true,
-              maxInputTokensPerDay: true,
-              maxOutputTokensPerDay: true,
-              maxCostPerDay: true,
-              maxContextMessages: true,
-            },
-          },
-        },
-      },
-    },
-  });
+  // One statement: Prisma would load each relation level in its own round trip.
+  const memberships = await prisma.$queryRaw<OrganizationContractRow[]>`
+    SELECT
+      o.id AS "organizationId",
+      o.name AS "organizationName",
+      c.id AS "contractId",
+      c."basePlan"::text AS "basePlan",
+      c."modelTier"::text AS "modelTier",
+      c."maxRequestsPerDay",
+      c."maxInputTokensPerDay",
+      c."maxOutputTokensPerDay",
+      c."maxCostPerDay",
+      c."maxContextMessages"
+    FROM "OrganizationMembership" m
+    INNER JOIN "Organization" o ON o.id = m."organizationId"
+    LEFT JOIN "OrganizationContract" c ON c."organizationId" = o.id
+    WHERE m."userId" = ${input.userId}
+      AND m.status = 'ACTIVE'
+      AND o.status = 'ACTIVE'
+  `;
 
   const organizationSources: PlanOrganizationEntitlementSource[] =
     memberships.flatMap((membership) => {
-      const contract = membership.organization.contract;
-
-      if (!contract) {
+      if (membership.contractId === null) {
         return [];
       }
 
-      const { basePlan, effective } = applyOrgOverrides(contract);
+      const { basePlan, effective } = applyOrgOverrides(membership);
 
       return [
         {
           sourceId: membership.organizationId,
-          sourceLabel: `organization:${membership.organization.name}:${basePlan}`,
+          sourceLabel: `organization:${membership.organizationName}:${basePlan}`,
           plan: basePlan,
           modelTier: effective.modelTier,
           limits: effective.limits,

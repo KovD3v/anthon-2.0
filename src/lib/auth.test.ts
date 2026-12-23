@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   userCreate: vi.fn(),
   userUpdate: vi.fn(),
   profileFindUnique: vi.fn(),
+  queryRaw: vi.fn(),
   profileUpsert: vi.fn(),
 }));
 
@@ -38,6 +39,7 @@ vi.mock("@/lib/db", () => ({
       create: mocks.userCreate,
       update: mocks.userUpdate,
     },
+    $queryRaw: mocks.queryRaw,
     profile: {
       findUnique: mocks.profileFindUnique,
       upsert: mocks.profileUpsert,
@@ -47,7 +49,7 @@ vi.mock("@/lib/db", () => ({
 
 import {
   getAuthUser,
-  getFullUser,
+  getUserAccount,
   requireAdmin,
   requireSuperAdmin,
   updateUserRole,
@@ -64,6 +66,7 @@ describe("lib/auth", () => {
     mocks.userCreate.mockReset();
     mocks.userUpdate.mockReset();
     mocks.profileFindUnique.mockReset();
+    mocks.queryRaw.mockReset();
     mocks.profileUpsert.mockReset();
 
     mocks.auth.mockResolvedValue({ userId: "clerk-1" });
@@ -272,17 +275,34 @@ describe("lib/auth", () => {
     expect(result).toEqual({ user: null, error: "Authentication error" });
   });
 
-  it("getFullUser forwards DB include query", async () => {
-    await getFullUser("user-1");
+  it.each([
+    ["ACTIVE", "basic", { status: "ACTIVE", planId: "basic" }],
+    [null, null, null],
+  ])(
+    "getUserAccount reads the account and a %s subscription in one query",
+    async (subscriptionStatus, planId, subscription) => {
+      const user = {
+        clerkId: "clerk-1",
+        role: "USER",
+        isGuest: false,
+        billingSyncedAt: null,
+      };
+      mocks.queryRaw.mockResolvedValue([
+        { ...user, subscriptionStatus, planId },
+      ]);
 
-    expect(mocks.userFindUnique).toHaveBeenCalledWith({
-      where: { id: "user-1" },
-      include: {
-        profile: true,
-        preferences: true,
-        subscription: true,
-      },
-    });
+      await expect(getUserAccount("user-1")).resolves.toEqual({
+        ...user,
+        subscription,
+      });
+      expect(mocks.queryRaw).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("getUserAccount returns null for a missing user", async () => {
+    mocks.queryRaw.mockResolvedValue([]);
+
+    await expect(getUserAccount("user-1")).resolves.toBeNull();
   });
 
   it("requireAdmin returns 401 when user is missing", async () => {

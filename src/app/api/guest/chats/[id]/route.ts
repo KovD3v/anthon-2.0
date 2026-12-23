@@ -11,6 +11,7 @@ import { generateChatMetadata } from "@/lib/ai/chat-title";
 import { deleteChatWithDerivedData } from "@/lib/ai/deletion-lifecycle";
 import { getFeedbackReasonFromMetadata } from "@/lib/chat-feedback";
 import type { ChatIcon } from "@/lib/chat-icons";
+import { findSourceClientMessageIds } from "@/lib/chat-messages";
 import { prisma } from "@/lib/db";
 import { authenticateGuest } from "@/lib/guest-auth";
 import { createLogger } from "@/lib/logger";
@@ -81,9 +82,7 @@ export async function GET(request: Request, { params }: RouteParams) {
       select: {
         id: true,
         clientMessageId: true,
-        sourceInboundMessage: {
-          select: { clientMessageId: true },
-        },
+        sourceInboundMessageId: true,
         role: true,
         parts: true,
         createdAt: true,
@@ -99,6 +98,11 @@ export async function GET(request: Request, { params }: RouteParams) {
       ? messagesToReturn[messagesToReturn.length - 1]?.id
       : null;
 
+    const sourceClientMessageIds = await findSourceClientMessageIds(
+      messagesToReturn,
+      messages,
+    );
+
     messagesToReturn.reverse();
 
     return Response.json({
@@ -110,20 +114,23 @@ export async function GET(request: Request, { params }: RouteParams) {
       isGuest: true,
       createdAt: chat.createdAt.toISOString(),
       updatedAt: chat.updatedAt.toISOString(),
-      messages: messagesToReturn.map((m) => ({
-        id: m.id,
-        ...(m.clientMessageId ? { clientMessageId: m.clientMessageId } : {}),
-        ...(m.sourceInboundMessage?.clientMessageId
-          ? { sourceClientMessageId: m.sourceInboundMessage.clientMessageId }
-          : {}),
-        role: m.role.toLowerCase(),
-        content: getTextFromParts(m.parts),
-        parts: m.parts,
-        createdAt: m.createdAt.toISOString(),
-        feedback: m.feedback,
-        feedbackReason: getFeedbackReasonFromMetadata(m.metadata),
-        attachments: [], // Guests don't have attachments
-      })),
+      messages: messagesToReturn.map((m) => {
+        const sourceClientMessageId = m.sourceInboundMessageId
+          ? sourceClientMessageIds.get(m.sourceInboundMessageId)
+          : null;
+        return {
+          id: m.id,
+          ...(m.clientMessageId ? { clientMessageId: m.clientMessageId } : {}),
+          ...(sourceClientMessageId ? { sourceClientMessageId } : {}),
+          role: m.role.toLowerCase(),
+          content: getTextFromParts(m.parts),
+          parts: m.parts,
+          createdAt: m.createdAt.toISOString(),
+          feedback: m.feedback,
+          feedbackReason: getFeedbackReasonFromMetadata(m.metadata),
+          attachments: [], // Guests don't have attachments
+        };
+      }),
       pagination: {
         hasMore,
         nextCursor,

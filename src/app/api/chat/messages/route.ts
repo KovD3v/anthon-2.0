@@ -1,8 +1,8 @@
-import { auth } from "@clerk/nextjs/server";
 import { NextResponse } from "next/server";
 import type { Prisma } from "@/generated/prisma";
 import { deleteMessagesWithDerivedData } from "@/lib/ai/deletion-lifecycle";
 import { redactToolCalls } from "@/lib/ai/tool-privacy";
+import { resolveAuthenticatedClerkId } from "@/lib/auth-identity";
 import { prisma } from "@/lib/db";
 import { createLogger } from "@/lib/logger";
 import { onboardingRequiredResponse } from "@/lib/onboarding/gate";
@@ -39,7 +39,7 @@ function chatMessageSuffixWhere(
 export async function GET(request: Request) {
   try {
     // Authenticate user with Clerk
-    const { userId: clerkId } = await auth();
+    const clerkId = await resolveAuthenticatedClerkId(request);
 
     if (!clerkId) {
       return new Response("Unauthorized", { status: 401 });
@@ -189,7 +189,7 @@ export async function GET(request: Request) {
 export async function DELETE(request: Request) {
   try {
     // Authenticate user with Clerk
-    const { userId: clerkId } = await auth();
+    const clerkId = await resolveAuthenticatedClerkId(request);
 
     if (!clerkId) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -281,7 +281,7 @@ export async function DELETE(request: Request) {
 export async function PATCH(request: Request) {
   try {
     // Authenticate user with Clerk
-    const { userId: clerkId } = await auth();
+    const clerkId = await resolveAuthenticatedClerkId(request);
 
     if (!clerkId) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });

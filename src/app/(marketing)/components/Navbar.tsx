@@ -1,7 +1,6 @@
 "use client";
 
-import { Show, UserButton, useUser } from "@clerk/nextjs";
-import { AnimatePresence, m } from "framer-motion";
+import { Show, UserButton, useAuth, useClerk, useUser } from "@clerk/nextjs";
 import {
   Brain,
   Building2,
@@ -21,26 +20,68 @@ import {
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useTheme } from "next-themes";
-import { useState, useSyncExternalStore } from "react";
+import {
+  type ReactNode,
+  useEffect,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { preloadClerkUI } from "@/components/providers/preload-clerk";
 import { Button } from "@/components/ui/button";
-import { duration, ease } from "@/lib/motion";
 import { cn } from "@/lib/utils";
+
+/** Matches the .mobile-menu transition in globals.css. */
+const MENU_TRANSITION_MS = 250;
 
 const subscribe = () => () => {};
 const getClientSnapshot = () => true;
 const getServerSnapshot = () => false;
 
+/** Clerk keeps the last sign-in time in this cookie, or 0 when signed out. */
+const hasNoSessionCookie = () =>
+  !/(?:^|; )__client_uat(?:_[^=;]*)?=(?!0(?:;|$))/.test(document.cookie);
+
+/** Shows its children to guests without waiting for Clerk to download. */
+function SignedOut({ children }: { children: ReactNode }) {
+  const { isLoaded, isSignedIn } = useAuth();
+  const isGuest = useSyncExternalStore(
+    subscribe,
+    hasNoSessionCookie,
+    getServerSnapshot,
+  );
+  return (isLoaded ? !isSignedIn : isGuest) ? children : null;
+}
+
 export function Navbar({ stripeBilling = false }: { stripeBilling?: boolean }) {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
+  // Stays true while the closing transition runs.
+  const [isMenuRendered, setIsMenuRendered] = useState(false);
   const { theme, setTheme } = useTheme();
   const pathname = usePathname();
   const { user } = useUser();
+  const clerk = useClerk();
   const isOrgMember = (user?.organizationMemberships?.length ?? 0) > 0;
   const mounted = useSyncExternalStore(
     subscribe,
     getClientSnapshot,
     getServerSnapshot,
   );
+
+  if (isMenuOpen && !isMenuRendered) setIsMenuRendered(true);
+
+  useEffect(() => {
+    // Whoever has a session is about to see their avatar, a Clerk component.
+    if (!hasNoSessionCookie()) preloadClerkUI(clerk);
+  }, [clerk]);
+
+  useEffect(() => {
+    if (isMenuOpen || !isMenuRendered) return;
+    const timeout = setTimeout(
+      () => setIsMenuRendered(false),
+      MENU_TRANSITION_MS,
+    );
+    return () => clearTimeout(timeout);
+  }, [isMenuOpen, isMenuRendered]);
 
   const toggleMenu = () => setIsMenuOpen(!isMenuOpen);
 
@@ -150,7 +191,7 @@ export function Navbar({ stripeBilling = false }: { stripeBilling?: boolean }) {
                 <Moon className="h-4 w-4" />
               )}
             </Button>
-            <Show when="signed-out">
+            <SignedOut>
               <Button variant="ghost" asChild>
                 <Link href="/sign-in">Accedi</Link>
               </Button>
@@ -160,7 +201,7 @@ export function Navbar({ stripeBilling = false }: { stripeBilling?: boolean }) {
               >
                 <Link href="/sign-up">Inizia gratis</Link>
               </Button>
-            </Show>
+            </SignedOut>
             <Show when="signed-in">
               <UserButton
                 {...(stripeBilling
@@ -212,35 +253,30 @@ export function Navbar({ stripeBilling = false }: { stripeBilling?: boolean }) {
               aria-expanded={isMenuOpen}
               aria-controls="menu-mobile"
             >
-              <m.div
-                animate={{ rotate: isMenuOpen ? 90 : 0 }}
-                transition={{ duration: duration.fast, ease: ease.inOut }}
+              <div
+                className={cn(
+                  "transition-transform duration-150 ease-[cubic-bezier(0.77,0,0.175,1)] motion-reduce:transition-none",
+                  isMenuOpen && "rotate-90",
+                )}
               >
                 {isMenuOpen ? (
                   <X className="h-6 w-6" />
                 ) : (
                   <Menu className="h-6 w-6" />
                 )}
-              </m.div>
+              </div>
             </button>
           </div>
         </div>
 
         {/* Mobile Menu */}
-        <AnimatePresence>
-          {isMenuOpen && (
-            <m.div
-              id="menu-mobile"
-              initial={{ opacity: 0, height: 0, marginTop: 0 }}
-              animate={{
-                opacity: 1,
-                height: "auto",
-                marginTop: 8,
-              }}
-              exit={{ opacity: 0, height: 0, marginTop: 0 }}
-              transition={{ duration: duration.base, ease: ease.inOut }}
-              className="overflow-hidden border-t border-border md:hidden"
-            >
+        {isMenuRendered && (
+          <div
+            id="menu-mobile"
+            data-closing={!isMenuOpen}
+            className="mobile-menu grid overflow-hidden border-t border-border md:hidden"
+          >
+            <div className="min-h-0 overflow-hidden">
               <div className="space-y-4 rounded-b-2xl bg-background/95 p-3 backdrop-blur-3xl">
                 <nav
                   aria-label="Navigazione mobile"
@@ -283,7 +319,7 @@ export function Navbar({ stripeBilling = false }: { stripeBilling?: boolean }) {
                 </nav>
 
                 <div className="space-y-3 border-t border-border pt-3">
-                  <Show when="signed-out">
+                  <SignedOut>
                     <div className="grid grid-cols-2 gap-2">
                       <Button
                         variant="ghost"
@@ -311,7 +347,7 @@ export function Navbar({ stripeBilling = false }: { stripeBilling?: boolean }) {
                         </Link>
                       </Button>
                     </div>
-                  </Show>
+                  </SignedOut>
 
                   <Show when="signed-in">
                     <div className="flex items-center justify-between rounded-xl border border-border bg-card p-3">
@@ -336,9 +372,9 @@ export function Navbar({ stripeBilling = false }: { stripeBilling?: boolean }) {
                   </Show>
                 </div>
               </div>
-            </m.div>
-          )}
-        </AnimatePresence>
+            </div>
+          </div>
+        )}
       </div>
     </header>
   );

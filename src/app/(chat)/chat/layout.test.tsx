@@ -5,13 +5,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   getAuthUser: vi.fn(),
   getSharedChats: vi.fn(),
-  prismaUserFindFirst: vi.fn(),
-  getGuestTokenFromCookies: vi.fn(),
-  hashGuestToken: vi.fn(),
+  getGuestForRender: vi.fn(),
   getSharedUsageData: vi.fn(),
-  convertGuestForAuthenticatedUser: vi.fn(),
+  convertGuestDuringRender: vi.fn(),
   getUserControlledCoachingGoal: vi.fn(),
   prismaRoutineFindFirst: vi.fn(),
+  queryRaw: vi.fn(),
 }));
 
 vi.mock("@/lib/auth", () => ({
@@ -26,18 +25,15 @@ vi.mock("@/lib/chat", () => ({
 
 vi.mock("@/lib/db", () => ({
   prisma: {
+    $queryRaw: mocks.queryRaw,
     routine: {
       findFirst: mocks.prismaRoutineFindFirst,
-    },
-    user: {
-      findFirst: mocks.prismaUserFindFirst,
     },
   },
 }));
 
 vi.mock("@/lib/guest-auth", () => ({
-  getGuestTokenFromCookies: mocks.getGuestTokenFromCookies,
-  hashGuestToken: mocks.hashGuestToken,
+  getGuestForRender: mocks.getGuestForRender,
 }));
 
 vi.mock("@/lib/usage", () => ({
@@ -45,7 +41,7 @@ vi.mock("@/lib/usage", () => ({
 }));
 
 vi.mock("@/lib/guest-conversion", () => ({
-  convertGuestForAuthenticatedUser: mocks.convertGuestForAuthenticatedUser,
+  convertGuestDuringRender: mocks.convertGuestDuringRender,
 }));
 
 vi.mock("@/lib/coaching-context", () => ({
@@ -63,11 +59,9 @@ describe("chat layout sidebar data", () => {
   beforeEach(() => {
     mocks.getAuthUser.mockReset();
     mocks.getSharedChats.mockReset();
-    mocks.prismaUserFindFirst.mockReset();
-    mocks.getGuestTokenFromCookies.mockReset();
-    mocks.hashGuestToken.mockReset();
+    mocks.getGuestForRender.mockReset();
     mocks.getSharedUsageData.mockReset();
-    mocks.convertGuestForAuthenticatedUser.mockReset();
+    mocks.convertGuestDuringRender.mockReset();
     mocks.getUserControlledCoachingGoal.mockReset();
     mocks.prismaRoutineFindFirst.mockReset();
 
@@ -75,8 +69,8 @@ describe("chat layout sidebar data", () => {
       user: null,
       error: "Not authenticated",
     });
-    mocks.getGuestTokenFromCookies.mockResolvedValue(null);
-    mocks.convertGuestForAuthenticatedUser.mockResolvedValue("no_cookie");
+    mocks.getGuestForRender.mockResolvedValue(null);
+    mocks.convertGuestDuringRender.mockResolvedValue("no_cookie");
     mocks.getUserControlledCoachingGoal.mockResolvedValue(null);
     mocks.prismaRoutineFindFirst.mockResolvedValue(null);
   });
@@ -93,7 +87,8 @@ describe("chat layout sidebar data", () => {
       guestConversionPending: false,
       isGuest: true,
     });
-    expect(mocks.prismaUserFindFirst).not.toHaveBeenCalled();
+    expect(mocks.getSharedChats).not.toHaveBeenCalled();
+    expect(mocks.getSharedUsageData).not.toHaveBeenCalled();
   });
 
   it("converts a guest before reading authenticated sidebar data", async () => {
@@ -102,7 +97,7 @@ describe("chat layout sidebar data", () => {
       user: { id: "user-1", role: "USER", isGuest: false },
       error: null,
     });
-    mocks.convertGuestForAuthenticatedUser.mockImplementation(async () => {
+    mocks.convertGuestDuringRender.mockImplementation(async () => {
       order.push("convert");
       return "migrated";
     });
@@ -118,10 +113,7 @@ describe("chat layout sidebar data", () => {
     await getChatSidebarData();
 
     expect(order).toEqual(["convert", "chats", "usage"]);
-    expect(mocks.convertGuestForAuthenticatedUser).toHaveBeenCalledWith(
-      "user-1",
-      { canMutateCookies: false },
-    );
+    expect(mocks.convertGuestDuringRender).toHaveBeenCalledWith("user-1");
   });
 
   it("starts independent sidebar reads while the chat list is pending", async () => {
@@ -223,28 +215,23 @@ describe("chat layout sidebar data", () => {
       steps: ["Fermati", "Espira lentamente", "Scegli il prossimo gesto"],
       completionCue: "Riparti con lo sguardo sul compito successivo",
       archivedAt: null,
-      attempts: [
-        {
-          id: "attempt-1",
-          attemptedAt: new Date("2026-08-08T09:00:00.000Z"),
-          outcome: null,
-          outcomeNote: null,
-          outcomeRecordedAt: null,
-        },
-      ],
     });
+    mocks.queryRaw.mockResolvedValue([
+      {
+        id: "attempt-1",
+        routineId: "routine-1",
+        attemptedAt: new Date("2026-08-08T09:00:00.000Z"),
+        outcome: null,
+        outcomeNote: null,
+        outcomeRecordedAt: null,
+      },
+    ]);
 
     const result = await getChatSidebarData();
 
     expect(mocks.prismaRoutineFindFirst).toHaveBeenCalledWith({
       where: { userId: "user-1", status: "ACTIVE" },
       orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
-      include: {
-        attempts: {
-          orderBy: [{ attemptedAt: "desc" }, { id: "desc" }],
-          take: 1,
-        },
-      },
     });
     expect(result.activeRoutine).toEqual({
       id: "routine-1",
@@ -271,9 +258,7 @@ describe("chat layout sidebar data", () => {
   });
 
   it("never queries active routines for a guest identity", async () => {
-    mocks.getGuestTokenFromCookies.mockResolvedValue("guest-token");
-    mocks.hashGuestToken.mockReturnValue("guest-hash");
-    mocks.prismaUserFindFirst.mockResolvedValue({
+    mocks.getGuestForRender.mockResolvedValue({
       id: "guest-1",
       role: "USER",
     });
@@ -332,9 +317,9 @@ describe("chat mobile viewport layout", () => {
     );
 
     expect(layoutClient).toContain(
-      "<Sheet\n            open={isMobileSidebarOpen}",
+      "<DeferredMobileSidebarSheet\n            open={isMobileSidebarOpen}",
     );
-    expect(layoutClient).toContain("onCloseAutoFocus");
+    expect(layoutClient).toContain("onRestoreFocus");
     expect(layoutClient).toContain(
       "installDocumentScrollLock(document.body, isMobileSidebarViewport)",
     );
@@ -422,7 +407,7 @@ describe("chat mobile viewport layout", () => {
       'className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-linear-to-b from-background to-muted/20"',
     );
     expect(messageList).toContain(
-      'className="min-w-0 flex-1 overflow-y-auto overscroll-y-none px-4 pt-6 pb-20 scrollbar-thin scrollbar-thumb-white/10 scrollbar-track-transparent"',
+      'className="data-start-at-end:flex data-start-at-end:flex-col-reverse min-w-0 flex-1 overflow-y-auto overscroll-y-none px-4 pt-6 pb-20 scrollbar-thin scrollbar-thumb-white/10 scrollbar-track-transparent"',
     );
     expect(chatInput).toContain("w-full min-w-0 shrink-0");
     expect(chatInput).toContain("min-w-0 flex-1");
@@ -534,11 +519,13 @@ describe("chat mobile viewport layout", () => {
       "utf8",
     );
 
-    expect(conversationClient).toContain("const submittedInput = input;");
+    expect(conversationClient).toContain(
+      'const submittedInput = isRecording ? "" : input;',
+    );
     expect(conversationClient.indexOf('setInput("");')).toBeLessThan(
       conversationClient.indexOf("await sendMessage"),
     );
-    expect(conversationClient).toContain("setInput(submittedInput);");
+    expect(conversationClient).toContain("returnToComposer(submittedInput,");
   });
 
   it("keeps the new-chat composer below scrollable landing content", () => {

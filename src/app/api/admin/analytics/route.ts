@@ -4,12 +4,28 @@
  */
 
 import { NextResponse } from "next/server";
+import { getOverviewStats, getStartDate } from "@/lib/admin";
 import { SESSION } from "@/lib/ai/constants";
 import { requireAdmin } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { createLogger } from "@/lib/logger";
 
 const analyticsLogger = createLogger("usage");
+
+interface DayCountRow {
+  day: string;
+  count: bigint;
+}
+
+interface UserActivityRow {
+  users: bigint;
+  upTo10: bigint;
+  upTo50: bigint;
+  upTo100: bigint;
+  upTo500: bigint;
+  over500: bigint;
+  active: bigint;
+}
 
 interface FunnelStatsRow {
   signup: bigint;
@@ -56,150 +72,69 @@ export async function GET(req: Request) {
 }
 
 /**
- * Calculate start date from range string
- */
-function getStartDate(range: string): Date | null {
-  const now = new Date();
-  switch (range) {
-    case "7d":
-      return new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-    case "30d":
-      return new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-    case "90d":
-      return new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000);
-    case "all":
-      return null;
-    default:
-      return new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-  }
-}
-
-/**
- * Overview statistics for the dashboard KPI cards
- */
-async function getOverviewStats(startDate: Date | null) {
-  const whereDate = startDate ? { createdAt: { gte: startDate } } : {};
-
-  const [
-    totalUsers,
-    newUsers,
-    totalMessages,
-    newMessages,
-    totalCost,
-    ragDocuments,
-  ] = await Promise.all([
-    // Total users
-    prisma.user.count(),
-    // New users in period
-    prisma.user.count({ where: whereDate }),
-    // Total messages
-    prisma.message.count(),
-    // Messages in period
-    prisma.message.count({ where: whereDate }),
-    // Total AI cost
-    prisma.message.aggregate({
-      _sum: { costUsd: true },
-      where: { ...whereDate, costUsd: { not: null } },
-    }),
-    // RAG documents count
-    prisma.ragDocument.count(),
-  ]);
-
-  // Average messages per user
-  const avgMessagesPerUser = totalUsers > 0 ? totalMessages / totalUsers : 0;
-
-  // Cost per user in period
-  const costPerUser =
-    newUsers > 0 ? (totalCost._sum.costUsd || 0) / newUsers : 0;
-
-  return {
-    totalUsers,
-    newUsersInPeriod: newUsers,
-    totalMessages,
-    messagesInPeriod: newMessages,
-    totalCostUsd: totalCost._sum.costUsd || 0,
-    costInPeriod: totalCost._sum.costUsd || 0,
-    avgMessagesPerUser: Math.round(avgMessagesPerUser * 10) / 10,
-    costPerUser: Math.round(costPerUser * 1000000) / 1000000, // 6 decimal places
-    ragDocuments,
-  };
-}
-
-/**
  * Usage statistics - messages over time, user activity
  */
 async function getUsageStats(startDate: Date | null) {
-  const whereDate = startDate ? { createdAt: { gte: startDate } } : {};
+  const since = startDate ?? new Date(0);
 
-  // Get all messages and manually group by date
-  const messages = await prisma.message.findMany({
-    where: whereDate,
-    select: { createdAt: true, userId: true, role: true },
-    orderBy: { createdAt: "asc" },
-  });
-
-  // Group messages by day
-  const messagesByDay = new Map<string, number>();
-  for (const m of messages) {
-    const dateStr = m.createdAt.toISOString().split("T")[0];
-    messagesByDay.set(dateStr, (messagesByDay.get(dateStr) || 0) + 1);
-  }
-
-  // Get user registrations by day
-  const users = await prisma.user.findMany({
-    where: whereDate,
-    select: { createdAt: true },
-    orderBy: { createdAt: "asc" },
-  });
-
-  const usersByDay = new Map<string, number>();
-  for (const u of users) {
-    const dateStr = u.createdAt.toISOString().split("T")[0];
-    usersByDay.set(dateStr, (usersByDay.get(dateStr) || 0) + 1);
-  }
-
-  // Get message distribution per user
-  const messageCountsRaw = await prisma.message.groupBy({
-    by: ["userId"],
-    _count: true,
-  });
-
-  // Create distribution buckets
-  const distribution = {
-    "0": 0,
-    "1-10": 0,
-    "11-50": 0,
-    "51-100": 0,
-    "101-500": 0,
-    "500+": 0,
-  };
-
-  const totalUserCount = await prisma.user.count();
-  const usersWithMessages = new Set(messageCountsRaw.map((m) => m.userId));
-  distribution["0"] = totalUserCount - usersWithMessages.size;
-
-  for (const m of messageCountsRaw) {
-    const count = m._count;
-    if (count <= 10) distribution["1-10"]++;
-    else if (count <= 50) distribution["11-50"]++;
-    else if (count <= 100) distribution["51-100"]++;
-    else if (count <= 500) distribution["101-500"]++;
-    else distribution["500+"]++;
-  }
-
-  // Active users (sent at least 1 message in period)
-  const activeUsers = await prisma.message.groupBy({
-    by: ["userId"],
-    where: { ...whereDate, role: "USER" },
-  });
+  // Raw SQL bypasses the soft-delete extension, so its filter is explicit here.
+  const [messagesByDay, usersByDay, [activity], totalUsers] = await Promise.all(
+    [
+      prisma.$queryRaw<DayCountRow[]>`
+        SELECT to_char("createdAt"::date, 'YYYY-MM-DD') AS day, COUNT(*) AS count
+        FROM "Message"
+        WHERE "deletedAt" IS NULL AND "createdAt" >= ${since}
+        GROUP BY "createdAt"::date
+        ORDER BY day
+      `,
+      prisma.$queryRaw<DayCountRow[]>`
+        SELECT to_char("createdAt"::date, 'YYYY-MM-DD') AS day, COUNT(*) AS count
+        FROM "User"
+        WHERE "deletedAt" IS NULL AND "createdAt" >= ${since}
+        GROUP BY "createdAt"::date
+        ORDER BY day
+      `,
+      prisma.$queryRaw<UserActivityRow[]>`
+        SELECT
+          COUNT(*) AS users,
+          COUNT(*) FILTER (WHERE messages <= 10) AS "upTo10",
+          COUNT(*) FILTER (WHERE messages BETWEEN 11 AND 50) AS "upTo50",
+          COUNT(*) FILTER (WHERE messages BETWEEN 51 AND 100) AS "upTo100",
+          COUNT(*) FILTER (WHERE messages BETWEEN 101 AND 500) AS "upTo500",
+          COUNT(*) FILTER (WHERE messages > 500) AS "over500",
+          COUNT(*) FILTER (WHERE active) AS active
+        FROM (
+          SELECT
+            COUNT(*) AS messages,
+            -- Active users sent at least 1 message in the period
+            BOOL_OR(role = 'USER' AND "createdAt" >= ${since}) AS active
+          FROM "Message"
+          WHERE "deletedAt" IS NULL
+          GROUP BY "userId"
+        ) per_user
+      `,
+      prisma.user.count(),
+    ],
+  );
 
   return {
-    messagesByDay: Object.fromEntries(messagesByDay),
-    usersByDay: Object.fromEntries(usersByDay),
-    messageDistribution: distribution,
-    activeUsersInPeriod: activeUsers.length,
-    totalUsers: totalUserCount,
+    messagesByDay: toCountByDay(messagesByDay),
+    usersByDay: toCountByDay(usersByDay),
+    messageDistribution: {
+      "0": totalUsers - Number(activity.users),
+      "1-10": Number(activity.upTo10),
+      "11-50": Number(activity.upTo50),
+      "51-100": Number(activity.upTo100),
+      "101-500": Number(activity.upTo500),
+      "500+": Number(activity.over500),
+    },
+    activeUsersInPeriod: Number(activity.active),
+    totalUsers,
   };
+}
+
+function toCountByDay(rows: DayCountRow[]) {
+  return Object.fromEntries(rows.map(({ day, count }) => [day, Number(count)]));
 }
 
 /**
@@ -208,49 +143,49 @@ async function getUsageStats(startDate: Date | null) {
 async function getCostStats(startDate: Date | null) {
   const whereDate = startDate ? { createdAt: { gte: startDate } } : {};
 
-  // Total cost and tokens
-  const totals = await prisma.message.aggregate({
-    _sum: {
-      costUsd: true,
-      outputTokens: true,
-      reasoningTokens: true,
-    },
-    _avg: {
-      costUsd: true,
-      outputTokens: true,
-      generationTimeMs: true,
-    },
-    _count: true,
-    where: { ...whereDate, role: "ASSISTANT" },
-  });
-
-  // Cost by model
-  const costByModelRaw = await prisma.message.groupBy({
-    by: ["model"],
-    _sum: { costUsd: true },
-    _count: true,
-    where: { ...whereDate, model: { not: null } },
-  });
+  const [totals, costByModelRaw, costByDay] = await Promise.all([
+    // Total cost and tokens
+    prisma.message.aggregate({
+      _sum: {
+        costUsd: true,
+        outputTokens: true,
+        reasoningTokens: true,
+      },
+      _avg: {
+        costUsd: true,
+        outputTokens: true,
+        generationTimeMs: true,
+      },
+      _count: true,
+      where: { ...whereDate, role: "ASSISTANT" },
+    }),
+    // Cost by model
+    prisma.message.groupBy({
+      by: ["model"],
+      _sum: { costUsd: true },
+      _count: true,
+      where: { ...whereDate, model: { not: null } },
+    }),
+    // Cost over time (by day)
+    // Include all assistant messages, not just those with non-null costUsd
+    prisma.$queryRaw<Array<{ day: string; costUsd: number }>>`
+      SELECT
+        to_char("createdAt"::date, 'YYYY-MM-DD') AS day,
+        COALESCE(SUM("costUsd"), 0) AS "costUsd"
+      FROM "Message"
+      WHERE "deletedAt" IS NULL
+        AND role = 'ASSISTANT'
+        AND "createdAt" >= ${startDate ?? new Date(0)}
+      GROUP BY "createdAt"::date
+      ORDER BY day
+    `,
+  ]);
 
   const costByModel = costByModelRaw.map((m) => ({
     model: m.model || "unknown",
     totalCost: m._sum.costUsd || 0,
     messageCount: m._count,
   }));
-
-  // Cost over time (by day)
-  // Include all assistant messages, not just those with non-null costUsd
-  const messagesWithCost = await prisma.message.findMany({
-    where: { ...whereDate, role: "ASSISTANT" },
-    select: { createdAt: true, costUsd: true },
-    orderBy: { createdAt: "asc" },
-  });
-
-  const costByDay = new Map<string, number>();
-  for (const m of messagesWithCost) {
-    const dateStr = m.createdAt.toISOString().split("T")[0];
-    costByDay.set(dateStr, (costByDay.get(dateStr) || 0) + (m.costUsd || 0));
-  }
 
   return {
     totalCostUsd: totals._sum.costUsd || 0,
@@ -261,7 +196,9 @@ async function getCostStats(startDate: Date | null) {
     avgGenerationTimeMs: Math.round(totals._avg.generationTimeMs || 0),
     assistantMessageCount: totals._count,
     costByModel,
-    costByDay: Object.fromEntries(costByDay),
+    costByDay: Object.fromEntries(
+      costByDay.map(({ day, costUsd }) => [day, costUsd]),
+    ),
   };
 }
 
@@ -279,44 +216,21 @@ async function getFunnelStats() {
   // with identical timestamps in one session. Raw SQL bypasses the soft-delete
   // extension, so the previous User and Message filters are explicit here.
   const [stats] = await prisma.$queryRaw<FunnelStatsRow[]>`
-    WITH "activeUsers" AS (
-      SELECT
-        u.id,
-        u."clerkId" IS NOT NULL AS "isRegistered"
-      FROM "User" u
-      WHERE u."deletedAt" IS NULL
-    ),
-    "allUserMessages" AS (
-      SELECT
-        m."userId",
-        m."createdAt"
-      FROM "Message" m
-      WHERE m."role" = 'USER'
-        AND m."deletedAt" IS NULL
-    ),
-    "activeUserMessages" AS (
-      SELECT
-        m."userId",
-        m."createdAt",
-        u."isRegistered"
-      FROM "allUserMessages" m
-      INNER JOIN "activeUsers" u ON u.id = m."userId"
-    ),
-    "messagesWithPrevious" AS (
+    WITH "messagesWithPrevious" AS (
       SELECT
         "userId",
         "createdAt",
-        "isRegistered",
         LAG("createdAt") OVER (
           PARTITION BY "userId"
           ORDER BY "createdAt" ASC
         ) AS "previousCreatedAt"
-      FROM "activeUserMessages"
+      FROM "Message"
+      WHERE "role" = 'USER'
+        AND "deletedAt" IS NULL
     ),
     "sessionNumbers" AS (
       SELECT
         "userId",
-        "isRegistered",
         SUM(
           CASE
             WHEN "previousCreatedAt" IS NULL
@@ -334,24 +248,39 @@ async function getFunnelStats() {
     "sessionMessageCounts" AS (
       SELECT
         "userId",
-        "isRegistered",
-        "sessionNumber",
         COUNT(*) AS "messageCount"
       FROM "sessionNumbers"
-      GROUP BY "userId", "isRegistered", "sessionNumber"
+      GROUP BY "userId", "sessionNumber"
     ),
-    "usersWithSession3" AS (
+    -- Users join after the grouping: joining every message makes the planner
+    -- overestimate the rows enough to spend most of the query on JIT.
+    "chatUsers" AS (
       SELECT
-        "userId",
-        "isRegistered"
-      FROM "sessionMessageCounts"
-      GROUP BY "userId", "isRegistered"
-      HAVING COUNT(*) FILTER (WHERE "messageCount" >= 2) >= 3
+        s."userId",
+        COUNT(*) FILTER (WHERE s."messageCount" >= 2) >= 3 AS "hasSession3"
+      FROM "sessionMessageCounts" s
+      GROUP BY s."userId"
+    ),
+    "chatStats" AS (
+      SELECT
+        COUNT(*) FILTER (WHERE u."clerkId" IS NOT NULL) AS "firstChat",
+        COUNT(*) FILTER (WHERE c."hasSession3" AND u."clerkId" IS NOT NULL) AS session3,
+        -- Includes deleted users who wrote a message; the other counts do not.
+        COUNT(*) AS "firstChatAll",
+        COUNT(*) FILTER (WHERE c."hasSession3" AND u.id IS NOT NULL) AS "session3All"
+      FROM "chatUsers" c
+      LEFT JOIN "User" u ON u.id = c."userId" AND u."deletedAt" IS NULL
+    ),
+    "signupStats" AS (
+      SELECT
+        COUNT("clerkId") AS signup,
+        COUNT(*) AS "signupAll"
+      FROM "User"
+      WHERE "deletedAt" IS NULL
     )
     SELECT
-      (SELECT COUNT(*) FROM "activeUsers" WHERE "isRegistered") AS signup,
-      (SELECT COUNT(DISTINCT "userId") FROM "activeUserMessages" WHERE "isRegistered") AS "firstChat",
-      (SELECT COUNT(*) FROM "usersWithSession3" WHERE "isRegistered") AS session3,
+      "signupStats".*,
+      "chatStats".*,
       (
         SELECT COUNT(*)
         FROM "Subscription" s
@@ -359,14 +288,12 @@ async function getFunnelStats() {
         WHERE s."convertedAt" IS NOT NULL
           AND u."clerkId" IS NOT NULL
       ) AS upgrade,
-      (SELECT COUNT(*) FROM "activeUsers") AS "signupAll",
-      (SELECT COUNT(DISTINCT "userId") FROM "allUserMessages") AS "firstChatAll",
-      (SELECT COUNT(*) FROM "usersWithSession3") AS "session3All",
       (
         SELECT COUNT(*)
         FROM "Subscription" s
         WHERE s."convertedAt" IS NOT NULL
       ) AS "upgradeAll"
+    FROM "signupStats", "chatStats"
   `;
 
   if (!stats) {

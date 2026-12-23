@@ -378,6 +378,44 @@ describe("ChatInput audio attachments", () => {
 
     expect(props.onSubmit).toHaveBeenCalledOnce();
     expect(props.onSubmit.mock.calls[0]?.[1]).toEqual([uploadedAudio]);
+    expect(screen.queryByTestId("audio-preview")).toBeNull();
+  });
+
+  it("gives the attachment back when nothing was sent", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        Response.json({
+          id: "audio-1",
+          name: "nota-vocale.wav",
+          contentType: "audio/wav",
+          size: 4096,
+          url: "/nota-vocale.wav",
+        }),
+      ),
+    );
+    const { props, rerender } = renderChatInput();
+    fireEvent.change(screen.getByLabelText("Scegli un file da allegare"), {
+      target: {
+        files: [new File(["audio"], "nota-vocale.wav", { type: "audio/wav" })],
+      },
+    });
+    await screen.findByTestId("audio-preview");
+
+    fireEvent.click(screen.getByRole("button", { name: "Invia messaggio" }));
+
+    expect(screen.queryByTestId("audio-preview")).toBeNull();
+    const returnedAttachments = props.onSubmit.mock.calls[0]?.[1];
+    rerender(
+      <ChatInput {...props} returnedAttachments={returnedAttachments} />,
+    );
+    expect(screen.getByTestId("audio-preview")).toBeTruthy();
+    // Sent for good: the same array does not come back with the next render.
+    fireEvent.click(screen.getByRole("button", { name: "Invia messaggio" }));
+    rerender(
+      <ChatInput {...props} returnedAttachments={returnedAttachments} />,
+    );
+    expect(screen.queryByTestId("audio-preview")).toBeNull();
   });
 
   it("uses the same inline composer state for a completed recording", async () => {

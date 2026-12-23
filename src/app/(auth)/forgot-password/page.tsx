@@ -11,13 +11,15 @@ export const metadata: Metadata = {
   description: "Recupera l’accesso al tuo account Anthon.",
 };
 
-export default async function ForgotPasswordPage({
+export default function ForgotPasswordPage({
   searchParams,
 }: {
   searchParams: Promise<{ redirect_url?: string | string[] }>;
 }) {
-  const continuation = getSafeAuthContinuation(
-    (await searchParams).redirect_url,
+  // Not awaited: the form prerenders, and only the link that needs the
+  // continuation waits for the request.
+  const continuation = searchParams.then(({ redirect_url }) =>
+    getSafeAuthContinuation(redirect_url),
   );
   return <ForgotPasswordFlow continuation={continuation} />;
 }

@@ -632,13 +632,19 @@ describe("organizations service core flows", () => {
         pendingOwnerEmail: null,
         ownerUser: { id: "user_1", email: "owner@org.test" },
         contract: { id: "contract_1" },
-        memberships: [{ id: "m1" }, { id: "m2" }],
+        _count: { memberships: 2 },
         createdAt,
         updatedAt,
       },
     ]);
 
     const result = await listOrganizations();
+
+    const { include } = mocks.organizationFindMany.mock.calls[0][0];
+    expect(include.memberships).toBeUndefined();
+    expect(include._count.select.memberships).toEqual({
+      where: { status: "ACTIVE" },
+    });
 
     expect(result).toEqual([
       {

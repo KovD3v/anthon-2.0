@@ -1,8 +1,5 @@
-import {
-  type ClientTraceV1,
-  MAX_TRACE_MS,
-  parseClientTrace,
-} from "./contracts";
+import type { ClientTraceV1 } from "./contracts";
+import { MAX_TRACE_MS } from "./limits";
 
 export interface ClientTraceCollector {
   readonly clientMessageId: string;
@@ -178,6 +175,7 @@ export async function submitClientTrace(options: {
     await options.collector.waitForPresentation({
       timeoutMs: options.presentationTimeoutMs ?? 1_000,
     });
+    const { parseClientTrace } = await import("./contracts");
     const trace = parseClientTrace(options.collector.snapshot());
     if (!trace) return "failed";
     const fetchImpl = options.fetchImpl ?? globalThis.fetch;

@@ -10,7 +10,8 @@
     "src/test/integration/global-setup.ts",
     "src/test/integration/setup-env.ts",
     "src/test/integration/setup.ts",
-    "vitest.integration.config.ts"
+    "vitest.integration.config.ts",
+    "src/components/providers/pages-router-stub.ts"
   ],
   "ignoreExportsUsedInFile": {
     "interface": true,

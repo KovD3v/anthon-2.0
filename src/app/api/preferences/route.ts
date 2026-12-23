@@ -65,11 +65,13 @@ export async function GET() {
     if (isOnboardingRequired(user))
       return onboardingRequiredResponse("/profile");
 
-    // Find the user by id
-    const dbUser = await prisma.user.findUnique({
-      where: { id: user.id },
-      include: { preferences: true },
-    });
+    const [dbUser, storedPreferences] = await Promise.all([
+      prisma.user.findUnique({
+        where: { id: user.id },
+        select: { role: true, deletedAt: true },
+      }),
+      prisma.preferences.findUnique({ where: { userId: user.id } }),
+    ]);
 
     if (!dbUser) {
       return notFound("Utente non trovato");
@@ -77,10 +79,10 @@ export async function GET() {
 
     // Return preferences or defaults
     const showTechnicalMetrics =
-      dbUser.preferences?.showTechnicalMetrics ?? null;
+      storedPreferences?.showTechnicalMetrics ?? null;
     const effectiveShowTechnicalMetrics =
       showTechnicalMetrics ?? getDefaultTechnicalMetricsPreference(dbUser.role);
-    const preferences = dbUser.preferences || {
+    const preferences = storedPreferences || {
       voiceEnabled: true,
       tone: null,
       mode: null,

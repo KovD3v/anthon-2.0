@@ -1,145 +1,12 @@
-import { z } from "zod";
-import {
-  type RoutineCardData,
-  routineCardDataSchema,
-} from "@/lib/coaching/routine";
+import type { RoutineCardData } from "@/lib/coaching/routine";
+import type {
+  RoutineAttempt,
+  RoutineAttemptHistory,
+  RoutineCollection,
+} from "./routine-client-schemas";
 
-const routineResponseSchema = z
-  .object({ routine: routineCardDataSchema })
-  .strict();
-const activeRoutineResponseSchema = z
-  .object({ routine: routineCardDataSchema.nullable() })
-  .strict();
-const strictRoutineOutcomeSchema = z.enum([
-  "HELPFUL",
-  "PARTIALLY_HELPFUL",
-  "NOT_HELPFUL",
-]);
-const strictRoutineInstructionStepSchema = z
-  .object({
-    id: z.string().min(1).max(64),
-    kind: z.literal("instruction"),
-    text: z.string().min(2).max(240),
-  })
-  .strict();
-const strictRoutineTimerStepSchema = z
-  .object({
-    id: z.string().min(1).max(64),
-    kind: z.literal("timer"),
-    label: z.string().min(2).max(80),
-    instruction: z.string().min(2).max(240),
-    durationSeconds: z.number().int().min(5).max(900),
-  })
-  .strict();
-const strictRoutineBreathingStepSchema = z
-  .object({
-    id: z.string().min(1).max(64),
-    kind: z.literal("breathing"),
-    label: z.string().min(2).max(80),
-    instruction: z.string().min(2).max(240),
-    inhaleSeconds: z.number().int().min(1).max(30),
-    exhaleSeconds: z.number().int().min(1).max(30),
-    holdAfterInhaleSeconds: z.number().int().min(0).max(30),
-    holdAfterExhaleSeconds: z.number().int().min(0).max(30),
-    cycles: z.number().int().min(1).max(12),
-  })
-  .strict();
-const strictRoutineFormOptionSchema = z
-  .object({
-    label: z.string().min(2).max(80),
-    outcome: strictRoutineOutcomeSchema,
-  })
-  .strict();
-const strictRoutineFormStepSchema = z
-  .object({
-    id: z.string().min(1).max(64),
-    kind: z.literal("form"),
-    question: z.string().min(3).max(280),
-    mode: z.enum(["scale", "choice"]),
-    options: z.array(strictRoutineFormOptionSchema).length(3),
-    noteEnabled: z.boolean(),
-  })
-  .strict();
-const strictRoutineV2StepSchema = z.discriminatedUnion("kind", [
-  strictRoutineInstructionStepSchema,
-  strictRoutineTimerStepSchema,
-  strictRoutineBreathingStepSchema,
-  strictRoutineFormStepSchema,
-]);
-const strictRoutineProposalFields = {
-  title: z.string().min(3).max(96),
-  trigger: z.string().min(3).max(280),
-  durationLabel: z.string().min(2).max(80).nullable(),
-  completionCue: z.string().min(3).max(280),
-};
-const strictRoutineProposalV1Schema = z
-  .object({
-    ...strictRoutineProposalFields,
-    steps: z.array(z.string().min(2).max(240)).min(2).max(3),
-  })
-  .strict();
-const strictRoutineProposalV2Schema = z
-  .object({
-    formatVersion: z.literal(2),
-    ...strictRoutineProposalFields,
-    steps: z.array(strictRoutineV2StepSchema).min(1).max(7),
-  })
-  .strict();
-const strictRoutineProposalSchema = z.union([
-  strictRoutineProposalV1Schema,
-  strictRoutineProposalV2Schema,
-]);
-const strictRoutineAttemptSchema = z
-  .object({
-    id: z.string(),
-    attemptedAt: z.iso.datetime(),
-    outcome: strictRoutineOutcomeSchema.nullable(),
-    outcomeNote: z.string().nullable(),
-    outcomeRecordedAt: z.iso.datetime().nullable(),
-  })
-  .strict();
-const strictRoutineCardDataSchema = z
-  .object({
-    id: z.string(),
-    sourceChatId: z.string().nullable(),
-    sourceAssistantMessageId: z.string().nullable(),
-    status: z.enum(["ACTIVE", "ARCHIVED"]),
-    formatVersion: z.union([z.literal(1), z.literal(2)]),
-    proposal: strictRoutineProposalSchema,
-    archivedAt: z.iso.datetime().nullable(),
-    latestAttempt: strictRoutineAttemptSchema.nullable(),
-  })
-  .strict()
-  .superRefine((card, context) => {
-    const proposalVersion = "formatVersion" in card.proposal ? 2 : 1;
-    if (card.formatVersion !== proposalVersion) {
-      context.addIssue({
-        code: "custom",
-        message: "Routine formatVersion must match its proposal",
-        path: ["formatVersion"],
-      });
-    }
-  });
-const routineCollectionResponseSchema = z
-  .object({
-    routines: z.array(strictRoutineCardDataSchema),
-    total: z.number().int().nonnegative(),
-    nextCursor: z.string().nullable(),
-  })
-  .strict();
-const routineAttemptHistoryResponseSchema = z
-  .object({
-    attempts: z.array(strictRoutineAttemptSchema),
-    nextCursor: z.string().nullable(),
-  })
-  .strict();
-
+export type { RoutineAttempt, RoutineAttemptHistory, RoutineCollection };
 export type RoutineCollectionStatus = "ACTIVE" | "ARCHIVED";
-export type RoutineCollection = z.infer<typeof routineCollectionResponseSchema>;
-export type RoutineAttempt = z.infer<typeof strictRoutineAttemptSchema>;
-export type RoutineAttemptHistory = z.infer<
-  typeof routineAttemptHistoryResponseSchema
->;
 
 export type RoutineAttemptOutcome =
   | "HELPFUL"
@@ -157,10 +24,10 @@ export class RoutineClientError extends Error {
 }
 
 export async function fetchActiveRoutineForReturn(): Promise<RoutineCardData | null> {
-  const { payload, status } = await requestJson(
+  const { payload, schemas, status } = await requestJson(
     "/api/coaching/routines?mode=return",
   );
-  const parsed = activeRoutineResponseSchema.safeParse(payload);
+  const parsed = schemas.activeRoutineResponseSchema.safeParse(payload);
   if (!parsed.success) {
     throw new RoutineClientError(
       "Risposta del server non valida. Riprova.",
@@ -182,10 +49,10 @@ export async function fetchRoutineCollection(options: {
   if (options.cursor) params.set("cursor", options.cursor);
   if (options.limit !== undefined) params.set("limit", String(options.limit));
 
-  const { payload, status } = await requestJson(
+  const { payload, schemas, status } = await requestJson(
     `/api/coaching/routines?${params.toString()}`,
   );
-  const parsed = routineCollectionResponseSchema.safeParse(payload);
+  const parsed = schemas.routineCollectionResponseSchema.safeParse(payload);
   if (!parsed.success) {
     throw new RoutineClientError(
       "Risposta del server non valida. Riprova.",
@@ -203,10 +70,10 @@ export async function fetchRoutineAttempts(
   if (options.cursor) params.set("cursor", options.cursor);
   if (options.limit !== undefined) params.set("limit", String(options.limit));
   const query = params.size > 0 ? `?${params.toString()}` : "";
-  const { payload, status } = await requestJson(
+  const { payload, schemas, status } = await requestJson(
     `/api/coaching/routines/${routineId}/attempts${query}`,
   );
-  const parsed = routineAttemptHistoryResponseSchema.safeParse(payload);
+  const parsed = schemas.routineAttemptHistoryResponseSchema.safeParse(payload);
   if (!parsed.success) {
     throw new RoutineClientError(
       "Risposta del server non valida. Riprova.",
@@ -230,9 +97,9 @@ async function requestRoutine(
   url: string,
   init: RequestInit,
 ): Promise<RoutineCardData> {
-  const { payload, status } = await requestJson(url, init);
+  const { payload, schemas, status } = await requestJson(url, init);
 
-  const parsed = routineResponseSchema.safeParse(payload);
+  const parsed = schemas.routineResponseSchema.safeParse(payload);
   if (!parsed.success) {
     throw new RoutineClientError(
       "Risposta del server non valida. Riprova.",
@@ -245,14 +112,27 @@ async function requestRoutine(
 async function requestJson(
   url: string,
   init: RequestInit = {},
-): Promise<{ payload: unknown; status: number }> {
+): Promise<{
+  payload: unknown;
+  schemas: typeof import("./routine-client-schemas");
+  status: number;
+}> {
   let response: Response;
+  let schemas: typeof import("./routine-client-schemas");
   try {
-    response = await fetch(url, {
-      ...init,
-      cache: "no-store",
-      headers: { "Content-Type": "application/json", ...init.headers },
-    });
+    // The validators bring in zod, so they load with the first request instead
+    // of with the page. A change waits for them: if they cannot load, it must
+    // fail before the server saves it.
+    const loadingSchemas = import("./routine-client-schemas");
+    if (init.method) await loadingSchemas;
+    [response, schemas] = await Promise.all([
+      fetch(url, {
+        ...init,
+        cache: "no-store",
+        headers: { "Content-Type": "application/json", ...init.headers },
+      }),
+      loadingSchemas,
+    ]);
   } catch {
     throw new RoutineClientError(
       "Connessione non disponibile. Controlla la rete e riprova.",
@@ -276,7 +156,7 @@ async function requestJson(
       response.status,
     );
   }
-  return { payload, status: response.status };
+  return { payload, schemas, status: response.status };
 }
 
 export function saveRoutineProposal(

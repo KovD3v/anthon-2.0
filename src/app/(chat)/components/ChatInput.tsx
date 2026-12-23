@@ -26,6 +26,8 @@ interface ChatInputProps {
   onInputWarmup?: (value: string) => void;
   setInput: (value: string) => void;
   onSubmit: (e: React.FormEvent, attachments?: AttachmentData[]) => void;
+  /** Attachments of a message that was not sent. Each new array is put back. */
+  returnedAttachments?: AttachmentData[];
   onStop: () => void;
 }
 
@@ -38,12 +40,18 @@ export function ChatInput({
   onInputWarmup,
   setInput,
   onSubmit,
+  returnedAttachments,
   onStop,
 }: ChatInputProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const previousFocusRequestIdRef = useRef(focusRequestId);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [attachments, setAttachments] = useState<AttachmentData[]>([]);
+  const [lastReturned, setLastReturned] = useState(returnedAttachments);
+  if (returnedAttachments && returnedAttachments !== lastReturned) {
+    setLastReturned(returnedAttachments);
+    setAttachments((current) => [...returnedAttachments, ...current]);
+  }
   const [isRecorderBusy, setIsRecorderBusy] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [uploadingFileName, setUploadingFileName] = useState<string | null>(

@@ -2,8 +2,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { EffectiveEntitlements } from "@/lib/organizations/types";
 import { PlanResolutionError } from "@/lib/plans";
 
+const mocks = vi.hoisted(() => ({ getDailyUsage: vi.fn() }));
+
+// A mock marks the promise it returns as handled. The wrapper returns its own,
+// so a rejection nobody awaits still surfaces.
 vi.mock("@/lib/rate-limit/usage", () => ({
-  getDailyUsage: vi.fn(),
+  getDailyUsage: async (userId: string) => mocks.getDailyUsage(userId),
 }));
 
 vi.mock("@/lib/organizations/entitlements", () => ({
@@ -12,9 +16,9 @@ vi.mock("@/lib/organizations/entitlements", () => ({
 
 import { resolveEffectiveEntitlements } from "@/lib/organizations/entitlements";
 import { checkRateLimit } from "./check";
-import { getDailyUsage } from "./usage";
+import type { getDailyUsage } from "./usage";
 
-const mockGetDailyUsage = vi.mocked(getDailyUsage);
+const mockGetDailyUsage = vi.mocked<typeof getDailyUsage>(mocks.getDailyUsage);
 const mockResolveEffectiveEntitlements = vi.mocked(
   resolveEffectiveEntitlements,
 );
@@ -195,6 +199,26 @@ describe("checkRateLimit", () => {
     });
 
     await expect(resultPromise).resolves.toMatchObject({ allowed: true });
+  });
+
+  it("reports a usage failure that settles before the entitlements", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      mockGetDailyUsage.mockRejectedValue(new Error("usage failed"));
+      mockResolveEffectiveEntitlements.mockImplementation(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return baseEntitlements;
+      });
+
+      await expect(
+        checkRateLimit("user-1", "ACTIVE", "USER", "basic", false),
+      ).rejects.toThrow("usage failed");
+
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
   });
 
   it("blocks when request limit is reached", async () => {

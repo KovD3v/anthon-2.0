@@ -29,30 +29,32 @@ export async function GET() {
     if (isOnboardingRequired(user))
       return onboardingRequiredResponse("/profile");
 
-    const dbUser = await prisma.user.findUnique({
-      where: { id: user.id },
-      select: {
-        profile: {
-          select: {
-            age: true,
-            occupation: true,
-            sport: true,
-            goal: true,
-            experience: true,
-          },
+    const [dbUser, profile, factResult] = await Promise.all([
+      prisma.user.findUnique({
+        where: { id: user.id },
+        select: { id: true },
+      }),
+      prisma.profile.findUnique({
+        where: { userId: user.id },
+        select: {
+          age: true,
+          occupation: true,
+          sport: true,
+          goal: true,
+          experience: true,
         },
-      },
-    });
+      }),
+      listActiveFacts({ userId: user.id, limit: 64 }),
+    ]);
     if (!dbUser) return notFound("Utente non trovato");
 
-    const factResult = await listActiveFacts({ userId: user.id, limit: 64 });
     if (factResult.degraded) {
       return serverError("Errore interno del server");
     }
     const memories = factResult.facts.map(projectCoachingFact);
 
     return jsonOk({
-      profile: dbUser.profile ?? {
+      profile: profile ?? {
         age: null,
         occupation: null,
         sport: null,

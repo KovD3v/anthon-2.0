@@ -1,5 +1,4 @@
 import { createLogger } from "@/lib/logger";
-import { getPostHogClient } from "@/lib/posthog";
 
 export const ROUTINE_FEATURE_FLAG = "routine-loop-v1";
 
@@ -30,6 +29,7 @@ export async function isRoutineFeatureEnabled({
   }
 
   try {
+    const { getPostHogClient } = await import("@/lib/posthog");
     const value = await getPostHogClient().getFeatureFlag(
       ROUTINE_FEATURE_FLAG,
       distinctId,

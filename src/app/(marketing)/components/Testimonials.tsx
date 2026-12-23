@@ -1,8 +1,5 @@
-"use client";
-
-import { m } from "framer-motion";
 import { ClipboardCheck, Repeat2, Route } from "lucide-react";
-import { defaultTransition, fadeUp, staggerContainer } from "@/lib/motion";
+import { Reveal } from "@/components/ui/reveal";
 
 const method = [
   {
@@ -39,42 +36,30 @@ export function Testimonials() {
     >
       <div className="container mx-auto px-4 md:px-6">
         <div className="mb-12 max-w-3xl">
-          <m.h2
-            variants={fadeUp}
-            initial="hidden"
-            whileInView="show"
-            viewport={{ once: true }}
-            transition={defaultTransition}
+          <Reveal
+            as="h2"
+            variant="up"
             className="font-display max-w-2xl text-4xl font-bold uppercase leading-[0.95] tracking-tight sm:text-5xl"
           >
             Dalla conversazione al campo
-          </m.h2>
-          <m.p
-            variants={fadeUp}
-            initial="hidden"
-            whileInView="show"
-            viewport={{ once: true }}
-            transition={{ ...defaultTransition, delay: 0.1 }}
+          </Reveal>
+          <Reveal
+            as="p"
+            variant="up"
+            style={{ animationDelay: "100ms" }}
             className="mt-5 max-w-xl text-lg leading-relaxed text-muted-foreground"
           >
             Anthon parte da ciò che ti è successo, propone una routine e usa il
             tuo feedback per scegliere il passo successivo.
-          </m.p>
+          </Reveal>
         </div>
 
-        <m.div
-          variants={staggerContainer(0.08)}
-          initial="hidden"
-          whileInView="show"
-          viewport={{ once: true }}
-          className="mx-auto grid max-w-4xl grid-cols-1 gap-3"
-        >
-          {method.map((item) => (
-            <m.div
+        <Reveal className="mx-auto grid max-w-4xl grid-cols-1 gap-3">
+          {method.map((item, index) => (
+            <div
               key={item.id}
-              variants={fadeUp}
-              transition={defaultTransition}
-              className="grid rounded-2xl border border-border bg-background p-6 sm:grid-cols-[auto_1fr] sm:gap-8 sm:p-8"
+              style={{ animationDelay: `${index * 80}ms` }}
+              className="reveal-item grid rounded-2xl border border-border bg-background p-6 sm:grid-cols-[auto_1fr] sm:gap-8 sm:p-8"
             >
               <div className="mb-8 flex items-center gap-3 sm:mb-0 sm:flex-col sm:items-start">
                 <span className="flex h-12 w-12 items-center justify-center rounded-xl bg-brand-yellow text-[#171714]">
@@ -92,9 +77,9 @@ export function Testimonials() {
                   {item.description}
                 </p>
               </div>
-            </m.div>
+            </div>
           ))}
-        </m.div>
+        </Reveal>
       </div>
     </section>
   );

@@ -6,18 +6,14 @@ import {
   ArrowDown,
   Brain,
   Check,
-  Copy,
   Database,
   FileSearch,
   ListChecks,
   Loader2,
   type LucideIcon,
-  MoreHorizontal,
-  Pencil,
   RefreshCw,
   ThumbsDown,
   ThumbsUp,
-  Trash2,
   Volume2,
   X,
 } from "lucide-react";
@@ -33,12 +29,6 @@ import {
 } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { useCopyToClipboard } from "@/hooks/useCopyToClipboard";
 import {
   type CapabilityUsage,
@@ -48,12 +38,7 @@ import {
   type ChatUIMessage,
   normalizeFilePartForPreview,
 } from "@/lib/chat-client";
-import {
-  getRoutineProposalFromParts,
-  type RoutineCardData,
-  type RoutineProposal,
-} from "@/lib/coaching/routine";
-import { formatRelativeTime } from "@/lib/format-time";
+import type { RoutineCardData, RoutineProposal } from "@/lib/coaching/routine";
 import type {
   ModelComparisonData,
   ModelComparisonSlot,
@@ -66,7 +51,7 @@ import {
   scaleIn,
 } from "@/lib/motion";
 import { cn } from "@/lib/utils";
-import type { MessageFeedbackReason } from "@/types/chat";
+import type { MessageFeedbackReason, Usage } from "@/types/chat";
 import {
   CHAT_REACTIVITY_COPY,
   type ChatRequestStatus,
@@ -78,20 +63,46 @@ import {
   shouldAnimateAssistantMessageMount,
   shouldRenderAssistantPendingRow,
 } from "../chat/chat-reactivity-ui";
+import {
+  deferServerRendered,
+  useModuleForRender,
+  useMountedFromServerHtml,
+} from "../lib/deferred-module";
+import {
+  getContentKey,
+  getRetainedHtml,
+  getRoutineKey,
+} from "../lib/retained-html";
 import { AttachmentPreview } from "./Attachments";
 import { AudioPlayer } from "./AudioPlayer";
+import { routineProposal, technicalMetrics } from "./deferred-modules";
 import { MemoizedMarkdown } from "./MemoizedMarkdown";
 import { MemoryChangeNotice } from "./MemoryChangeNotice";
+import { MessageActions } from "./MessageActions";
 import { ModelComparisonCard } from "./ModelComparisonCard";
-import { RoutineCard } from "./RoutineCard";
+import { RelativeTime } from "./RelativeTime";
 import type {
   CreateRoutineAttempt,
   SaveRoutineOutcome,
 } from "./RoutineCheckInForm";
-import { TechnicalMetricsDetails } from "./TechnicalMetricsDetails";
 import { VoiceResponse } from "./VoiceResponse";
 
 type ExtendedMessage = ChatUIMessage;
+
+const RoutineCard = deferServerRendered(
+  routineProposal,
+  (loaded) => loaded.RoutineCard,
+  (props) => getRoutineKey(props.sourceAssistantMessageId),
+);
+const TechnicalMetrics = deferServerRendered(
+  technicalMetrics,
+  (loaded) => loaded.TechnicalMetricsDetails,
+  (props) => getContentKey("metrics", JSON.stringify(props.usage)),
+);
+
+function TechnicalMetricsDetails({ usage }: { usage: Usage | undefined }) {
+  return usage ? <TechnicalMetrics usage={usage} /> : null;
+}
 
 function getMessageRenderKey(
   messages: ExtendedMessage[],
@@ -152,10 +163,40 @@ const ACTIVE_TOOL_ICONS = {
   routine: ListChecks,
 } as const;
 
-export function getRoutineProposalData(
-  parts: ExtendedMessage["parts"],
-): RoutineProposal | null {
-  return getRoutineProposalFromParts(parts);
+function getRoutineParts(parts: ExtendedMessage["parts"]) {
+  return (parts ?? []).filter((part) => part.type === "data-coachingRoutine");
+}
+
+/** Validates the routine a message proposes. The validators load on demand. */
+function useRoutineProposals(messages: ExtendedMessage[], isNeeded: boolean) {
+  const isFromServerHtml = useMountedFromServerHtml();
+  const proposing = messages.filter(
+    (message) => getRoutineParts(message.parts).length === 1,
+  );
+  // The server validated what it put on screen, and its HTML is still at hand.
+  const [validated] = useState(
+    () =>
+      new Set(
+        proposing.flatMap(({ id }) =>
+          isFromServerHtml || getRetainedHtml(getRoutineKey(id)) ? [id] : [],
+        ),
+      ),
+  );
+  const loaded = useModuleForRender(
+    routineProposal,
+    isNeeded || proposing.length > 0,
+    !isNeeded && proposing.every(({ id }) => validated.has(id)),
+  );
+
+  return useCallback(
+    ({ id, parts }: ExtendedMessage): RoutineProposal | null => {
+      if (loaded) return loaded.getRoutineProposalFromParts(parts);
+      if (!validated.has(id)) return null;
+      const [part] = getRoutineParts(parts) as { data: RoutineProposal }[];
+      return part?.data ?? null;
+    },
+    [loaded, validated],
+  );
 }
 
 interface MessageListProps {
@@ -308,6 +349,10 @@ export function MessageList({
   const [feedbackSavingState, setFeedbackSavingState] = useState<
     Record<string, boolean>
   >({});
+  const getRoutineProposalData = useRoutineProposals(
+    messages,
+    reusedRoutine !== null,
+  );
   const latestMessage = messages[messages.length - 1];
   const assistantPendingLabel = getAssistantPendingLabel({
     status,
@@ -326,9 +371,10 @@ export function MessageList({
             isLatest: index === messages.length - 1,
             pendingLabel: pendingAssistantLabel,
             hasRenderableAttachment: hasPersistedAudioAttachment(message),
+            hasRoutineProposal: getRoutineProposalData(message) !== null,
           }) !== "hidden",
       ),
-    [messages, pendingAssistantLabel],
+    [getRoutineProposalData, messages, pendingAssistantLabel],
   );
   const shouldShowPendingRow =
     isRegenerating ||
@@ -528,6 +574,11 @@ export function MessageList({
   useLayoutEffect(() => {
     const container = parentRef.current;
     if (!container || messages.length === 0) return;
+    // A list that starts at its end has 0 there and negative values above.
+    const readerOffset = container.hasAttribute("data-start-at-end")
+      ? container.scrollTop
+      : 0;
+    container.removeAttribute("data-start-at-end");
     const firstKey = getMessageRenderKey(messages, 0);
     const lastUserIndex = messages.findLastIndex(
       (message) => message.role === "user",
@@ -560,6 +611,11 @@ export function MessageList({
             previous.anchor.top
           : container.scrollHeight - previous.height;
       followingBottomRef.current = false;
+    } else if (!previous && readerOffset < 0) {
+      // Someone scrolled up before this code was ready, so stay there.
+      container.scrollTop =
+        container.scrollHeight - container.clientHeight + readerOffset;
+      followingBottomRef.current = readerOffset > -80;
     } else if (
       !previous ||
       (lastUserKey !== previous.lastUserKey &&
@@ -677,10 +733,16 @@ export function MessageList({
         ref={parentRef}
         onScroll={handleScroll}
         data-chat-scroll
+        // Shows the latest message before this code runs. The layout effect
+        // then removes it, so that new text does not move what is being read.
+        data-start-at-end=""
         style={{ overflowAnchor: "none" }}
-        className="min-w-0 flex-1 overflow-y-auto overscroll-y-none px-4 pt-6 pb-20 scrollbar-thin scrollbar-thumb-white/10 scrollbar-track-transparent"
+        className="data-start-at-end:flex data-start-at-end:flex-col-reverse min-w-0 flex-1 overflow-y-auto overscroll-y-none px-4 pt-6 pb-20 scrollbar-thin scrollbar-thumb-white/10 scrollbar-track-transparent"
       >
-        <div ref={contentRef} className="mx-auto w-full min-w-0 max-w-3xl">
+        <div
+          ref={contentRef}
+          className="mx-auto mb-auto w-full min-w-0 max-w-3xl"
+        >
           {/* Loading indicator for older messages */}
           {isLoadingMore && (
             <div className="flex justify-center py-4">
@@ -709,9 +771,16 @@ export function MessageList({
               const isPendingAssistant = message === pendingAssistantMessage;
               const isEditing = editingMessageId === message.id;
               const messageText = getMessageText(message);
-              const relativeTimestamp = message.createdAt
-                ? formatRelativeTime(message.createdAt)
-                : "Just now";
+              const relativeTimestamp = message.createdAt ? (
+                <RelativeTime
+                  date={message.createdAt}
+                  className="text-xs text-muted-foreground/50"
+                />
+              ) : (
+                <span className="text-xs text-muted-foreground/50">
+                  Just now
+                </span>
+              );
               const comparisonData = getModelComparisonData(message.parts);
               const isLastAssistant =
                 message.role === "assistant" &&
@@ -726,6 +795,8 @@ export function MessageList({
                     pendingLabel: assistantPendingLabel,
                     hasRenderableAttachment:
                       hasPersistedAudioAttachment(message),
+                    hasRoutineProposal:
+                      getRoutineProposalData(message) !== null,
                   });
               const assistantDisplayState = getAssistantMessageDisplayState({
                 message,
@@ -794,7 +865,7 @@ export function MessageList({
                 message.role === "assistant" &&
                 !comparisonData &&
                 !hasAudioPayload
-                  ? getRoutineProposalData(message.parts)
+                  ? getRoutineProposalData(message)
                   : null;
               const isReusedRoutineMessage =
                 reusedRoutineMessageId === message.id;
@@ -883,16 +954,12 @@ export function MessageList({
                           <span className="text-xs font-semibold text-foreground/80">
                             Anthon
                           </span>
-                          <span className="text-xs text-muted-foreground/50">
-                            {relativeTimestamp}
-                          </span>
+                          {relativeTimestamp}
                         </div>
                       )}
                       {isUser && (
                         <div className="flex items-center gap-2 px-1 justify-end">
-                          <span className="text-xs text-muted-foreground/50">
-                            {relativeTimestamp}
-                          </span>
+                          {relativeTimestamp}
                         </div>
                       )}
 
@@ -1169,61 +1236,26 @@ export function MessageList({
                           }`}
                         >
                           {!isEditing && (
-                            <DropdownMenu>
-                              <DropdownMenuTrigger asChild>
-                                <Button
-                                  variant="ghost"
-                                  size="icon"
-                                  className="h-8 w-8 text-muted-foreground hover:text-foreground"
-                                  aria-label="Altre azioni sul messaggio"
-                                >
-                                  <MoreHorizontal className="h-4 w-4" />
-                                </Button>
-                              </DropdownMenuTrigger>
-                              <DropdownMenuContent
-                                align={isUser ? "end" : "start"}
-                              >
-                                {isUser ? (
-                                  <>
-                                    <DropdownMenuItem
-                                      onSelect={() =>
-                                        onEditStart(message.id, messageText)
-                                      }
-                                      disabled={isLoading}
-                                    >
-                                      <Pencil /> Modifica messaggio
-                                    </DropdownMenuItem>
-                                    <DropdownMenuItem
-                                      variant="destructive"
-                                      onSelect={() => onDelete(message.id)}
-                                    >
-                                      {deletingMessageId === message.id ? (
-                                        <Loader2 className="animate-spin" />
-                                      ) : (
-                                        <Trash2 />
-                                      )}
-                                      Elimina messaggio
-                                    </DropdownMenuItem>
-                                  </>
-                                ) : (
-                                  <>
-                                    {!isRoutineProposalOnly && (
-                                      <DropdownMenuItem
-                                        onSelect={() => copy(messageText)}
-                                      >
-                                        {copied ? <Check /> : <Copy />}
-                                        Copia messaggio
-                                      </DropdownMenuItem>
-                                    )}
-                                    {isLastAssistant && !isLoading && (
-                                      <DropdownMenuItem onSelect={onRegenerate}>
-                                        <RefreshCw /> Rigenera risposta
-                                      </DropdownMenuItem>
-                                    )}
-                                  </>
-                                )}
-                              </DropdownMenuContent>
-                            </DropdownMenu>
+                            <MessageActions
+                              isUser={isUser}
+                              isLoading={isLoading}
+                              isDeleting={deletingMessageId === message.id}
+                              isCopied={copied}
+                              onEdit={() =>
+                                onEditStart(message.id, messageText)
+                              }
+                              onDelete={() => onDelete(message.id)}
+                              onCopy={
+                                isRoutineProposalOnly
+                                  ? undefined
+                                  : () => copy(messageText)
+                              }
+                              onRegenerate={
+                                isLastAssistant && !isLoading
+                                  ? onRegenerate
+                                  : undefined
+                              }
+                            />
                           )}
 
                           {!isUser && canSubmitFeedbackForMessage && (

@@ -128,19 +128,26 @@ function shouldTrackSession3(progress: SessionProgress): boolean {
 export async function trackInboundUserMessageFunnelProgress(
   context: FunnelEventContext,
 ) {
-  const totalUserMessages = await prisma.message.count({
+  // Three timestamps decide almost every turn: one row means a first message,
+  // and session_3 needs the current session to hold exactly two messages.
+  const newest = await prisma.message.findMany({
     where: {
       userId: context.userId,
       role: "USER",
     },
+    select: { createdAt: true },
+    orderBy: { createdAt: "desc" },
+    take: 3,
   });
 
-  if (totalUserMessages === 1) {
+  if (newest.length === 1) {
     trackFunnelFirstChat(context);
   }
 
-  // Minimum needed for 3 valid sessions with at least 2 messages each.
-  if (totalUserMessages < 6) {
+  const currentSession = analyzeSessionProgress(
+    newest.map((message) => message.createdAt).reverse(),
+  );
+  if (newest.length < 3 || currentSession.lastSessionMessageCount !== 2) {
     return;
   }
 

@@ -1,9 +1,8 @@
-import { Client, Receiver } from "@upstash/qstash";
 import { createLogger } from "@/lib/logger";
 
 const qstashLogger = createLogger("qstash");
 
-function getQStashClient() {
+async function getQStashClient() {
   const token = process.env.QSTASH_TOKEN;
   const baseUrl = process.env.QSTASH_URL;
 
@@ -11,10 +10,11 @@ function getQStashClient() {
     throw new Error("QStash environment variables missing");
   }
 
+  const { Client } = await import("@upstash/qstash");
   return new Client({ token, baseUrl });
 }
 
-function getQStashReceiver() {
+async function getQStashReceiver() {
   const currentSigningKey = process.env.QSTASH_CURRENT_SIGNING_KEY;
   const nextSigningKey = process.env.QSTASH_NEXT_SIGNING_KEY;
 
@@ -22,6 +22,7 @@ function getQStashReceiver() {
     throw new Error("QStash signing keys missing");
   }
 
+  const { Receiver } = await import("@upstash/qstash");
   return new Receiver({ currentSigningKey, nextSigningKey });
 }
 
@@ -64,7 +65,8 @@ export async function verifyQStashAuth(req: Request) {
   const body = await req.text();
   const signature = req.headers.get("Upstash-Signature") || "";
 
-  const isValid = await getQStashReceiver().verify({
+  const receiver = await getQStashReceiver();
+  const isValid = await receiver.verify({
     signature,
     body,
     // Bind the signed payload to this exact endpoint. Without the URL, a
@@ -104,7 +106,8 @@ export async function publishToQueue(
 
   qstashLogger.info("publish", "Publishing to queue", { destinationUrl });
 
-  return getQStashClient().publishJSON({
+  const client = await getQStashClient();
+  return client.publishJSON({
     url: destinationUrl,
     body,
     delay: options?.delay, // seamless delay support
@@ -119,7 +122,8 @@ export async function publishToQueue(
  */
 export async function getQStashEvents(cursor?: string) {
   try {
-    return await getQStashClient().events({ cursor });
+    const client = await getQStashClient();
+    return await client.events({ cursor });
   } catch (error) {
     qstashLogger.error("events.fetch_failed", "Failed to fetch QStash events", {
       error,

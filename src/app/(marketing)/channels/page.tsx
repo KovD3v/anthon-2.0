@@ -1,6 +1,6 @@
 import { auth } from "@clerk/nextjs/server";
 import { redirect } from "next/navigation";
-
+import { ToastProvider } from "@/components/providers/toast-provider";
 import { PageWrapper } from "@/components/ui/page-wrapper";
 import { getAuthUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
@@ -24,20 +24,19 @@ export default async function ChannelsPage() {
   }
   requireCompletedOnboardingPage(dbUser, "/channels");
 
-  // Fetch connected channel identities
-  const connectedChannels = await prisma.channelIdentity.findMany({
-    where: { userId: dbUser.id },
-    orderBy: { createdAt: "desc" },
-  });
-
-  // Fetch pending or expired link tokens for this user
-  const linkTokens = await prisma.channelLinkToken.findMany({
-    where: {
-      consumedByUserId: dbUser.id,
-    },
-    orderBy: { createdAt: "desc" },
-    take: 10,
-  });
+  const [connectedChannels, linkTokens] = await Promise.all([
+    prisma.channelIdentity.findMany({
+      where: { userId: dbUser.id },
+      orderBy: { createdAt: "desc" },
+    }),
+    prisma.channelLinkToken.findMany({
+      where: {
+        consumedByUserId: dbUser.id,
+      },
+      orderBy: { createdAt: "desc" },
+      take: 10,
+    }),
+  ]);
 
   // Serialize dates for client component
   const serializedChannels = connectedChannels.map((c) => ({
@@ -55,12 +54,15 @@ export default async function ChannelsPage() {
   }));
 
   return (
-    <PageWrapper>
-      <ChannelsPageClient
-        connectedChannels={serializedChannels}
-        linkTokens={serializedTokens}
-        userCreatedAt={dbUser.createdAt.toISOString()}
-      />
-    </PageWrapper>
+    <>
+      <PageWrapper>
+        <ChannelsPageClient
+          connectedChannels={serializedChannels}
+          linkTokens={serializedTokens}
+          userCreatedAt={dbUser.createdAt.toISOString()}
+        />
+      </PageWrapper>
+      <ToastProvider />
+    </>
   );
 }

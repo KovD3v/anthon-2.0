@@ -18,6 +18,7 @@ import {
 import { buildExternalChannelInbound } from "@/lib/channel-flow/inbound";
 import { formatExternalRateLimitMessage } from "@/lib/channel-flow/rate-limit-message";
 import type { ChannelMessagePart } from "@/lib/channel-flow/types";
+import { startVoiceSystemLoad } from "@/lib/channel-flow/voice-load";
 import {
   type ExternalInboundProcessingResult,
   enqueueExternalInbound,
@@ -613,7 +614,7 @@ async function handleMessage(
       return;
     }
 
-    const routineProposalAllowedPromise = isRoutineFeatureEnabled({
+    const routineProposalAllowed = isRoutineFeatureEnabled({
       distinctId: user.id,
       role: user.role,
       isGuest: user.isGuest,
@@ -816,7 +817,7 @@ async function handleMessage(
     // Generate Response
     let assistantText = "";
     let assistantMessageId: string | undefined;
-    const routineProposalAllowed = await routineProposalAllowedPromise;
+    const voiceSystemLoad = startVoiceSystemLoad(user);
     const typingIndicatorStartedAt = performance.now();
     const typingIndicator = sendWhatsAppTypingIndicator(messageId).then(() => {
       latency.typingIndicatorMs = elapsedMs(typingIndicatorStartedAt);
@@ -985,7 +986,7 @@ async function handleMessage(
             user.subscription?.planId,
             user.isGuest,
           ),
-          systemLoad: getSystemLoad,
+          systemLoad: voiceSystemLoad ?? getSystemLoad,
           planId: user.subscription?.planId,
         });
         latency.voiceDecisionMs = elapsedMs(voiceDecisionStartedAt);
