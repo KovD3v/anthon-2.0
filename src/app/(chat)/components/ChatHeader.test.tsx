@@ -41,5 +41,6 @@ describe("ChatHeader", () => {
         name: "Registrati: 2 messaggi rimasti",
       }),
     ).toBeTruthy();
+    expect(screen.getByText("2 rimasti")).toBeTruthy();
   });
 });
