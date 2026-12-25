@@ -38,6 +38,7 @@ const mocks = vi.hoisted(() => ({
   openSidebar: vi.fn(),
   captureHeaderProps: vi.fn(),
   captureChatOptions: vi.fn(),
+  messageListRender: vi.fn(),
   captureException: vi.fn(),
   chatState: {
     error: null as Error | null,
@@ -354,6 +355,7 @@ vi.mock("../../../(chat)/components/MessageList", () => ({
     onAdaptRoutine: (routineId: string, title: string) => void;
     openCheckInRoutineId?: string | null;
   }) => {
+    mocks.messageListRender();
     const [archivePending, setArchivePending] = useState(false);
     const [routineActionError, setRoutineActionError] = useState<string | null>(
       null,
@@ -732,16 +734,13 @@ describe("ChatConversationClient pagination and recovery", () => {
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(
         JSON.stringify({
-          ...initialChatData,
-          messages: initialChatData.messages.map((message) =>
-            message.role === "assistant"
-              ? {
-                  ...message,
-                  memoryConsolidation: "completed",
-                  memoryChanges: changes,
-                }
-              : message,
-          ),
+          messages: [
+            {
+              id: "assistant-new",
+              memoryConsolidation: "completed",
+              memoryChanges: changes,
+            },
+          ],
         }),
         { status: 200 },
       ),
@@ -751,6 +750,9 @@ describe("ChatConversationClient pagination and recovery", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_000);
     });
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      "/api/chats/chat-1/memory-status?ids=assistant-new",
+    );
     const patch = mocks.setMessages.mock.calls.find(
       ([value]) => typeof value === "function",
     )?.[0];
@@ -780,6 +782,104 @@ describe("ChatConversationClient pagination and recovery", () => {
       await vi.advanceTimersByTimeAsync(120_000);
     });
     expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it("renders nothing when a memory check brings no news", async () => {
+    vi.useFakeTimers();
+    mocks.isGuest = false;
+    const pending = {
+      id: "assistant-new",
+      memoryConsolidation: "pending" as const,
+      memoryChanges: [],
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(
+        async () =>
+          new Response(JSON.stringify({ messages: [pending] }), {
+            status: 200,
+          }),
+      ),
+    );
+    renderConversation({
+      ...initialChatData,
+      messages: initialChatData.messages.map((message) =>
+        message.role === "assistant" ? { ...message, ...pending } : message,
+      ),
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const rendersBefore = mocks.messageListRender.mock.calls.length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(7_000);
+    });
+    expect(rendersBefore).toBeGreaterThan(0);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(mocks.messageListRender.mock.calls.length).toBe(rendersBefore);
+    const patch = mocks.setMessages.mock.calls.find(
+      ([value]) => typeof value === "function",
+    )?.[0];
+    const current = [
+      { id: "user-new", role: "user", parts: [] },
+      { role: "assistant", parts: [], ...pending },
+    ];
+    expect(patch(current)).toBe(current);
+  });
+
+  it("drops and aborts a memory check that answers after the chat closed", async () => {
+    vi.useFakeTimers();
+    mocks.isGuest = false;
+    const response = deferredResponse();
+    const fetchMock = vi.fn().mockReturnValue(response.promise);
+    vi.stubGlobal("fetch", fetchMock);
+    const view = renderConversation({
+      ...initialChatData,
+      messages: initialChatData.messages.map((message) =>
+        message.role === "assistant"
+          ? { ...message, memoryConsolidation: "pending" }
+          : message,
+      ),
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    view.unmount();
+    expect(fetchMock.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+    mocks.setMessages.mockClear();
+    response.resolve(
+      new Response(
+        JSON.stringify({
+          messages: [{ id: "assistant-new", memoryConsolidation: "completed" }],
+        }),
+        { status: 200 },
+      ),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120_000);
+    });
+    expect(mocks.setMessages).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it("bounds memory polling when the connection drops", async () => {
+    vi.useFakeTimers();
+    mocks.isGuest = false;
+    const fetchMock = vi.fn().mockRejectedValue(new TypeError("offline"));
+    vi.stubGlobal("fetch", fetchMock);
+    renderConversation({
+      ...initialChatData,
+      messages: initialChatData.messages.map((message) =>
+        message.role === "assistant"
+          ? { ...message, memoryConsolidation: "pending" }
+          : message,
+      ),
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(180_000);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(20);
   });
 
   it("bounds memory polling when the refresh endpoint stays unavailable", async () => {

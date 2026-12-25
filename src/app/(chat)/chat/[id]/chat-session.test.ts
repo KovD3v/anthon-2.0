@@ -141,6 +141,16 @@ describe("ChatSession", () => {
     expect(options.onError).not.toHaveBeenCalled();
   });
 
+  it("does not notify when an update changes nothing", () => {
+    const { session, shownIds } = createSession([userMessage("web-1", "Ciao")]);
+
+    session.setMessages((current) => current);
+    expect(shownIds).toEqual([]);
+
+    session.setMessages((current) => [...current, userMessage("web-2", "Ok")]);
+    expect(shownIds).toEqual(["web-1,web-2"]);
+  });
+
   it("keeps one identity for a message sent without an id", async () => {
     const { engine, session } = createSession();
     const { id: _id, ...message } = userMessage("", "Domanda");

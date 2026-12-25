@@ -2,10 +2,13 @@ import { DefaultChatTransport, type UIMessage } from "ai";
 import { describe, expect, it, vi } from "vitest";
 import type { ChatMessage } from "@/types/chat";
 import {
+  applyMemoryStatus,
   convertToUIMessages,
   extractTextFromParts,
+  getMemoryStatusIds,
   hasPendingVoiceGeneration,
   hasPersistedAssistantResponseForClientMessage,
+  MEMORY_STATUS_MAX_IDS,
   normalizeFilePartForPreview,
   prepareChatRequest,
 } from "./chat-client";
@@ -238,5 +241,96 @@ describe("chat-client", () => {
     expect(normalizeFilePartForPreview({ type: "text", text: "nope" })).toBe(
       null,
     );
+  });
+
+  it("asks about pending replies first, then replies showing a fact, newest first", () => {
+    const change = {
+      revisionId: "r",
+      memoryId: "m",
+      content: "Martedì",
+      kind: "saved" as const,
+      canUndo: true,
+    };
+    expect(
+      getMemoryStatusIds([
+        { id: "old-fact", memoryChanges: [change] },
+        { id: "done", memoryConsolidation: "completed", memoryChanges: [] },
+        { id: "pending-a", memoryConsolidation: "pending" },
+        { id: "new-fact", memoryChanges: [change] },
+        { id: "pending-b", memoryConsolidation: "pending" },
+      ]),
+    ).toEqual(["pending-b", "pending-a", "new-fact", "old-fact"]);
+    const many = Array.from({ length: 80 }, (_, index) => ({
+      id: `m${index}`,
+      memoryConsolidation: "pending" as const,
+    }));
+    expect(getMemoryStatusIds(many)).toHaveLength(MEMORY_STATUS_MAX_IDS);
+  });
+
+  it("keeps the same messages when a memory status brings no news", () => {
+    const change = {
+      revisionId: "r",
+      memoryId: "m",
+      content: "Martedì",
+      kind: "saved" as const,
+      canUndo: true,
+    };
+    const messages = [
+      { id: "user", role: "user" },
+      { id: "reply", memoryConsolidation: "pending" as const },
+      {
+        id: "fact",
+        memoryConsolidation: "completed" as const,
+        memoryChanges: [change],
+      },
+    ];
+    const same = new Map([
+      [
+        "reply",
+        {
+          id: "reply",
+          memoryConsolidation: "pending" as const,
+          memoryChanges: [],
+        },
+      ],
+      [
+        "fact",
+        {
+          id: "fact",
+          memoryConsolidation: "completed" as const,
+          memoryChanges: [{ ...change }],
+        },
+      ],
+    ]);
+    expect(applyMemoryStatus(messages, same)).toBe(messages);
+
+    const next = applyMemoryStatus(
+      messages,
+      new Map([
+        [
+          "reply",
+          {
+            id: "reply",
+            memoryConsolidation: "completed" as const,
+            memoryChanges: [change],
+          },
+        ],
+        [
+          "fact",
+          {
+            id: "fact",
+            memoryConsolidation: "completed" as const,
+            memoryChanges: [],
+          },
+        ],
+      ]),
+    );
+    expect(next[0]).toBe(messages[0]);
+    expect(next[1]).toEqual({
+      id: "reply",
+      memoryConsolidation: "completed",
+      memoryChanges: [change],
+    });
+    expect(next[2]).toMatchObject({ memoryChanges: [] });
   });
 });
