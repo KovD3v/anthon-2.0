@@ -231,6 +231,28 @@ describe("ephemeral Neon integration runner", () => {
     );
   });
 
+  it("names the Neon error code but not its message", async () => {
+    const fetcher = vi
+      .fn()
+      .mockResolvedValue(
+        Response.json(
+          { code: "BRANCHES_LIMIT_EXCEEDED", message: "provider details" },
+          { status: 422, statusText: "Unprocessable Entity" },
+        ),
+      ) as typeof fetch;
+    const api = new NeonBranchApi("secret-key", "project-id", fetcher);
+
+    await expect(
+      api.createBranch({
+        name: "integration-test",
+        parentId: "br-dev",
+        expiresAt: new Date("2026-07-13T19:30:45.000Z"),
+      }),
+    ).rejects.toThrow(
+      /^Neon API request failed \(POST \/branches, 422 Unprocessable Entity, BRANCHES_LIMIT_EXCEEDED\)$/,
+    );
+  });
+
   it("uses bounded, collision-resistant branch names", () => {
     const name = buildEphemeralBranchName(new Date("2026-07-13T17:30:45.000Z"));
     expect(name).toMatch(/^integration-20260713173045-[a-f0-9]{8}$/);

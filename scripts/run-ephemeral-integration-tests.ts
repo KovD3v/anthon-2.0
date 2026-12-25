@@ -58,8 +58,17 @@ export class NeonBranchApi {
       },
     );
     if (!response.ok) {
+      // Only the error code, such as BRANCHES_LIMIT_EXCEEDED: the rest of the
+      // response could hold connection details.
+      const body: { code?: unknown } | null = await response
+        .json()
+        .catch(() => null);
+      const code =
+        typeof body?.code === "string" && /^[A-Z_]+$/.test(body.code)
+          ? `, ${body.code}`
+          : "";
       throw new Error(
-        `Neon API request failed (${init.method ?? "GET"} ${path}, ${response.status} ${response.statusText})`,
+        `Neon API request failed (${init.method ?? "GET"} ${path}, ${response.status} ${response.statusText}${code})`,
       );
     }
     return (await response.json()) as T;

@@ -62,8 +62,16 @@ jobs:
           - suite: integration
           - suite: e2e
             project: desktop-chromium
+            shard: 1/2
+          - suite: e2e
+            project: desktop-chromium
+            shard: 2/2
           - suite: e2e
             project: mobile-chromium
+            shard: 1/2
+          - suite: e2e
+            project: mobile-chromium
+            shard: 2/2
     env:
       # Dependency installation runs Prisma generate but never connects.
       DATABASE_URL: postgresql://ci:ci@localhost:5432/anthon_ci
@@ -134,4 +142,4 @@ jobs:
         env:
           NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ secrets.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY }}
           CLERK_SECRET_KEY: ${{ secrets.CLERK_SECRET_KEY }}
-        run: bun run test:e2e --local --project=${{ matrix.project }}
+        run: bun run test:e2e --local --project=${{ matrix.project }} --shard=${{ matrix.shard }}

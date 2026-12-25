@@ -84,9 +84,12 @@ runner creates a short-lived child branch, injects its connection string only
 into migration/test child processes, and deletes it afterward. Do not persist
 `TEST_DATABASE_URL` in an env file.
 
-The trusted GitHub Actions persistence job runs only for `main` pushes and
-same-repository, non-Dependabot pull requests. Configure these repository
-secrets before requiring the job:
+The trusted GitHub Actions persistence jobs run only for `main` pushes and
+same-repository, non-Dependabot pull requests. The integration and browser
+suites use a Postgres container on the runner, and the browser suite is split by
+device into parallel shards. The integration job then migrates one ephemeral
+Neon branch, because only a copy of `development` has rows that can make a
+migration fail. Configure these repository secrets before requiring the jobs:
 
 - `NEON_DEVELOPMENT_DATABASE_URL`
 - `NEON_API_KEY`
