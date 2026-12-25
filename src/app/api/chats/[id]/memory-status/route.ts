@@ -12,6 +12,7 @@ import {
   getTurnMemoryChanges,
 } from "@/lib/ai/memory-changes";
 import { getAuthUser } from "@/lib/auth";
+import { MEMORY_STATUS_MAX_IDS } from "@/lib/chat-client";
 import { prisma } from "@/lib/db";
 import { createLogger } from "@/lib/logger";
 import {
@@ -21,8 +22,6 @@ import {
 
 const chatsLogger = createLogger("ai");
 
-/** One full chat page; the page never asks for more replies at once. */
-export const MAX_MEMORY_STATUS_IDS = 50;
 const MESSAGE_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 interface RouteParams {
@@ -45,12 +44,12 @@ export async function GET(request: Request, { params }: RouteParams) {
   ];
   if (
     ids.length === 0 ||
-    ids.length > MAX_MEMORY_STATUS_IDS ||
+    ids.length > MEMORY_STATUS_MAX_IDS ||
     !ids.every((messageId) => MESSAGE_ID.test(messageId))
   ) {
     return Response.json(
       {
-        error: `ids must list 1 to ${MAX_MEMORY_STATUS_IDS} message ids`,
+        error: `ids must list 1 to ${MEMORY_STATUS_MAX_IDS} message ids`,
       },
       { status: 400 },
     );
