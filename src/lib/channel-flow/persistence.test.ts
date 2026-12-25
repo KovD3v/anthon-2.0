@@ -822,6 +822,59 @@ describe("channel-flow/persistence", () => {
     ).not.toContain("private classifier prose");
   });
 
+  it("stores a file description instead of inline file bytes in the trace", async () => {
+    const waitUntil = vi.fn();
+    const fileBytes = new Uint8Array(65_536).fill(7);
+    const filePart = {
+      type: "file",
+      data: fileBytes,
+      mediaType: "application/msword",
+      name: "piano.doc",
+    };
+
+    await persistAssistantOutput({
+      userId: "user-1",
+      conversationThreadId: "thread-1",
+      channel: "TELEGRAM",
+      text: "assistant",
+      userMessageText: "Leggi il documento.",
+      metrics: {
+        model: "test-model",
+        inputTokens: 1,
+        outputTokens: 1,
+        reasoningTokens: null,
+        toolCalls: [],
+        ragUsed: false,
+        ragChunksCount: 0,
+        costUsd: 0,
+        generationTimeMs: 1,
+        reasoningTimeMs: null,
+        turnPlan: { execution: { profile: "standard" } },
+        tracePayload: {
+          messages: [{ role: "user", content: [filePart] }],
+          toolCalls: [],
+        },
+      },
+      allowMemoryExtraction: false,
+      waitUntil,
+    });
+
+    const trace = mocks.captureAiTurnTrace.mock.calls[0]?.[0];
+    expect(trace.payload.messages[0].content[0]).toEqual({
+      type: "file",
+      mediaType: "application/msword",
+      name: "piano.doc",
+      data: expect.objectContaining({
+        omitted: "file-data",
+        encoding: "binary",
+        bytes: 65_536,
+        sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+      }),
+    });
+    expect(JSON.stringify(trace).length).toBeLessThan(2_000);
+    expect(filePart.data).toBe(fileBytes);
+  });
+
   it("persists a validated routine proposal after the assistant text", async () => {
     const proposal = {
       formatVersion: 2,
