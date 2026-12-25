@@ -1242,6 +1242,32 @@ describe("ChatConversationClient pagination and recovery", () => {
     },
   );
 
+  it("sends a voice message by its stored reference, never its bytes", async () => {
+    // A composer state saved before this change may still carry inline audio.
+    const recording = {
+      id: "audio-1",
+      name: "recording_1766700000000.m4a",
+      contentType: "audio/mp4",
+      size: 4096,
+      url: "https://store.public.blob.vercel-storage.com/recording.m4a",
+      base64Data: "AAAAGGZ0eXBpc282",
+    };
+    mocks.consumePendingInitialAttachments.mockReturnValueOnce([recording]);
+    renderConversation();
+
+    await waitFor(() => expect(mocks.sendMessage).toHaveBeenCalledOnce());
+    expect(mocks.sendMessage.mock.calls[0]?.[0].parts).toEqual([
+      {
+        type: "file",
+        data: recording.url,
+        mimeType: "audio/mp4",
+        name: recording.name,
+        size: 4096,
+        attachmentId: "audio-1",
+      },
+    ]);
+  });
+
   it("gives back the recording that opened the conversation, and sends it without the draft typed meanwhile", async () => {
     let rejectSend!: (error: Error) => void;
     mocks.sendMessage.mockReturnValueOnce(
@@ -1256,7 +1282,6 @@ describe("ChatConversationClient pagination and recovery", () => {
         contentType: "audio/wav",
         size: 4096,
         url: "/nota-vocale.wav",
-        base64Data: "UklGRg==",
       },
     ]);
     const user = userEvent.setup();
