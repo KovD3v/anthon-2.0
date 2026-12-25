@@ -3,7 +3,14 @@
 import { AnimatePresence, m, useReducedMotion } from "framer-motion";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { useConfirm } from "@/hooks/use-confirm";
@@ -80,6 +87,20 @@ function isExpectedChatRejection(error: Error, isGuest: boolean) {
   } catch {
     return false;
   }
+}
+
+/**
+ * Keeps one function across renders that always runs the latest `run`, so the
+ * memoized message list does not draw every row again on each key press.
+ */
+function useLatestCallback<Args extends unknown[], Result>(
+  run: (...args: Args) => Result,
+) {
+  const latestRef = useRef(run);
+  useLayoutEffect(() => {
+    latestRef.current = run;
+  });
+  return useCallback((...args: Args) => latestRef.current(...args), []);
 }
 
 export function ChatConversationClient({
@@ -260,7 +281,10 @@ export function ChatConversationClient({
       : null;
 
   // Initial messages from server data
-  const initialMessages = convertToUIMessages(chatData.messages);
+  const initialMessages = useMemo(
+    () => convertToUIMessages(chatData.messages),
+    [chatData.messages],
+  );
   const persistedMessageIds = useMemo(
     () => new Set(chatData.messages.map((message) => message.id)),
     [chatData.messages],
@@ -1717,6 +1741,19 @@ export function ChatConversationClient({
     }
   };
 
+  const onLoadMore = useLatestCallback(loadMoreMessages);
+  const onEditSave = useLatestCallback(handleSaveEdit);
+  const onDelete = useLatestCallback(handleDeleteMessage);
+  const onRegenerate = useLatestCallback(handleRegenerate);
+  const onEditStart = useCallback((id: string, text: string) => {
+    setEditingMessageId(id);
+    setEditContent(text);
+  }, []);
+  const onEditCancel = useCallback(() => {
+    setEditingMessageId(null);
+    setEditContent("");
+  }, []);
+
   const isLoading =
     status === "streaming" ||
     status === "submitted" ||
@@ -1751,7 +1788,13 @@ export function ChatConversationClient({
         }}
       />
 
-      <AnimatePresence initial={false} mode="popLayout">
+      {/* Nothing below animates its layout. Left on, each render of this page
+          would draw every motion element in every message again. */}
+      <AnimatePresence
+        initial={false}
+        mode="popLayout"
+        presenceAffectsLayout={false}
+      >
         {isEmptyIdle && !showRoutineInvocation ? (
           <m.div
             key="empty-chat"
@@ -1791,18 +1834,12 @@ export function ChatConversationClient({
               editingMessageId={editingMessageId}
               deletingMessageId={deletingMessageId}
               editContent={editContent}
-              onEditStart={(id, text) => {
-                setEditingMessageId(id);
-                setEditContent(text);
-              }}
-              onEditCancel={() => {
-                setEditingMessageId(null);
-                setEditContent("");
-              }}
-              onEditSave={handleSaveEdit}
+              onEditStart={onEditStart}
+              onEditCancel={onEditCancel}
+              onEditSave={onEditSave}
               onEditContentChange={setEditContent}
-              onDelete={handleDeleteMessage}
-              onRegenerate={handleRegenerate}
+              onDelete={onDelete}
+              onRegenerate={onRegenerate}
               feedbackEndpoint={
                 isGuest ? "/api/guest/chat/feedback" : "/api/chat/feedback"
               }
@@ -1831,7 +1868,7 @@ export function ChatConversationClient({
               openCheckInRoutineId={openCheckInRoutineId}
               hasMoreMessages={chatData.pagination?.hasMore ?? false}
               isLoadingMore={isLoadingMore}
-              onLoadMore={loadMoreMessages}
+              onLoadMore={onLoadMore}
             />
           </m.div>
         )}
