@@ -1,7 +1,11 @@
 import { BlobNotFoundError, del } from "@vercel/blob";
+import { Prisma } from "@/generated/prisma";
 import { prisma } from "@/lib/db";
 import { createLogger } from "@/lib/logger";
-import { getRetentionParams } from "@/lib/maintenance/retention-policy";
+import {
+  getRetentionParams,
+  MIN_ATTACHMENT_RETENTION_DAYS,
+} from "@/lib/maintenance/retention-policy";
 import { publishToQueue } from "@/lib/qstash";
 import {
   deletePrivateVoiceBlob,
@@ -160,6 +164,92 @@ async function deleteAttachment(
   }
 }
 
+function retentionCutoff(now: Date, retentionDays: number): Date {
+  const cutoff = new Date(now);
+  cutoff.setDate(cutoff.getDate() - retentionDays);
+  return cutoff;
+}
+
+type OwnerWithHolders = {
+  /** User whose retention applies, by today's ownership rule. */
+  owner: string;
+  /** Distinct `Attachment.userId` values of that owner's old attachments. */
+  holders: string[];
+};
+
+/**
+ * Finds, in id order, the users that own at least one attachment created
+ * before `olderThan`, by the same three ownership cases as the per-user query:
+ * the user of the linked message, or for an unlinked attachment any user whose
+ * id appears as `/uploads/<id>/` or `/attachments/<id>/` in the Blob URL.
+ *
+ * Prisma's `contains` compiles to `LIKE '%' || value || '%'` without escaping,
+ * so `_`, `%` and `\` in a user id act as LIKE wildcards today. Ids without
+ * them are found through the URL segments; ids with them are compared with
+ * the same LIKE pattern against every old unlinked attachment.
+ *
+ * `Attachment.userId` is returned as the holder list because guest migration
+ * moves `Message.userId` but not `Attachment.userId`, so it can differ from
+ * the owner.
+ */
+async function findOwnersWithOldAttachments(input: {
+  olderThan: Date;
+  cursor: string | undefined;
+  inclusive: boolean;
+  take: number;
+}): Promise<OwnerWithHolders[]> {
+  const cursorFilter =
+    input.cursor === undefined
+      ? Prisma.sql`TRUE`
+      : input.inclusive
+        ? Prisma.sql`owned.owner >= ${input.cursor}`
+        : Prisma.sql`owned.owner > ${input.cursor}`;
+
+  return prisma.$queryRaw<OwnerWithHolders[]>`
+    WITH old AS MATERIALIZED (
+      SELECT a."userId", a."messageId", a."blobUrl"
+      FROM "Attachment" a
+      WHERE a."createdAt" < ${input.olderThan}
+    ),
+    owned AS (
+      SELECT m."userId" AS owner, o."userId" AS holder
+      FROM old o
+      JOIN "Message" m ON m."id" = o."messageId"
+      UNION
+      SELECT u."id", o."userId"
+      FROM old o
+      CROSS JOIN LATERAL string_to_array(o."blobUrl", '/') AS s(parts)
+      CROSS JOIN LATERAL generate_series(2, cardinality(s.parts) - 2) AS i(n)
+      CROSS JOIN LATERAL generate_series(i.n + 1, cardinality(s.parts) - 1) AS j(n)
+      JOIN "User" u ON u."id" = array_to_string(s.parts[i.n + 1 : j.n], '/')
+      WHERE o."messageId" IS NULL
+        AND s.parts[i.n] IN ('uploads', 'attachments')
+        AND (
+          o."blobUrl" LIKE ('%' || ('/uploads/' || u."id" || '/') || '%')
+          OR o."blobUrl" LIKE ('%' || ('/attachments/' || u."id" || '/') || '%')
+        )
+      UNION
+      SELECT u."id", o."userId"
+      FROM old o
+      JOIN "User" u
+        ON strpos(u."id", '_') > 0
+        OR strpos(u."id", '%') > 0
+        OR strpos(u."id", chr(92)) > 0
+      WHERE o."messageId" IS NULL
+        AND (
+          o."blobUrl" LIKE ('%' || ('/uploads/' || u."id" || '/') || '%')
+          OR o."blobUrl" LIKE ('%' || ('/attachments/' || u."id" || '/') || '%')
+        )
+    )
+    SELECT owned.owner, array_agg(owned.holder ORDER BY owned.holder) AS holders
+    FROM owned
+    WHERE ${cursorFilter}
+    GROUP BY owned.owner
+    ORDER BY owned.owner
+    LIMIT ${input.take}::int
+  `;
+}
+
 export async function runAttachmentCleanup(input?: {
   cursor?: string;
   resumeCurrentUser?: boolean;
@@ -188,37 +278,48 @@ export async function runAttachmentCleanup(input?: {
     attachmentCursor: attachmentCursor ?? null,
   });
 
-  const userPage = await prisma.user.findMany({
+  // One clock per invocation: every per-user cutoff is then at least as old
+  // as the one today's per-user `new Date()` would give, and never newer than
+  // the discovery cutoff below.
+  const now = new Date();
+  const ownerPage = await findOwnersWithOldAttachments({
+    olderThan: retentionCutoff(now, MIN_ATTACHMENT_RETENTION_DAYS),
+    cursor,
+    inclusive: resumeCurrentUser,
     take: config.userBatchSize + 1,
-    ...(cursor
-      ? {
-          // A continuation may run after the anchor user is deleted. A
-          // range predicate keeps the sweep moving instead of relying on a
-          // Prisma cursor row that no longer exists.
-          where: { id: resumeCurrentUser ? { gte: cursor } : { gt: cursor } },
-        }
-      : {}),
-    orderBy: { id: "asc" },
-    select: {
-      id: true,
-      role: true,
-      isGuest: true,
-      subscription: {
-        select: {
-          status: true,
-          planId: true,
-        },
-      },
-    },
   });
-
-  const hasMoreUserPage = userPage.length > config.userBatchSize;
-  const users = hasMoreUserPage
-    ? userPage.slice(0, config.userBatchSize)
-    : userPage;
+  const hasMoreOwnerPage = ownerPage.length > config.userBatchSize;
+  const owners = hasMoreOwnerPage
+    ? ownerPage.slice(0, config.userBatchSize)
+    : ownerPage;
+  const holdersByOwner = new Map(
+    owners.map((owner) => [owner.owner, owner.holders]),
+  );
+  // The soft-delete extension hides soft-deleted users here, as it hid them
+  // from the full user walk before.
+  const users =
+    owners.length === 0
+      ? []
+      : await prisma.user.findMany({
+          where: { id: { in: owners.map((owner) => owner.owner) } },
+          orderBy: { id: "asc" },
+          select: {
+            id: true,
+            role: true,
+            isGuest: true,
+            subscription: {
+              select: {
+                status: true,
+                planId: true,
+              },
+            },
+          },
+        });
   let pagination: AttachmentCleanupPagination = {
-    hasMore: hasMoreUserPage,
-    nextCursor: hasMoreUserPage ? (users.at(-1)?.id ?? null) : null,
+    hasMore: hasMoreOwnerPage,
+    // The cursor follows the discovered owners, not the loaded users, so an
+    // owner deleted in between cannot stall the sweep.
+    nextCursor: hasMoreOwnerPage ? (owners.at(-1)?.owner ?? null) : null,
     resumeCurrentUser: false,
   };
 
@@ -238,8 +339,14 @@ export async function runAttachmentCleanup(input?: {
     }
 
     const { retentionDays } = await getRetentionParams(user);
-    const cutoffDate = new Date();
-    cutoffDate.setDate(cutoffDate.getDate() - retentionDays);
+    if (retentionDays < MIN_ATTACHMENT_RETENTION_DAYS) {
+      // Discovery only looked back MIN_ATTACHMENT_RETENTION_DAYS. A shorter
+      // retention would need a wider search, so stop rather than guess.
+      throw new Error(
+        `Attachment retention ${retentionDays} is below the discovery minimum`,
+      );
+    }
+    const cutoffDate = retentionCutoff(now, retentionDays);
     const attachmentLimit = Math.min(
       config.attachmentBatchSize,
       remainingAttachmentBudget,
@@ -247,6 +354,9 @@ export async function runAttachmentCleanup(input?: {
     const attachmentPage = await prisma.attachment.findMany({
       where: {
         createdAt: { lt: cutoffDate },
+        // Indexed narrowing only: the ownership rule below is unchanged, so
+        // this can remove rows but never add one.
+        userId: { in: holdersByOwner.get(user.id) ?? [] },
         ...(user.id === cursor && attachmentCursor
           ? { id: { gt: attachmentCursor } }
           : {}),
