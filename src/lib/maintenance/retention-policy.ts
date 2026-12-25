@@ -1,6 +1,6 @@
 import type { Subscription, User } from "@/generated/prisma/client";
 import { resolveEffectiveEntitlements } from "@/lib/organizations/entitlements";
-import { PlanResolutionError } from "@/lib/plans";
+import { PLAN_CATALOG, PlanResolutionError } from "@/lib/plans";
 import { getAttachmentRetentionDaysForPlan } from "@/lib/rate-limit/config";
 
 type UserWithSubscription = Pick<User, "id" | "role" | "isGuest"> & {
@@ -8,6 +8,15 @@ type UserWithSubscription = Pick<User, "id" | "role" | "isGuest"> & {
 };
 
 const REGISTERED_NO_ACCESS_RETENTION_DAYS = 7;
+
+/**
+ * The shortest retention `getRetentionParams` can return. The attachment
+ * cleanup uses it to skip owners with nothing old enough to expire.
+ */
+export const MIN_ATTACHMENT_RETENTION_DAYS = Math.min(
+  REGISTERED_NO_ACCESS_RETENTION_DAYS,
+  ...Object.values(PLAN_CATALOG).map((plan) => plan.attachmentRetentionDays),
+);
 
 /**
  * Determines data retention from personal or organization-funded access.

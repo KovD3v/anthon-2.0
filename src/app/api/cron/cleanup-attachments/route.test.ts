@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => {
     deletePrivateVoiceBlob: vi.fn(),
     isPrivateVoiceBlobUrl: vi.fn(),
     userFindMany: vi.fn(),
+    queryRaw: vi.fn(),
     attachmentFindMany: vi.fn(),
     attachmentDelete: vi.fn(),
     getRetentionParams: vi.fn(),
@@ -26,6 +27,7 @@ vi.mock("@/lib/voice/storage", () => ({
 }));
 vi.mock("@/lib/maintenance/retention-policy", () => ({
   getRetentionParams: mocks.getRetentionParams,
+  MIN_ATTACHMENT_RETENTION_DAYS: 1,
 }));
 vi.mock("@/lib/qstash", () => ({
   publishToQueue: mocks.publishToQueue,
@@ -33,6 +35,7 @@ vi.mock("@/lib/qstash", () => ({
 
 vi.mock("@/lib/db", () => ({
   prisma: {
+    $queryRaw: mocks.queryRaw,
     user: {
       findMany: mocks.userFindMany,
     },
@@ -74,6 +77,35 @@ function createUser(id: string, isGuest = false) {
   };
 }
 
+/**
+ * The discovery query reports these users as owners of old attachments, each
+ * holding its own files, and the user query loads the requested ones.
+ */
+function setUsers(users: Array<{ id: string; [field: string]: unknown }>) {
+  mocks.queryRaw.mockResolvedValue(
+    users.map((user) => ({ owner: user.id, holders: [user.id] })),
+  );
+  mocks.userFindMany.mockImplementation(
+    async (args: { where: { id: { in: string[] } } }) =>
+      users.filter((user) => args.where.id.in.includes(user.id)),
+  );
+}
+
+function discoveryCall() {
+  const [, olderThan, cursorFilter, take] = mocks.queryRaw.mock.calls[0] as [
+    TemplateStringsArray,
+    Date,
+    { strings: readonly string[]; values: unknown[] },
+    number,
+  ];
+  return {
+    olderThan,
+    cursorFilter: cursorFilter.strings.join("?").trim(),
+    cursorValues: cursorFilter.values,
+    take,
+  };
+}
+
 function createRequest(path = "") {
   return new Request(`http://localhost/api/cron/cleanup-attachments${path}`, {
     method: "POST",
@@ -87,6 +119,7 @@ describe("/api/cron/cleanup-attachments", () => {
     mocks.deletePrivateVoiceBlob.mockReset();
     mocks.isPrivateVoiceBlobUrl.mockReset().mockReturnValue(false);
     mocks.userFindMany.mockReset();
+    mocks.queryRaw.mockReset();
     mocks.attachmentFindMany.mockReset();
     mocks.attachmentDelete.mockReset();
     mocks.getRetentionParams.mockReset().mockResolvedValue({
@@ -101,10 +134,7 @@ describe("/api/cron/cleanup-attachments", () => {
 
     process.env.CRON_SECRET = "secret-1";
 
-    mocks.userFindMany.mockResolvedValue([
-      createUser("user-1"),
-      createUser("user-2", true),
-    ]);
+    setUsers([createUser("user-1"), createUser("user-2", true)]);
     mocks.attachmentFindMany
       .mockResolvedValueOnce([
         { id: "att-1", blobUrl: "https://blob.test/1" },
@@ -136,8 +166,14 @@ describe("/api/cron/cleanup-attachments", () => {
     const response = await POST(createRequest());
 
     expect(response.status).toBe(200);
-    expect(mocks.userFindMany).toHaveBeenCalledWith({
+    expect(discoveryCall()).toEqual({
+      olderThan: expect.any(Date),
+      cursorFilter: "TRUE",
+      cursorValues: [],
       take: 26,
+    });
+    expect(mocks.userFindMany).toHaveBeenCalledWith({
+      where: { id: { in: ["user-1", "user-2"] } },
       orderBy: { id: "asc" },
       select: userSelect,
     });
@@ -146,6 +182,7 @@ describe("/api/cron/cleanup-attachments", () => {
         createdAt: {
           lt: expect.any(Date),
         },
+        userId: { in: ["user-1"] },
         OR: [
           {
             message: {
@@ -178,6 +215,7 @@ describe("/api/cron/cleanup-attachments", () => {
         createdAt: {
           lt: expect.any(Date),
         },
+        userId: { in: ["user-2"] },
         OR: [
           {
             message: {
@@ -230,7 +268,7 @@ describe("/api/cron/cleanup-attachments", () => {
   });
 
   it("continues after a registered user loses paid access", async () => {
-    mocks.userFindMany.mockResolvedValue([
+    setUsers([
       {
         id: "user-unpaid",
         role: "USER",
@@ -255,7 +293,7 @@ describe("/api/cron/cleanup-attachments", () => {
     process.env.ATTACHMENT_CLEANUP_USER_BATCH_SIZE = "2";
     process.env.ATTACHMENT_CLEANUP_ATTACHMENT_BATCH_SIZE = "5";
     process.env.ATTACHMENT_CLEANUP_MAX_ATTACHMENTS_PER_RUN = "3";
-    mocks.userFindMany.mockResolvedValue([
+    setUsers([
       createUser("user-1"),
       createUser("user-2"),
       createUser("user-3"),
@@ -269,9 +307,13 @@ describe("/api/cron/cleanup-attachments", () => {
 
     const response = await POST(createRequest("?cursor=user-0"));
 
-    expect(mocks.userFindMany).toHaveBeenCalledWith({
+    expect(discoveryCall()).toMatchObject({
+      cursorFilter: "owned.owner > ?",
+      cursorValues: ["user-0"],
       take: 3,
-      where: { id: { gt: "user-0" } },
+    });
+    expect(mocks.userFindMany).toHaveBeenCalledWith({
+      where: { id: { in: ["user-1", "user-2"] } },
       orderBy: { id: "asc" },
       select: userSelect,
     });
@@ -315,7 +357,7 @@ describe("/api/cron/cleanup-attachments", () => {
     process.env.ATTACHMENT_CLEANUP_USER_BATCH_SIZE = "1";
     process.env.ATTACHMENT_CLEANUP_ATTACHMENT_BATCH_SIZE = "2";
     process.env.ATTACHMENT_CLEANUP_MAX_ATTACHMENTS_PER_RUN = "2";
-    mocks.userFindMany.mockResolvedValue([createUser("user-1")]);
+    setUsers([createUser("user-1")]);
     mocks.attachmentFindMany.mockReset();
     mocks.attachmentFindMany.mockResolvedValue([
       { id: "att-1", blobUrl: "https://blob.test/1" },
@@ -325,11 +367,10 @@ describe("/api/cron/cleanup-attachments", () => {
 
     const response = await POST(createRequest("?cursor=user-1&resume=true"));
 
-    expect(mocks.userFindMany).toHaveBeenCalledWith({
+    expect(discoveryCall()).toMatchObject({
+      cursorFilter: "owned.owner >= ?",
+      cursorValues: ["user-1"],
       take: 2,
-      where: { id: { gte: "user-1" } },
-      orderBy: { id: "asc" },
-      select: userSelect,
     });
     expect(mocks.attachmentFindMany).toHaveBeenCalledWith(
       expect.objectContaining({ take: 3 }),
@@ -360,7 +401,7 @@ describe("/api/cron/cleanup-attachments", () => {
     process.env.ATTACHMENT_CLEANUP_USER_BATCH_SIZE = "1";
     process.env.ATTACHMENT_CLEANUP_ATTACHMENT_BATCH_SIZE = "1";
     process.env.ATTACHMENT_CLEANUP_MAX_ATTACHMENTS_PER_RUN = "1";
-    mocks.userFindMany.mockResolvedValue([createUser("user-1")]);
+    setUsers([createUser("user-1")]);
     mocks.attachmentFindMany.mockReset();
     mocks.attachmentFindMany.mockResolvedValue([
       { id: "att-failed", blobUrl: "https://blob.test/failed" },
@@ -404,7 +445,7 @@ describe("/api/cron/cleanup-attachments", () => {
     process.env.ATTACHMENT_CLEANUP_ATTACHMENT_BATCH_SIZE = "5";
     process.env.ATTACHMENT_CLEANUP_MAX_ATTACHMENTS_PER_RUN = "5";
     process.env.ATTACHMENT_CLEANUP_DELETE_CONCURRENCY = "2";
-    mocks.userFindMany.mockResolvedValue([createUser("user-1")]);
+    setUsers([createUser("user-1")]);
     mocks.attachmentFindMany.mockReset();
     mocks.attachmentFindMany.mockResolvedValue(
       Array.from({ length: 5 }, (_, index) => ({
@@ -431,7 +472,7 @@ describe("/api/cron/cleanup-attachments", () => {
   });
 
   it("keeps the database row when a Blob deletion fails and continues", async () => {
-    mocks.userFindMany.mockResolvedValue([createUser("user-1")]);
+    setUsers([createUser("user-1")]);
     mocks.attachmentFindMany.mockReset();
     mocks.attachmentFindMany.mockResolvedValue([
       { id: "att-1", blobUrl: "https://blob.test/1" },
@@ -469,7 +510,7 @@ describe("/api/cron/cleanup-attachments", () => {
   });
 
   it("deletes the row when the Blob is already absent", async () => {
-    mocks.userFindMany.mockResolvedValue([createUser("user-1")]);
+    setUsers([createUser("user-1")]);
     mocks.attachmentFindMany.mockReset();
     mocks.attachmentFindMany.mockResolvedValue([
       { id: "att-1", blobUrl: "https://blob.test/1" },
@@ -505,7 +546,7 @@ describe("/api/cron/cleanup-attachments", () => {
   it("uses the dedicated private voice-store credential for private voice cleanup", async () => {
     const privateVoiceUrl =
       "https://store.private.blob.vercel-storage.com/voice/chat-1/file.mp3";
-    mocks.userFindMany.mockResolvedValue([createUser("user-1")]);
+    setUsers([createUser("user-1")]);
     mocks.attachmentFindMany.mockReset();
     mocks.attachmentFindMany.mockResolvedValue([
       { id: "att-voice", blobUrl: privateVoiceUrl },
@@ -524,7 +565,7 @@ describe("/api/cron/cleanup-attachments", () => {
   });
 
   it("returns 500 on fatal cleanup errors", async () => {
-    mocks.userFindMany.mockRejectedValue(new Error("db unavailable"));
+    mocks.queryRaw.mockRejectedValue(new Error("db unavailable"));
 
     const response = await POST(createRequest());
 
@@ -535,7 +576,7 @@ describe("/api/cron/cleanup-attachments", () => {
   });
 
   it("GET delegates to POST behavior", async () => {
-    mocks.userFindMany.mockResolvedValue([]);
+    setUsers([]);
 
     const response = await GET(
       new Request("http://localhost/api/cron/cleanup-attachments", {
