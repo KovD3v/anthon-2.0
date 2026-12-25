@@ -159,8 +159,10 @@ export class ChatSession {
   setMessages = (
     update: ChatUIMessage[] | ((current: ChatUIMessage[]) => ChatUIMessage[]),
   ) => {
-    this.state.messages =
-      typeof update === "function" ? update(this.state.messages) : update;
+    const current = this.state.messages;
+    const next = typeof update === "function" ? update(current) : update;
+    // An updater that changes nothing returns the same array: skip the render.
+    if (next !== current) this.state.messages = next;
   };
 
   stop = async () => {

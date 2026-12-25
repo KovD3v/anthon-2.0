@@ -8,11 +8,14 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { useConfirm } from "@/hooks/use-confirm";
 import {
+  applyMemoryStatus,
   type ChatUIMessage,
   convertToUIMessages,
   extractTextFromParts,
+  getMemoryStatusIds,
   hasPendingVoiceGeneration,
   hasPersistedAssistantResponseForClientMessage,
+  type MemoryStatus,
 } from "@/lib/chat-client";
 import { reportClientError } from "@/lib/client-error-reporting";
 import type { RoutineCardData } from "@/lib/coaching/routine";
@@ -983,47 +986,41 @@ export function ChatConversationClient({
   const hasUnresolvedVoiceGeneration = hasPendingVoiceGeneration(
     chatData.messages,
   );
-  const pendingMemoryIds =
+  const memoryStatusIds =
     !isGuest && chatData.isOwner && chatData.visibility === "PRIVATE"
-      ? chatData.messages
-          .filter((message) => message.memoryConsolidation === "pending")
-          .map((message) => message.id)
-          .join(",")
+      ? chatData.messages.some(
+          (message) => message.memoryConsolidation === "pending",
+        )
+        ? getMemoryStatusIds(chatData.messages).join(",")
+        : ""
       : "";
   useEffect(() => {
-    if (!pendingMemoryIds) return;
+    if (!memoryStatusIds) return;
     let cancelled = false;
     let timeout: number;
     let attempts = 0;
+    const request = new AbortController();
     const poll = async () => {
       try {
-        const response = await fetch(`/api/chats/${chatId}`);
+        const response = await fetch(
+          `/api/chats/${chatId}/memory-status?ids=${memoryStatusIds}`,
+          { signal: request.signal },
+        );
         if (response.ok) {
-          const data: ChatData = await response.json();
+          const data: { messages: MemoryStatus[] } = await response.json();
           if (cancelled) return;
           const updates = new Map(
-            data.messages.map((message) => [
-              message.id,
-              {
-                memoryChanges: message.memoryChanges,
-                memoryConsolidation: message.memoryConsolidation,
-              },
-            ]),
+            data.messages.map((message) => [message.id, message]),
           );
           // Patch only memory state: a late poll must not replace a new stream or loaded history.
-          setChatData((current) => ({
-            ...current,
-            messages: current.messages.map((message) => ({
-              ...message,
-              ...updates.get(message.id),
-            })),
-          }));
-          setMessages((current) =>
-            current.map((message) => ({
-              ...message,
-              ...updates.get(message.id),
-            })),
-          );
+          // Unchanged state keeps the same objects, so a poll without news renders nothing.
+          setChatData((current) => {
+            const messages = applyMemoryStatus(current.messages, updates);
+            return messages === current.messages
+              ? current
+              : { ...current, messages };
+          });
+          setMessages((current) => applyMemoryStatus(current, updates));
         }
       } catch {
         // A later bounded retry or reload can observe durable revisions.
@@ -1038,9 +1035,10 @@ export function ChatConversationClient({
     timeout = window.setTimeout(poll, 1_000);
     return () => {
       cancelled = true;
+      request.abort();
       window.clearTimeout(timeout);
     };
-  }, [chatId, pendingMemoryIds, setMessages]);
+  }, [chatId, memoryStatusIds, setMessages]);
 
   // Voice jobs are durable and eventually attach their file to the existing
   // assistant message. Poll only while one is unresolved so reconnects receive

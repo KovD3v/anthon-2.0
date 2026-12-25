@@ -55,6 +55,53 @@ export function hasPendingVoiceGeneration(
   );
 }
 
+/** Most replies one memory-status request may ask about. */
+export const MEMORY_STATUS_MAX_IDS = 50;
+
+type MemoryState = Pick<ChatMessage, "memoryChanges" | "memoryConsolidation">;
+export type MemoryStatus = MemoryState & { id: string };
+
+/**
+ * Replies whose memory state can still change: the pending ones, then the ones
+ * showing a saved fact that a newer turn may replace. Newest first.
+ */
+export function getMemoryStatusIds(
+  messages: Array<MemoryState & { id: string }>,
+): string[] {
+  const pending: string[] = [];
+  const shown: string[] = [];
+  for (const message of [...messages].reverse()) {
+    if (message.memoryConsolidation === "pending") pending.push(message.id);
+    else if (message.memoryChanges?.length) shown.push(message.id);
+  }
+  return [...pending, ...shown].slice(0, MEMORY_STATUS_MAX_IDS);
+}
+
+/** Returns the same array when no memory state differs, so nothing renders. */
+export function applyMemoryStatus<T extends MemoryState & { id: string }>(
+  messages: T[],
+  statuses: Map<string, MemoryStatus>,
+): T[] {
+  let changed = false;
+  const next = messages.map((message) => {
+    const status = statuses.get(message.id);
+    if (
+      !status ||
+      (status.memoryConsolidation === message.memoryConsolidation &&
+        JSON.stringify(status.memoryChanges ?? []) ===
+          JSON.stringify(message.memoryChanges ?? []))
+    )
+      return message;
+    changed = true;
+    return {
+      ...message,
+      memoryChanges: status.memoryChanges,
+      memoryConsolidation: status.memoryConsolidation,
+    };
+  });
+  return changed ? next : messages;
+}
+
 /**
  * A stream can fail after the server has persisted the assistant response.
  * Match the optimistic browser turn to its durable response before showing a
