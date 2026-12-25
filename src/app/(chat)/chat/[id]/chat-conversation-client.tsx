@@ -447,6 +447,7 @@ export function ChatConversationClient({
       }));
     },
     onFinish: () => {
+      inputWarmup.markActive();
       setIsAssistantReasoning(false);
       const completedClientMessageId = activeClientTraceIdRef.current;
       const completedCollector = completedClientMessageId
@@ -1094,6 +1095,13 @@ export function ChatConversationClient({
   }, [hasUnresolvedVoiceGeneration, refreshChatData, setMessages]);
 
   useEffect(() => () => inputWarmup.dispose(), [inputWarmup]);
+
+  useEffect(() => {
+    // A message on its way already wakes the server; typing meanwhile must not.
+    if (status === "submitted" || status === "streaming") {
+      inputWarmup.markActive();
+    }
+  }, [inputWarmup, status]);
 
   useEffect(() => {
     if (pendingInitialMessageSubmittedRef.current || status !== "ready") {

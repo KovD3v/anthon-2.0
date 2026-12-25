@@ -578,7 +578,11 @@ vi.mock("@/components/ui/confirm-dialog", () => ({
 }));
 
 vi.mock("../chat-input-warmup", () => ({
-  createChatInputWarmup: () => ({ schedule: vi.fn(), dispose: vi.fn() }),
+  createChatInputWarmup: () => ({
+    schedule: vi.fn(),
+    markActive: vi.fn(),
+    dispose: vi.fn(),
+  }),
 }));
 
 vi.mock("../layout-client", () => ({
