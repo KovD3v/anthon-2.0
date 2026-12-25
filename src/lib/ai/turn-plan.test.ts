@@ -98,6 +98,14 @@ describe("turn plan", () => {
     expect(result.capabilities.userContext).toBe(true);
   });
 
+  it("loads no optional context for a message that needs none", () => {
+    const result = plan();
+
+    expect(result.capabilities.rag).toBe(false);
+    expect(result.capabilities.userContext).toBe(false);
+    expect(result.source).toBe("rule");
+  });
+
   it("uses the full prompt for brief authenticated requests", () => {
     const result = plan({ userMessage: "Rispondi breve" });
 

@@ -2006,6 +2006,38 @@ describe("channel-flow/run", () => {
     expect(mocks.getImmediatelyAttributableApproval).not.toHaveBeenCalled();
   });
 
+  it("never loads approval context for a guest or from inbound client options", async () => {
+    mocks.streamChat.mockResolvedValue({
+      textStream: (async function* () {
+        yield "";
+      })(),
+    });
+
+    await runChannelFlow({
+      channel: "WEB_GUEST",
+      userId: "guest-1",
+      chatId: "chat-1",
+      conversationThreadId: "thread-1",
+      userMessageId: "inbound-current",
+      userMessageText: "Sì, salvalo.",
+      parts: [{ type: "text", text: "Sì, salvalo." }],
+      rateLimit: { allowed: true },
+      options: {
+        allowAttachments: false,
+        allowMemoryExtraction: false,
+        allowVoiceOutput: false,
+      },
+      ai: { isGuest: true },
+      execution: { mode: "stream" },
+      persistence: { channel: "WEB", saveAssistantMessage: true },
+    });
+
+    expect(mocks.getImmediatelyAttributableApproval).not.toHaveBeenCalled();
+    expect(mocks.streamChat).toHaveBeenCalledWith(
+      expect.not.objectContaining({ pendingMemoryApproval: expect.anything() }),
+    );
+  });
+
   it.each([
     { label: "omitted", ai: undefined },
     { label: "false", ai: { isGuest: false } },

@@ -100,6 +100,24 @@ describe("/api/preferences route", () => {
     });
   });
 
+  it("GET falls back to defaults when preferences are missing", async () => {
+    mocks.userFindUnique.mockResolvedValue({ role: "USER" });
+    mocks.preferencesFindUnique.mockResolvedValue(null);
+
+    const response = await GET();
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      voiceEnabled: true,
+      tone: null,
+      mode: null,
+      language: "IT",
+      push: true,
+      showTechnicalMetrics: null,
+      effectiveShowTechnicalMetrics: false,
+    });
+  });
+
   it.each([
     ["ADMIN", true],
     ["SUPER_ADMIN", true],
