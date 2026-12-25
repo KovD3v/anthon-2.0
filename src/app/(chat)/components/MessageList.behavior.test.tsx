@@ -568,6 +568,9 @@ describe("MessageList rendered interactions", () => {
     expect(
       screen.getByRole("heading", { name: routineProposal.title }),
     ).toBeTruthy();
+    expect(
+      screen.getByText("Prova questa routine.").parentElement?.className,
+    ).toContain("hidden");
   });
 
   it("saves the exact proposal source and opens the inline runner", async () => {
