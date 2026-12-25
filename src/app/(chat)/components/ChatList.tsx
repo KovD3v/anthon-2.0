@@ -210,7 +210,13 @@ function ChatItem({
       <Link
         href={`/chat/${chat.id}`}
         data-testid={`chat-link-${chat.id}`}
-        onClick={onClick}
+        // onSelect navigates with router.push, so the Link must not navigate
+        // too: one click would fetch and render the chat twice. onNavigate
+        // also skips modified and middle clicks, which open a new tab.
+        onNavigate={(event) => {
+          event.preventDefault();
+          onClick();
+        }}
         className={`flex w-full items-center gap-2 rounded-xl px-3 py-3 sm:py-2.5 text-sm transition-[background-color,color,box-shadow,transform] active:scale-[0.98] ${
           isActive
             ? "bg-accent dark:bg-white/10 font-medium text-foreground shadow-sm ring-1 ring-border dark:ring-white/10"
