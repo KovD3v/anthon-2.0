@@ -35,6 +35,7 @@ const mocks = vi.hoisted(() => ({
   updateCachedChat: vi.fn(),
   updateActiveRoutine: vi.fn(),
   refreshActiveRoutine: vi.fn(),
+  refreshUsage: vi.fn(),
   openSidebar: vi.fn(),
   captureHeaderProps: vi.fn(),
   captureChatOptions: vi.fn(),
@@ -589,6 +590,7 @@ vi.mock("../layout-client", () => ({
     updateCachedChat: mocks.updateCachedChat,
     updateActiveRoutine: mocks.updateActiveRoutine,
     refreshActiveRoutine: mocks.refreshActiveRoutine,
+    refreshUsage: mocks.refreshUsage,
     openSidebar: mocks.openSidebar,
     activeRoutine: mocks.activeRoutine,
     chatNavigationEpoch: mocks.chatNavigationEpoch,
@@ -1314,6 +1316,35 @@ describe("ChatConversationClient pagination and recovery", () => {
       await options.onFinish();
     });
     expect(input.value).toBe("Bozza durante la risposta");
+  });
+
+  it("refreshes usage once each time a reply settles, finished, stopped or failed", () => {
+    const view = renderConversation();
+    const showStatus = (status: typeof mocks.chatState.status) => {
+      mocks.chatState.status = status;
+      view.rerender(
+        <ChatConversationClient
+          chatId="chat-1"
+          initialChatData={initialChatData}
+        />,
+      );
+    };
+    expect(mocks.refreshUsage).not.toHaveBeenCalled();
+
+    showStatus("submitted");
+    showStatus("streaming");
+    expect(mocks.refreshUsage).not.toHaveBeenCalled();
+    // The AI SDK reports a finished and a stopped reply as "ready".
+    showStatus("ready");
+    expect(mocks.refreshUsage).toHaveBeenCalledTimes(1);
+
+    showStatus("submitted");
+    showStatus("error");
+    expect(mocks.refreshUsage).toHaveBeenCalledTimes(2);
+
+    // Clearing the error before a retry is not a new reply.
+    showStatus("ready");
+    expect(mocks.refreshUsage).toHaveBeenCalledTimes(2);
   });
 
   it("does not log or toast an expected rate-limit rejection", async () => {

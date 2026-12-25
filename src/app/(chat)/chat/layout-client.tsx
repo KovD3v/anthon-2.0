@@ -67,6 +67,10 @@ interface GuestConversationNotice {
 }
 
 const MOBILE_SIDEBAR_MEDIA_QUERY = "(max-width: 767px)";
+/** Focus and visibilitychange within this gap share one usage request. */
+const USAGE_RETURN_REFRESH_GAP_MS = 2_000;
+/** Waits past midnight UTC so the server counts the new day. */
+const USAGE_RESET_REFRESH_DELAY_MS = 5_000;
 
 function subscribeToMobileSidebar(listener: () => void) {
   const mediaQuery = window.matchMedia(MOBILE_SIDEBAR_MEDIA_QUERY);
@@ -177,6 +181,8 @@ interface ChatContextType {
   openSidebar: () => void;
   guestConversationNotice: GuestConversationNotice | null;
   hydrateSidebarData: (data: ChatSidebarHydrationData) => void;
+  /** Reloads the usage meter after something that may have changed usage. */
+  refreshUsage: () => void;
 }
 
 export type ChatSidebarHydrationData = {
@@ -764,47 +770,86 @@ export function LayoutClient({
     fetch("/api/guest/convert", { method: "POST" }).catch(() => {});
   }, [guestConversionPending, isGuest]);
 
-  // Keep usage monitor fresh while user is active in chat.
+  // Usage changes only when this person uses the app: the conversation reports
+  // each settled response, and a tab that comes back to view reloads once to
+  // pick up use from another tab, channel or device. An idle or hidden tab
+  // sends nothing.
+  const usageRequestIdRef = useRef(0);
+  const lastUsageRequestAtRef = useRef(Number.NEGATIVE_INFINITY);
+  const usageEndpoint = isGuest ? "/api/guest/usage" : "/api/usage";
+
+  const refreshUsage = useCallback(async () => {
+    const requestId = usageRequestIdRef.current + 1;
+    usageRequestIdRef.current = requestId;
+    lastUsageRequestAtRef.current = Date.now();
+    try {
+      const res = await fetch(`${usageEndpoint}?t=${Date.now()}`, {
+        cache: "no-store",
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as UsageData;
+      // A slower, older response must not replace a newer one.
+      if (usageRequestIdRef.current === requestId) {
+        startTransition(() => setUsageData(data));
+      }
+    } catch (error) {
+      reportClientError(error, { source: "chat.refresh_usage" });
+    }
+  }, [usageEndpoint]);
+
   useEffect(() => {
-    const endpoint = isGuest ? "/api/guest/usage" : "/api/usage";
-    let cancelled = false;
-
-    const refreshUsageData = async () => {
-      try {
-        const res = await fetch(`${endpoint}?t=${Date.now()}`, {
-          cache: "no-store",
-        });
-        if (!res.ok) {
-          return;
-        }
-        const data = (await res.json()) as UsageData;
-        if (!cancelled) {
-          startTransition(() => setUsageData(data));
-        }
-      } catch (error) {
-        reportClientError(error, { source: "chat.refresh_usage" });
+    // Focus and visibilitychange arrive together when a tab comes back.
+    const refreshOnReturn = () => {
+      if (document.visibilityState !== "visible") return;
+      if (
+        Date.now() - lastUsageRequestAtRef.current <
+        USAGE_RETURN_REFRESH_GAP_MS
+      ) {
+        return;
       }
+      void refreshUsage();
     };
 
-    const onVisibilityChange = () => {
-      if (document.visibilityState === "visible") {
-        refreshUsageData();
-      }
+    // A refresh that failed offline is retried once the connection returns.
+    const refreshIfVisible = () => {
+      if (document.visibilityState === "visible") void refreshUsage();
     };
 
-    const initialRefreshId = window.setTimeout(refreshUsageData, 0);
-    const intervalId = window.setInterval(refreshUsageData, 30_000);
-    window.addEventListener("focus", refreshUsageData);
-    document.addEventListener("visibilitychange", onVisibilityChange);
+    // Daily limits reset at midnight UTC. A hidden tab catches up on return.
+    let resetTimeoutId: number | undefined;
+    const scheduleDailyResetRefresh = () => {
+      const now = new Date();
+      const nextReset = Date.UTC(
+        now.getUTCFullYear(),
+        now.getUTCMonth(),
+        now.getUTCDate() + 1,
+      );
+      resetTimeoutId = window.setTimeout(
+        () => {
+          refreshIfVisible();
+          scheduleDailyResetRefresh();
+        },
+        nextReset - now.getTime() + USAGE_RESET_REFRESH_DELAY_MS,
+      );
+    };
+
+    // Client navigation and back/forward can reuse an older server render.
+    const initialRefreshId = window.setTimeout(refreshUsage, 0);
+    scheduleDailyResetRefresh();
+    window.addEventListener("focus", refreshOnReturn);
+    window.addEventListener("online", refreshIfVisible);
+    document.addEventListener("visibilitychange", refreshOnReturn);
 
     return () => {
-      cancelled = true;
+      // Drop the answer of a request made for the previous identity.
+      usageRequestIdRef.current += 1;
       window.clearTimeout(initialRefreshId);
-      window.clearInterval(intervalId);
-      window.removeEventListener("focus", refreshUsageData);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.clearTimeout(resetTimeoutId);
+      window.removeEventListener("focus", refreshOnReturn);
+      window.removeEventListener("online", refreshIfVisible);
+      document.removeEventListener("visibilitychange", refreshOnReturn);
     };
-  }, [isGuest]);
+  }, [refreshUsage]);
 
   // Keyboard shortcuts
   useKeyboardShortcut({
@@ -1187,6 +1232,7 @@ export function LayoutClient({
         openSidebar,
         guestConversationNotice,
         hydrateSidebarData,
+        refreshUsage,
       }}
     >
       <div

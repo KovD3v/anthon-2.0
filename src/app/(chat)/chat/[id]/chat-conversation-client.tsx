@@ -107,6 +107,7 @@ export function ChatConversationClient({
     refreshActiveRoutine,
     openSidebar,
     guestConversationNotice,
+    refreshUsage,
   } = useChatContext();
   const apiBase = isGuest ? "/api/guest" : "/api";
 
@@ -1092,6 +1093,22 @@ export function ChatConversationClient({
       }
     };
   }, [hasUnresolvedVoiceGeneration, refreshChatData, setMessages]);
+
+  // The usage meter changes after a reply ends, whether it finished, was
+  // stopped or failed, and after a voice job adds its cost.
+  const previousStatusRef = useRef(status);
+  const hadUnresolvedVoiceRef = useRef(hasUnresolvedVoiceGeneration);
+  useEffect(() => {
+    const wasResponding =
+      previousStatusRef.current === "submitted" ||
+      previousStatusRef.current === "streaming";
+    const isResponding = status === "submitted" || status === "streaming";
+    const voiceSettled =
+      hadUnresolvedVoiceRef.current && !hasUnresolvedVoiceGeneration;
+    previousStatusRef.current = status;
+    hadUnresolvedVoiceRef.current = hasUnresolvedVoiceGeneration;
+    if ((wasResponding && !isResponding) || voiceSettled) refreshUsage();
+  }, [hasUnresolvedVoiceGeneration, refreshUsage, status]);
 
   useEffect(() => () => inputWarmup.dispose(), [inputWarmup]);
 
