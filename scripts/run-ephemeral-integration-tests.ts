@@ -323,6 +323,8 @@ export function buildLocalConnectionString(publishedAddress: string) {
 async function runOnLocalPostgres({ label, run }: EphemeralRun) {
   const container = `anthon-${buildEphemeralBranchName(new Date(), label)}`;
   const childProcessEnv = buildChildProcessEnv(process.env);
+  let cleanupError: Error | null = null;
+  let testExitCode = 1;
   let interruptedSignal: NodeJS.Signals | null = null;
   const handleSignal = (signal: NodeJS.Signals) => {
     interruptedSignal = signal;
@@ -366,21 +368,29 @@ async function runOnLocalPostgres({ label, run }: EphemeralRun) {
       "--command=CREATE EXTENSION vector",
     );
     await migrateDatabase(testDatabaseUrl, childProcessEnv);
-    const exitCode = await run({
+    testExitCode = await run({
       branchId: `br-local-${container}`,
       childProcessEnv,
       developmentUrl: NO_DEVELOPMENT_DATABASE_URL,
       testDatabaseUrl,
     });
-    if (interruptedSignal) {
-      throw new Error(`${label} run interrupted by ${interruptedSignal}`);
-    }
-    return exitCode;
   } finally {
     process.removeListener("SIGINT", handleSignal);
     process.removeListener("SIGTERM", handleSignal);
-    await docker("rm", "--force", "--volumes", container);
+    try {
+      await docker("rm", "--force", "--volumes", container);
+    } catch (error) {
+      cleanupError = new Error(
+        `Failed to remove container ${container}: ${errorMessage(error)}`,
+      );
+    }
   }
+
+  if (cleanupError) throw cleanupError;
+  if (interruptedSignal) {
+    throw new Error(`${label} run interrupted by ${interruptedSignal}`);
+  }
+  return testExitCode;
 }
 
 async function runOnEphemeralNeon({ label, run }: EphemeralRun) {

@@ -66,7 +66,8 @@ Do not combine a destructive contract change with its expand release.
 `bun run test:integration --local` and `bun run test:e2e --local` start a
 Postgres container with pgvector on a random loopback port, keep its data in
 memory, apply every migration to the empty database, and remove the container
-afterward. They need Docker and no Neon credentials. They do not check the
+afterward. They need Docker and no Neon credentials; the browser suite also
+needs the Clerk development keys. They do not check the
 migrations against existing rows or the Neon pooler; the runs without `--local`
 do.
 

@@ -84,9 +84,9 @@ PostgreSQL via Prisma 7 with pgvector extension for embeddings. Two connection U
 - `DATABASE_URL` — pooled connection (runtime)
 - `DIRECT_DATABASE_URL` — direct connection (migrations)
 
-With `--local`, integration and E2E commands need only Docker. Without it they
-require `NEON_API_KEY`, `NEON_PROJECT_ID`,
-and a `DATABASE_URL` pointing to the non-default Neon `development` branch. The
+With `--local`, integration and E2E commands need Docker but no Neon
+credentials. Without it they require `NEON_API_KEY`, `NEON_PROJECT_ID`, and
+a `DATABASE_URL` pointing to the non-default Neon `development` branch. The
 runners create an expiring branch, run migrations, inject `TEST_DATABASE_URL`
 only into the child process, and delete the branch afterward. Never persist
 `TEST_DATABASE_URL` in an environment file.

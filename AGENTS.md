@@ -37,7 +37,7 @@ bun run format           # Biome format --write
 bun run test                         # Unit tests
 bun run test:integration --local     # Integration tests on a throwaway Postgres container (Docker, no credentials)
 bun run test:integration             # Same suite on an ephemeral Neon branch
-bun run test:e2e --local             # Browser suite on a throwaway Postgres container
+bun run test:e2e --local             # Browser suite on a throwaway Postgres container (Docker, Clerk development keys)
 bun run test:e2e                     # Same suite on an ephemeral Neon branch
 bun run test:emulate                 # Clerk + Vercel Blob flows against local Emulate, offline
 bun run test:coverage:unit           # Unit coverage

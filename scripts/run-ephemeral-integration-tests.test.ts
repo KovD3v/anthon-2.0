@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   assertDevelopmentParent,
@@ -9,6 +12,7 @@ import {
   getEndpointId,
   NeonBranchApi,
   parseRunnerArgs,
+  runEphemeralIntegrationTests,
 } from "./run-ephemeral-integration-tests";
 
 describe("local Postgres runner", () => {
@@ -31,6 +35,26 @@ describe("local Postgres runner", () => {
       expect(() => buildLocalConnectionString(address)).toThrow(
         "did not publish",
       );
+    }
+  });
+
+  it("reports why Docker could not start, not the cleanup that follows", async () => {
+    const bin = mkdtempSync(join(tmpdir(), "docker-stub-"));
+    writeFileSync(
+      join(bin, "docker"),
+      '#!/bin/sh\necho "$1 failed" >&2\nexit 1',
+      {
+        mode: 0o755,
+      },
+    );
+    vi.stubEnv("PATH", bin);
+    try {
+      await expect(runEphemeralIntegrationTests(["--local"])).rejects.toThrow(
+        "run failed",
+      );
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(bin, { recursive: true });
     }
   });
 });
