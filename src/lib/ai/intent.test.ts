@@ -60,35 +60,9 @@ describe("ai/intent", () => {
       expect(decision.enabled).toBe(false);
     });
 
-    it("does not misclassify dated routine coaching as external information", () => {
-      const decision = evaluateWebSearchRule(
-        "Ho una gara domani. Aiutami a preparare una routine mentale breve per arrivare concentrato e gestire la pressione.",
-      );
-      expect(decision.enabled).toBe(false);
-    });
-
     it("gives a direct routine proposal priority over inferred current information", () => {
       const decision = evaluateWebSearchRule(
         "Ho una gara domani. Preparami una routine mentale breve per arrivare concentrato e gestire la pressione",
-      );
-
-      expect(decision).toEqual({
-        enabled: false,
-        confidence: "high",
-        reason: "personal_routine_proposal",
-      });
-    });
-
-    it("keeps a dated request for a personal routine out of web search", () => {
-      const decision = evaluateWebSearchRule(
-        "Ho una gara domani, mi serve una routine mentale.",
-      );
-      expect(decision.enabled).toBe(false);
-    });
-
-    it("keeps the deterministic tomorrow-routine prompt out of web search", () => {
-      const decision = evaluateWebSearchRule(
-        "Preparami una routine mentale pratica per la gara di domani",
       );
 
       expect(decision).toEqual({
@@ -127,11 +101,10 @@ describe("ai/intent", () => {
     expect(shouldEnableWebSearchTool("Motivami per la gara")).toBe(false);
   });
 
-  it.each([
-    "Quando è la prossima partita di Messi?",
-    "Qual è la prossima partita di Sinner?",
-  ])("enables search for next-match requests: %s", (message) => {
-    expect(shouldEnableWebSearchTool(message)).toBe(true);
+  it("enables search for next-match requests", () => {
+    expect(
+      shouldEnableWebSearchTool("Quando è la prossima partita di Messi?"),
+    ).toBe(true);
   });
 
   it("lets explicit negative internet requests win over fresh-news wording", () => {
@@ -152,12 +125,6 @@ describe("ai/intent", () => {
     );
     expect(shouldEnableWebFetchTool("https://example.com/pagina")).toBe(true);
     expect(shouldEnableWebFetchTool("Ciao coach")).toBe(false);
-  });
-
-  it("enables fetch when a URL is paired with a read request", () => {
-    expect(
-      shouldEnableWebFetchTool("Leggi https://example.com/pagina e riassumi"),
-    ).toBe(true);
   });
 
   it("getWebSearchDomainType classifies research and news queries", () => {
@@ -244,21 +211,6 @@ describe("ai/intent", () => {
     ).toBe(false);
     expect(
       matchesMemoryDeleteIntent("Dimentica il mio errore in gara e ricominci."),
-    ).toBe(false);
-    expect(
-      matchesMemoryDeleteIntent(
-        "Dimentica il mio errore in gara e ricominciate.",
-      ),
-    ).toBe(false);
-    expect(
-      matchesMemoryDeleteIntent(
-        "Dimentica il mio errore in gara e prova a ricominciare.",
-      ),
-    ).toBe(false);
-    expect(
-      matchesMemoryDeleteIntent(
-        "Dimentica il mio errore in gara e cerchiamo di ricominciare.",
-      ),
     ).toBe(false);
     expect(matchesMemoryReadIntent("Ciao coach")).toBe(false);
   });

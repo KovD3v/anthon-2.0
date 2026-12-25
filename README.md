@@ -112,6 +112,7 @@ anthon-2.0/
 | `bun run verify` | Run lint, typecheck, and enforced unit coverage |
 | `bun run format` | Format code with Biome   |
 | `bun run test`   | Run unit tests (Vitest)  |
+| `bun run test:integration --local` | Migrate and test on a throwaway Postgres container (Docker only) |
 | `bun run test:integration` | Create an ephemeral Neon branch, migrate, test, and delete it |
 | `bun run test:e2e` | Run guest browser tests on a separate ephemeral Neon branch |
 | `bun run test:coverage:unit` | Run unit coverage |

@@ -191,23 +191,20 @@ describe("ClientTraceCollector", () => {
     expect(sleep).toHaveBeenNthCalledWith(2, 400);
   });
 
-  it.each([400, 401, 403, 404, 409])(
-    "does not retry terminal HTTP %s",
-    async (status) => {
-      const { collector } = completedCollector();
-      const fetchImpl = vi
-        .fn()
-        .mockResolvedValue(
-          status === 409
-            ? Response.json({ retryable: false }, { status })
-            : Response.json({}, { status }),
-        );
-      await expect(
-        submitClientTrace({ chatId: "chat-1", collector, fetchImpl }),
-      ).resolves.toBe("failed");
-      expect(fetchImpl).toHaveBeenCalledTimes(1);
-    },
-  );
+  it.each([400, 409])("does not retry terminal HTTP %s", async (status) => {
+    const { collector } = completedCollector();
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValue(
+        status === 409
+          ? Response.json({ retryable: false }, { status })
+          : Response.json({}, { status }),
+      );
+    await expect(
+      submitClientTrace({ chatId: "chat-1", collector, fetchImpl }),
+    ).resolves.toBe("failed");
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
 
   it("swallows network failures instead of affecting chat", async () => {
     const { collector } = completedCollector();

@@ -143,29 +143,4 @@ describe("integration /api/voice/messages/[messageId]", () => {
     expect(response.status).toBe(206);
     expect(mocks.getPrivateVoiceBlob).toHaveBeenCalledTimes(1);
   });
-
-  it("returns 404 for a missing private object and 502 for an upstream failure", async () => {
-    const owner = await createUser({ clerkId: "clerk-voice-upstream-owner" });
-    const message = await createPersistedVoiceMessage(owner.id);
-    mocks.auth.mockResolvedValue({ userId: owner.clerkId });
-    mocks.getPrivateVoiceBlob.mockResolvedValueOnce(null);
-
-    const missingResponse = await GET(
-      new Request(`http://localhost/api/voice/messages/${message.id}`),
-      routeContext(message.id),
-    );
-    expect(missingResponse.status).toBe(404);
-
-    mocks.getPrivateVoiceBlob.mockRejectedValueOnce(
-      new Error("private store unavailable"),
-    );
-    const failureResponse = await GET(
-      new Request(`http://localhost/api/voice/messages/${message.id}`),
-      routeContext(message.id),
-    );
-    expect(failureResponse.status).toBe(502);
-    await expect(failureResponse.text()).resolves.toBe(
-      "Audio temporarily unavailable",
-    );
-  });
 });

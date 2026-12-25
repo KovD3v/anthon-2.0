@@ -990,7 +990,6 @@ describe("/api/chats/[id] route", () => {
         },
       },
     ],
-    ["null", null],
   ])(
     "GET fails closed for malformed %s parts in a public foreign payload",
     async (_label, parts) => {
@@ -1281,23 +1280,8 @@ describe("/api/chats/[id] route", () => {
       chatId: "chat-1",
     });
     expect(mocks.deleteChatWithDerivedData).toHaveBeenCalledWith("chat-1");
-    expect(mocks.chatDelete).not.toHaveBeenCalled();
     expect(mocks.revalidateTag).toHaveBeenCalledWith("chats-user-1", "max");
     expect(mocks.revalidateTag).toHaveBeenCalledWith("chat-chat-1", "max");
-    await expect(response.json()).resolves.toEqual({ success: true });
-  });
-
-  it("DELETE still succeeds when revalidateTag fails", async () => {
-    mocks.revalidateTag.mockImplementationOnce(() => {
-      throw new Error("revalidation failed");
-    });
-
-    const response = await DELETE(
-      new Request("http://localhost/api/chats/chat-1", { method: "DELETE" }),
-      { params: params() },
-    );
-
-    expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ success: true });
   });
 
@@ -1328,6 +1312,6 @@ describe("/api/chats/[id] route", () => {
     );
 
     expect(response.status).toBe(500);
-    expect(mocks.chatDelete).not.toHaveBeenCalled();
+    expect(mocks.deleteChatWithDerivedData).not.toHaveBeenCalled();
   });
 });

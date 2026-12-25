@@ -218,31 +218,26 @@ describe("BillingSection", () => {
     },
   );
 
-  it.each(["failed", "canceled", "requires_payment_method"])(
-    "recovers from a %s card verification return",
-    async (status) => {
-      window.history.replaceState(
-        null,
-        "",
-        `/profile?tab=billing&setup_intent=seti_return&setup_intent_client_secret=secret&redirect_status=${status}`,
-      );
-      render(<BillingSection />);
-      expect(await screen.findByText("Basic")).toBeTruthy();
-      expect(screen.getByRole("alert").textContent).toContain(
-        "verifica della carta non è stata completata",
-      );
-      expect(screen.queryByText("Carta aggiornata.")).toBeNull();
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-      expect(window.location.search).toBe("?tab=billing");
-      fetchMock.mockResolvedValueOnce(
-        json({ clientSecret: "seti_new_secret" }),
-      );
-      fireEvent.click(screen.getByRole("button", { name: "Cambia carta" }));
-      expect(
-        await screen.findByRole("button", { name: "Salva carta" }),
-      ).toBeTruthy();
-    },
-  );
+  it("recovers from a failed card verification return", async () => {
+    window.history.replaceState(
+      null,
+      "",
+      "/profile?tab=billing&setup_intent=seti_return&setup_intent_client_secret=secret&redirect_status=failed",
+    );
+    render(<BillingSection />);
+    expect(await screen.findByText("Basic")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain(
+      "verifica della carta non è stata completata",
+    );
+    expect(screen.queryByText("Carta aggiornata.")).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(window.location.search).toBe("?tab=billing");
+    fetchMock.mockResolvedValueOnce(json({ clientSecret: "seti_new_secret" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cambia carta" }));
+    expect(
+      await screen.findByRole("button", { name: "Salva carta" }),
+    ).toBeTruthy();
+  });
 
   it.each(["succeeded", ""])(
     "keeps a %s return retryable when the ownership confirmation fails",

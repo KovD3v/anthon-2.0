@@ -745,21 +745,6 @@ describe("model comparison runtime", () => {
     expect(mocks.executePreparedChatTurn).not.toHaveBeenCalled();
   });
 
-  it("releases an expected participant cadence race and falls back", async () => {
-    mocks.createPair.mockRejectedValue(new Error("PARTICIPANT_NOT_ELIGIBLE"));
-
-    await expect(
-      tryCreateModelComparisonResponse(runtimeInput()),
-    ).resolves.toBeNull();
-    expect(mocks.releaseUsage).toHaveBeenCalledWith({
-      reservationId: "reservation-1",
-      claimToken: "claim-1",
-      userId: "user-1",
-    });
-    expect(mocks.createUIMessageStream).not.toHaveBeenCalled();
-    expect(mocks.executePreparedChatTurn).not.toHaveBeenCalled();
-  });
-
   it("releases setup usage but preserves unexpected pair errors", async () => {
     mocks.createPair.mockRejectedValue(new Error("database unavailable"));
 

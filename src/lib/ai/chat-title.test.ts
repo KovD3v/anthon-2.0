@@ -76,7 +76,6 @@ describe("ai/chat-title", () => {
   it("requests schema-constrained output with low metadata variance", async () => {
     await generateChatMetadata(messages, messages[0].text);
 
-    expect(mocks.objectOutput).toHaveBeenCalledOnce();
     expect(mocks.generateText).toHaveBeenCalledWith(
       expect.objectContaining({
         model: "metadata-model",

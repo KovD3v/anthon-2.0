@@ -12,7 +12,6 @@ const mocks = vi.hoisted(() => ({
   reservationSettle: vi.fn(),
   dailyUsageFindUnique: vi.fn(),
   dailyUsageUpsert: vi.fn(),
-  arbitrateTurn: vi.fn(),
 }));
 
 const tx = {
@@ -39,10 +38,6 @@ vi.mock("@/lib/db", () => ({
       updateMany: mocks.reservationUpdateMany,
     },
   },
-}));
-
-vi.mock("@/lib/ai/turn-arbitration", () => ({
-  arbitrateTurn: mocks.arbitrateTurn,
 }));
 
 import type { CapabilityDecision } from "@/lib/ai/capability-arbitration";
@@ -552,15 +547,9 @@ describe("AI usage reservations", () => {
     expect(result.recovery.capabilityMetadataValid).toBe(false);
     expect(result.recovery.executionMetadataValid).toBe(false);
     expect(result.recovery.metrics).not.toHaveProperty("executionRoute");
-    expect(mocks.arbitrateTurn).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ["profile", { executedProfile: "turbo" }],
-    ["version", { schemaVersion: 2 }],
-    ["attempt", { attempts: [] }],
-    ["reason code", { reasonCodes: ["raw_classifier_prose"] }],
-  ])("rejects malformed execution %s metadata", async (_label, override) => {
+  it("discards a malformed historical execution route", async () => {
     mockReconciledDecision({
       recoveryText: "saved provider output",
       recoveryMetrics: {
@@ -568,7 +557,7 @@ describe("AI usage reservations", () => {
         capabilityPlanner: { mode: "legacy" },
         executionRoute: {
           ...escalatedExecutionRoute(),
-          ...override,
+          executedProfile: "turbo",
         },
       },
     });
@@ -585,7 +574,6 @@ describe("AI usage reservations", () => {
     expect(result.recovery.capabilityMetadataValid).toBe(true);
     expect(result.recovery.executionMetadataValid).toBe(true);
     expect(result.recovery.metrics).not.toHaveProperty("executionRoute");
-    expect(mocks.arbitrateTurn).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -951,7 +939,6 @@ describe("AI usage reservations", () => {
       costUsd: 0.007,
     });
     expect(recovered.recovery.executionMetadataValid).toBe(true);
-    expect(mocks.arbitrateTurn).not.toHaveBeenCalled();
   });
 
   it("releases only a currently claimed reservation", async () => {

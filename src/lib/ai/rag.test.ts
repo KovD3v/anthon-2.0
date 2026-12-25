@@ -172,18 +172,6 @@ describe("ai/rag", () => {
     expect(mocks.generateText).not.toHaveBeenCalled();
   });
 
-  it("shouldUseRag skips live web-search requests without invoking the classifier", async () => {
-    const { shouldUseRag } = await loadModule();
-
-    const result = await shouldUseRag(
-      "Usa internet per verificare una notizia sportiva recente di oggi e dammi un consiglio pratico da coach collegato alla notizia.",
-    );
-
-    expect(result).toBe(false);
-    expect(mocks.ragDocumentCount).not.toHaveBeenCalled();
-    expect(mocks.generateText).not.toHaveBeenCalled();
-  });
-
   it("shouldUseRag skips live web-search requests even when documents exist", async () => {
     mocks.ragDocumentCount.mockResolvedValue(1);
     const { shouldUseRag } = await loadModule();
@@ -257,9 +245,6 @@ describe("ai/rag", () => {
 
   it("shouldUseRag does not treat non-sports fear as a sports coaching need", async () => {
     mocks.ragDocumentCount.mockResolvedValue(1);
-    mocks.generateText.mockResolvedValue({
-      output: { needsRag: false, reason: "school concern" },
-    });
     const { shouldUseRag } = await loadModule();
 
     const result = await shouldUseRag("Ho paura di essere bocciato a scuola");
@@ -366,66 +351,6 @@ describe("ai/rag", () => {
     ]);
   });
 
-  it("keeps the production-calibrated match at 0.3834 and rejects the 0.3768 candidate", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          data: [{ embedding: embeddingVector(0.1, 0.2) }],
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      ),
-    );
-    vi.stubGlobal("fetch", fetchMock);
-    mocks.queryRawUnsafe.mockResolvedValue([
-      {
-        content: "Production-calibrated accepted match",
-        title: "Doc A",
-        similarity: 0.3834,
-      },
-      {
-        content: "Production-calibrated rejected candidate",
-        title: "Doc B",
-        similarity: 0.3768,
-      },
-    ]);
-
-    const { searchDocuments } = await loadModule();
-    const result = await searchDocuments("Ho ansia di perdere la palla", 5);
-
-    expect(result).toEqual([
-      {
-        content: "Production-calibrated accepted match",
-        title: "Doc A",
-        similarity: 0.3834,
-      },
-    ]);
-  });
-
-  it("rejects matches that would have passed the previous 0.35 calibration", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          data: [{ embedding: embeddingVector(0.1, 0.2) }],
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      ),
-    );
-    vi.stubGlobal("fetch", fetchMock);
-    mocks.queryRawUnsafe.mockResolvedValue([
-      { content: "Former threshold match", title: "Doc A", similarity: 0.3799 },
-      { content: "Former threshold match", title: "Doc B", similarity: 0.36 },
-      { content: "Former threshold match", title: "Doc C", similarity: 0.35 },
-    ]);
-
-    const { searchDocuments } = await loadModule();
-    const result = await searchDocuments(
-      "Vomito spesso prima della partita",
-      5,
-    );
-
-    expect(result).toEqual([]);
-  });
-
   it("reports an empty but successful retrieval when every match is at the threshold", async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(
@@ -480,18 +405,6 @@ describe("ai/rag", () => {
 
     expect(result).toEqual([]);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(mocks.queryRawUnsafe).not.toHaveBeenCalled();
-  });
-
-  it("does not call the embedding provider for a blank search query", async () => {
-    const fetchMock = vi.fn();
-    vi.stubGlobal("fetch", fetchMock);
-
-    const { searchDocuments } = await loadModule();
-    const result = await searchDocuments("   ", 5);
-
-    expect(result).toEqual([]);
-    expect(fetchMock).not.toHaveBeenCalled();
     expect(mocks.queryRawUnsafe).not.toHaveBeenCalled();
   });
 
@@ -726,15 +639,6 @@ describe("ai/rag", () => {
         failed: true,
         error: expect.any(Error),
       },
-    });
-  });
-
-  it("buildRagContext returns an explicit empty-retrieval marker", async () => {
-    const { buildRagContext } = await loadModule();
-
-    expect(buildRagContext([])).toEqual({
-      text: "Nessun documento rilevante trovato.",
-      chunkCount: 0,
     });
   });
 

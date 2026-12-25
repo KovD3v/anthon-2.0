@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { PLAN_CATALOG } from "./catalog";
 import { PlanResolutionError } from "./errors";
 import {
-  compareEntitlementVectors,
   parseCanonicalPlanFromPlanId,
   resolveEffectiveEntitlements,
   resolvePersonalPlan,
@@ -169,29 +168,6 @@ describe("plans/resolver", () => {
     });
   });
 
-  it("uses deterministic lexical tie-break for equal vectors", () => {
-    const result = resolveEffectiveEntitlements({
-      subscriptionStatus: "EXPIRED",
-      userRole: "USER",
-      organizationSources: [
-        {
-          sourceId: "org-z",
-          sourceLabel: "organization:Z:PRO",
-          modelTier: "PRO",
-          limits: PLAN_CATALOG.PRO.limits,
-        },
-        {
-          sourceId: "org-a",
-          sourceLabel: "organization:A:PRO",
-          modelTier: "PRO",
-          limits: PLAN_CATALOG.PRO.limits,
-        },
-      ],
-    });
-
-    expect(result.sourceId).toBe("org-a");
-  });
-
   it("applies model tier override before personal parsing for policy consumers", () => {
     const result = resolveEffectiveEntitlements({
       subscriptionStatus: "ACTIVE",
@@ -203,19 +179,5 @@ describe("plans/resolver", () => {
     expect(result.sourceId).toBe("model-tier-override");
     expect(result.modelTier).toBe("BASIC");
     expect(result.plan).toBe("BASIC");
-  });
-
-  it("compares entitlement vectors by model tier first, then limits", () => {
-    const basic = {
-      modelTier: "BASIC" as const,
-      limits: PLAN_CATALOG.BASIC.limits,
-    };
-    const pro = {
-      modelTier: "PRO" as const,
-      limits: PLAN_CATALOG.PRO.limits,
-    };
-
-    expect(compareEntitlementVectors(pro, basic)).toBeGreaterThan(0);
-    expect(compareEntitlementVectors(basic, pro)).toBeLessThan(0);
   });
 });

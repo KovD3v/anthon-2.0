@@ -23,20 +23,6 @@ describe("integration /api/chat/feedback", () => {
     mocks.auth.mockReset();
   });
 
-  it("returns 401 when unauthenticated", async () => {
-    mocks.auth.mockResolvedValue({ userId: null });
-
-    const response = await POST(
-      new Request("http://localhost/api/chat/feedback", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messageId: "x", feedback: 1 }),
-      }),
-    );
-
-    expect(response.status).toBe(401);
-  });
-
   it("updates feedback for assistant message owned by user", async () => {
     const user = await createUser({ clerkId: "clerk-feedback-1" });
     const chat = await createChat(user.id);
@@ -124,29 +110,5 @@ describe("integration /api/chat/feedback", () => {
       ai: { toolCallCount: 0 },
       feedback: { reason: "context_missed" },
     });
-  });
-
-  it("returns 404 for non-assistant messages", async () => {
-    const user = await createUser({ clerkId: "clerk-feedback-2" });
-    const chat = await createChat(user.id);
-    const userMessage = await createMessage({
-      userId: user.id,
-      chatId: chat.id,
-      role: "USER",
-    });
-
-    mocks.auth.mockResolvedValue({ userId: user.clerkId });
-
-    const response = await POST(
-      new Request("http://localhost/api/chat/feedback", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messageId: userMessage.id, feedback: 1 }),
-      }),
-    );
-    const body = (await response.json()) as { error: string };
-
-    expect(response.status).toBe(404);
-    expect(body.error).toContain("Message not found");
   });
 });

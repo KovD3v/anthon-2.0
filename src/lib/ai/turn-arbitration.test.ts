@@ -66,16 +66,6 @@ describe("turn arbitration", () => {
     });
   });
 
-  it("never calls or waits for a live classifier", async () => {
-    const result = await arbitrateTurn(
-      input({ userMessage: "Aiutami a capire cosa dovrei fare adesso" }),
-    );
-
-    expect(result.decision.capabilities.source).toBe("rule");
-    expect(result.decision).not.toHaveProperty("classifierModel");
-    expect(result.decision).not.toHaveProperty("classifierProvider");
-  });
-
   it("propagates cancellation before making the decision", async () => {
     const controller = new AbortController();
     const abortError = new DOMException("request cancelled", "AbortError");

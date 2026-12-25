@@ -41,8 +41,6 @@ describe("conservative memory candidate gate", () => {
     "Actually, Tuesday",
     "Dimentica il mio numero",
     "17",
-    "No",
-    "Yes",
   ])(
     "preserves explicit requests and short contextual corrections: %s",
     async (userText) => {

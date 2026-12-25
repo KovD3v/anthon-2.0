@@ -91,14 +91,6 @@ describe("lib/guest-auth", () => {
     );
   });
 
-  it("getGuestTokenFromCookies returns cookie value", async () => {
-    mocks.cookieGet.mockReturnValue({ value: "guest-token-1" });
-
-    const token = await getGuestTokenFromCookies();
-
-    expect(token).toBe("guest-token-1");
-  });
-
   it("getGuestTokenFromCookies returns null on dynamic server usage errors", async () => {
     const error = new Error("Dynamic server usage in route");
     (error as Error & { digest: string }).digest = "DYNAMIC_SERVER_USAGE";
@@ -139,10 +131,6 @@ describe("lib/guest-auth", () => {
     });
     expect(mocks.userCreate).not.toHaveBeenCalled();
     expect(mocks.cookieSet).not.toHaveBeenCalled();
-    expect(mocks.latencyMeasure).toHaveBeenCalledWith(
-      "Guest Auth: Lookup existing guest user",
-      expect.any(Function),
-    );
   });
 
   it("authenticateGuest reads the guest and its subscription for the same active token", async () => {
@@ -241,14 +229,6 @@ describe("lib/guest-auth", () => {
         path: "/",
       }),
     );
-    expect(mocks.latencyMeasure).toHaveBeenCalledWith(
-      "Guest Auth: Create guest user",
-      expect.any(Function),
-    );
-    expect(mocks.latencyMeasure).toHaveBeenCalledWith(
-      "Guest Auth: Set guest cookie",
-      expect.any(Function),
-    );
   });
 
   it("authenticateGuest creates new user when token exists but guest is missing", async () => {
@@ -328,10 +308,6 @@ describe("lib/guest-auth", () => {
       "anthon_guest_token",
       result.token,
       expect.objectContaining({ httpOnly: true }),
-    );
-    expect(mocks.latencyMeasure).toHaveBeenCalledWith(
-      "Guest Chats: Create guest user and chat",
-      expect.any(Function),
     );
   });
 

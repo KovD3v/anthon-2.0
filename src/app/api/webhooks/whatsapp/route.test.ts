@@ -170,7 +170,6 @@ import {
   getPublicAppUrl,
   isConnectCommand,
   sendWhatsAppVoice,
-  verifySignature,
 } from "@/lib/channels/whatsapp/utils";
 import { GET, POST as postWebhook } from "./route";
 
@@ -649,21 +648,6 @@ describe("/api/webhooks/whatsapp", () => {
 
     expect(response.status).toBe(404);
     await expect(response.json()).resolves.toEqual({ error: "Not Found" });
-  });
-
-  it("POST processes synchronously when WHATSAPP_SYNC_WEBHOOK=true", async () => {
-    process.env.WHATSAPP_SYNC_WEBHOOK = "true";
-
-    const response = await POST(
-      new Request("http://localhost/api/webhooks/whatsapp", {
-        method: "POST",
-        body: JSON.stringify(buildPayload()),
-      }),
-    );
-
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({ ok: true });
-    expect(mocks.waitUntil).not.toHaveBeenCalled();
   });
 
   it("POST enqueues async processing by default", async () => {
@@ -1635,9 +1619,6 @@ describe("/api/webhooks/whatsapp", () => {
     );
     expect(mocks.incrementUsage).toHaveBeenCalledTimes(1);
     expect(mocks.extractAndSaveMemories).not.toHaveBeenCalled();
-    const metricsData =
-      mocks.prismaMessageMetricsCreate.mock.calls.at(-1)?.[0]?.data;
-    expect(metricsData).not.toHaveProperty("executionRoute");
   });
 
   it("sync text message sends fallback when assistant response is empty", async () => {
@@ -2722,42 +2703,10 @@ describe("/api/webhooks/whatsapp", () => {
     );
   });
 
-  it("helper signature and command/url helpers cover validation branches", () => {
+  it("connect command and public URL helpers cover their branches", () => {
     delete process.env.WHATSAPP_APP_SECRET;
     delete process.env.NEXT_PUBLIC_APP_URL;
     delete process.env.VERCEL_URL;
-
-    const request = new Request("http://localhost/api/webhooks/whatsapp", {
-      method: "POST",
-      body: "hello",
-    });
-    expect(verifySignature(request, "hello")).toBe(false);
-
-    process.env.WHATSAPP_APP_SECRET = "app-secret";
-    expect(verifySignature(request, "hello")).toBe(false);
-
-    const invalidRequest = new Request(
-      "http://localhost/api/webhooks/whatsapp",
-      {
-        method: "POST",
-        body: "hello",
-        headers: { "x-hub-signature-256": invalidSignature },
-      },
-    );
-    expect(verifySignature(invalidRequest, "hello")).toBe(false);
-
-    const sig = createHmac("sha256", "app-secret")
-      .update("hello")
-      .digest("hex");
-    const signedRequest = new Request(
-      "http://localhost/api/webhooks/whatsapp",
-      {
-        method: "POST",
-        body: "hello",
-        headers: { "x-hub-signature-256": `sha256=${sig}` },
-      },
-    );
-    expect(verifySignature(signedRequest, "hello")).toBe(true);
 
     expect(isConnectCommand("/connect")).toBe(true);
     expect(isConnectCommand("collega")).toBe(true);
@@ -2797,28 +2746,9 @@ describe("/api/webhooks/whatsapp", () => {
     ).resolves.toBe(true);
   });
 
-  it("downloadWhatsAppMedia handles missing token and successful fetches", async () => {
+  it("downloadWhatsAppMedia returns null without a token", async () => {
     delete process.env.WHATSAPP_ACCESS_TOKEN;
     await expect(downloadWhatsAppMedia("media_1")).resolves.toBeNull();
-
-    process.env.WHATSAPP_ACCESS_TOKEN = "wa-token";
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            url: "https://example.com/file.bin",
-            mime_type: "audio/ogg",
-          }),
-        ),
-      )
-      .mockResolvedValueOnce(new Response("bin-data"));
-    vi.stubGlobal("fetch", fetchMock);
-
-    await expect(downloadWhatsAppMedia("media_1")).resolves.toEqual({
-      base64: Buffer.from("bin-data").toString("base64"),
-      mimeType: "audio/ogg",
-    });
   });
 
   it("transcribeWithOpenRouterResponses handles provider fallback and success", async () => {

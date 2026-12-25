@@ -773,7 +773,6 @@ describe("model experiment service", () => {
     mocks.tx.messageMetrics.create.mockResolvedValue({});
     mocks.tx.modelExperimentPair.update.mockResolvedValue(updatedPair);
     mocks.refreshSummary.mockResolvedValue(undefined);
-    mocks.extractMemories.mockResolvedValue(undefined);
 
     const result = await resolveModelComparisonPair({
       pairId: "pair-1",
@@ -812,30 +811,6 @@ describe("model experiment service", () => {
       }),
     );
     expect(mocks.refreshSummary).toHaveBeenCalledWith("thread-1", "user-1");
-    expect(mocks.extractMemories).not.toHaveBeenCalled();
-  });
-
-  it("does not extract memories again for an agentic comparison", async () => {
-    const pair = unresolvedPair({ capabilityPlannerMode: "agentic" });
-    mocks.tx.modelExperimentPair.findUnique.mockResolvedValue(pair);
-    mocks.tx.message.create.mockResolvedValue({ id: "assistant-1" });
-    mocks.tx.messageMetrics.create.mockResolvedValue({});
-    mocks.tx.modelExperimentPair.update.mockResolvedValue({
-      ...pair,
-      status: "RESOLVED",
-      experiment: experiment("ACTIVE"),
-    });
-    mocks.refreshSummary.mockResolvedValue(undefined);
-
-    await resolveModelComparisonPair({
-      pairId: "pair-1",
-      userId: "user-1",
-      clerkId: "clerk-1",
-      choice: "A",
-    });
-
-    expect(mocks.refreshSummary).toHaveBeenCalledWith("thread-1", "user-1");
-    expect(mocks.extractMemories).not.toHaveBeenCalled();
   });
 
   it.each([

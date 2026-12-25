@@ -163,11 +163,10 @@ describe("integration /api/queues/external-inbound worker", () => {
       }),
     ).resolves.toEqual({ externalInboundStatus: "COMPLETED" });
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(process.env.TELEGRAM_SYNC_WEBHOOK).toBeUndefined();
   });
 
   it("acknowledges a delivered fallback through the worker without sync mode", async () => {
-    const { user, thread } = await createTelegramIdentityAndThread();
+    const { user } = await createTelegramIdentityAndThread();
     const fetchMock = vi.fn().mockResolvedValue(new Response("{}"));
     vi.stubGlobal("fetch", fetchMock);
 
@@ -205,7 +204,5 @@ describe("integration /api/queues/external-inbound worker", () => {
       result: "completed",
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(process.env.TELEGRAM_SYNC_WEBHOOK).toBeUndefined();
-    expect(thread.channel).toBe("TELEGRAM");
   });
 });

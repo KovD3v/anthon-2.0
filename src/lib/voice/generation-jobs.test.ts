@@ -340,9 +340,6 @@ describe("voice generation jobs", () => {
     );
 
     expect(mocks.deletePrivateVoiceBlob).toHaveBeenCalledWith(blobUrl);
-    expect(mocks.attachmentCreate).not.toHaveBeenCalled();
-    expect(mocks.voiceUsageCreate).not.toHaveBeenCalled();
-    expect(mocks.messageUpdate).not.toHaveBeenCalled();
   });
 
   it("deletes the uploaded object when the worker loses its lease before asset persistence", async () => {

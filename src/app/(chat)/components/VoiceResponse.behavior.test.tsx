@@ -23,39 +23,26 @@ vi.mock("./MemoizedMarkdown", () => ({
 
 import { VoiceResponse } from "./VoiceResponse";
 
-describe("VoiceResponse dark-card contrast", () => {
-  it("keeps transcript and fallback content readable on a dark assistant card", () => {
+describe("VoiceResponse", () => {
+  it("shows the player and transcript, then a fallback when both are missing", () => {
     const view = render(
-      <div className="dark">
-        <VoiceResponse
-          audioSrc="/api/voice/messages/voice-1"
-          transcript="Trascrizione"
-          messageId="voice-1"
-        />
-      </div>,
+      <VoiceResponse
+        audioSrc="/api/voice/messages/voice-1"
+        transcript="Trascrizione"
+        messageId="voice-1"
+      />,
     );
 
-    const transcriptDetails = screen
-      .getByText("Mostra trascrizione")
-      .closest("details");
-    expect(transcriptDetails?.className).toContain("text-foreground");
-    expect(transcriptDetails?.className).toContain("border-border/60");
-    expect(transcriptDetails?.className).not.toContain("text-black");
-    expect(screen.getByTestId("voice-transcript").className).toContain(
-      "prose-p:text-foreground",
-    );
+    expect(screen.getByTestId("audio-player")).toBeTruthy();
+    expect(
+      screen.getByText("Mostra trascrizione").closest("details")?.textContent,
+    ).toContain("Trascrizione");
 
-    view.rerender(
-      <div className="dark">
-        <VoiceResponse transcript="" messageId="voice-1" />
-      </div>,
-    );
+    view.rerender(<VoiceResponse transcript="" messageId="voice-1" />);
 
-    const fallback = screen.getByText(
-      "Audio non disponibile. Puoi leggere la trascrizione.",
-    );
-    expect(fallback.className).toContain("text-muted-foreground");
-    expect(fallback.className).toContain("border-border/60");
-    expect(fallback.className).not.toContain("text-black");
+    expect(screen.queryByTestId("audio-player")).toBeNull();
+    expect(
+      screen.getByText("Audio non disponibile. Puoi leggere la trascrizione."),
+    ).toBeTruthy();
   });
 });

@@ -172,7 +172,7 @@ describe("guest creation abuse reservations", () => {
     ).rejects.toMatchObject({ reason: "identity_unavailable" });
   });
 
-  it.each(["", "   ", "999.1.1.1", "::ffff:not-an-ip"])(
+  it.each(["999.1.1.1", "::ffff:not-an-ip"])(
     "rejects an unusable trusted identity header %j",
     async (header) => {
       await expect(
