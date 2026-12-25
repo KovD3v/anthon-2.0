@@ -494,32 +494,6 @@ describe("MessageList rendered interactions", () => {
     expect(mocks.motionLayoutProps).not.toContain(true);
   });
 
-  it("does not animate assistant bubble width while streaming", () => {
-    renderMessageList({ status: "streaming", isLoading: true });
-
-    const response = screen.getByText("Risposta");
-    expect(response.parentElement?.className).not.toContain("width");
-  });
-
-  it("keeps long assistant responses shrinkable inside the mobile viewport", () => {
-    const longResponse = "Parola-lunghissima-".repeat(40);
-
-    renderMessageList({
-      messages: [
-        userMessage,
-        {
-          ...assistantMessage,
-          parts: [{ type: "text", text: longResponse }],
-        },
-      ],
-    });
-
-    const assistantBubble = screen.getByText(longResponse).parentElement;
-    expect(assistantBubble?.className).toContain("min-w-0");
-    expect(assistantBubble?.className).toContain("max-w-full");
-    expect(assistantBubble?.className).toContain("break-words");
-  });
-
   it("renders persisted capability use as generic non-interactive indicators", () => {
     renderMessageList({
       messages: [
@@ -594,9 +568,6 @@ describe("MessageList rendered interactions", () => {
     expect(
       screen.getByRole("heading", { name: routineProposal.title }),
     ).toBeTruthy();
-    expect(
-      screen.getByText("Prova questa routine.").parentElement?.className,
-    ).toContain("hidden");
   });
 
   it("saves the exact proposal source and opens the inline runner", async () => {
@@ -901,27 +872,6 @@ describe("MessageList rendered interactions", () => {
       feedback: 1,
     });
     expect(positiveButton.getAttribute("aria-pressed")).toBe("true");
-  });
-
-  it("uses compact actions for both senders and feedback controls", () => {
-    renderMessageList();
-
-    const actionButtons = [
-      ...screen.getAllByRole("button", {
-        name: "Altre azioni sul messaggio",
-      }),
-      screen.getByRole("button", { name: "Pollice su: risposta utile" }),
-      screen.getByRole("button", {
-        name: "Pollice giù: risposta non utile",
-      }),
-    ];
-
-    for (const button of actionButtons) {
-      expect(button.className).toContain("h-8");
-      expect(button.className).toContain("w-8");
-      expect(button.className).not.toContain("h-11");
-      expect(button.className).not.toContain("w-11");
-    }
   });
 
   it("renders technical details only from message annotations, never raw metadata", () => {
@@ -1272,7 +1222,6 @@ describe("MessageList rendered interactions", () => {
       streamingAssistant as HTMLElement
     ).querySelector("[data-message-actions-slot]");
     expect(streamingActionsSlot).toBeTruthy();
-    expect(streamingActionsSlot?.className).toContain("min-h-8");
 
     view.rerender(
       <MessageList

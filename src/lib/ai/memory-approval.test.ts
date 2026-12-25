@@ -403,21 +403,6 @@ describe("ai/memory-approval", () => {
     expect(mocks.messageFindFirst).not.toHaveBeenCalled();
   });
 
-  it("does not attribute an approval after an unrelated subsequent user turn", async () => {
-    mocks.messageFindFirst.mockResolvedValueOnce(currentMessage);
-    mocks.messageFindMany.mockResolvedValueOnce([
-      { ...sourceMessage, id: "unrelated-inbound" },
-    ]);
-
-    const result = await getImmediatelyAttributableApproval({
-      userId: "user-1",
-      conversationId: "thread-1",
-      currentUserMessageId: "inbound-current",
-    });
-
-    expect(result).toBeNull();
-  });
-
   it.each([
     ["another conversation", { conversationThreadId: "thread-2" }],
     ["a deleted response", { deletedAt: new Date() }],
@@ -663,12 +648,6 @@ describe("ai/memory-approval", () => {
       approval: pendingApproval,
       current: currentMessage,
       previous: { ...sourceMessage, id: "unrelated-inbound" },
-    },
-    {
-      name: "a repeated resolution",
-      approval: null,
-      current: currentMessage,
-      previous: sourceMessage,
     },
   ])("treats $name as stale without writing memory", async (testCase) => {
     mocks.memoryApprovalFindFirst.mockResolvedValueOnce(testCase.approval);

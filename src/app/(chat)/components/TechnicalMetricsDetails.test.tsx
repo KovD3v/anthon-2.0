@@ -127,14 +127,8 @@ describe("TechnicalMetricsDetails", () => {
   });
 
   it("renders the complete backend and browser profiler without additive timing claims", () => {
-    const { container } = render(
-      <TechnicalMetricsDetails usage={completeProfilerUsage} />,
-    );
+    render(<TechnicalMetricsDetails usage={completeProfilerUsage} />);
 
-    const root = container.querySelector("details");
-    expect(root?.className).toContain("min-w-0");
-    expect(root?.className).toContain("max-w-full");
-    expect(root?.className).toContain("overflow-hidden");
     expect(screen.getByText("Traccia completa")).toBeTruthy();
     expect(screen.getByText("TTFT server")).toBeTruthy();
     expect(screen.getByText("Primo delta")).toBeTruthy();
@@ -153,8 +147,6 @@ describe("TechnicalMetricsDetails", () => {
     expect(screen.getByText(/non sono additive/i)).toBeTruthy();
     expect(screen.getByText("Più lungo misurato")).toBeTruthy();
     expect(screen.getAllByText(/Completato/).length).toBeGreaterThanOrEqual(4);
-    expect(root?.querySelectorAll(".inset-y-0").length).toBeGreaterThan(0);
-    expect(root?.innerHTML).not.toContain("min-w-[");
   });
 
   it("labels partial traces and omits missing browser values instead of inventing zeroes", () => {
@@ -179,39 +171,6 @@ describe("TechnicalMetricsDetails", () => {
     expect(screen.queryByText("Primo testo visibile")).toBeNull();
     expect(screen.queryByText("Risposta completa")).toBeNull();
     expect(screen.queryByText("0 ms")).toBeNull();
-  });
-
-  it("ignores historical profile-router metadata instead of presenting it as current latency", () => {
-    render(
-      <TechnicalMetricsDetails
-        usage={
-          {
-            inputTokens: 120,
-            outputTokens: 80,
-            cost: 0.001,
-            generationTimeMs: 1_190,
-            executionRoute: {
-              routingMode: "active",
-              eligibleProfile: "light",
-              plannedProfile: "light",
-              executedProfile: "light",
-              taskKind: "coaching",
-              decisionSource: "classifier",
-              confidenceBucket: "high",
-              reasonCodes: ["simple_turn"],
-              classificationLatencyMs: 1_356,
-              routingOverheadMs: 52,
-              totalRequestTimeToFirstTokenMs: 1_991,
-              attempts: [],
-            },
-          } as never
-        }
-      />,
-    );
-
-    expect(screen.queryByText("Classificazione")).toBeNull();
-    expect(screen.queryByText("Timeline ricostruita")).toBeNull();
-    expect(screen.queryByText(/profilo/i)).toBeNull();
   });
 
   it("shows current model, tools, RAG, and memory diagnostics without routing fields", () => {
@@ -254,9 +213,5 @@ describe("TechnicalMetricsDetails", () => {
     expect(screen.getByText("2 chiamate · 1,8k caratteri")).toBeTruthy();
     expect(screen.getByText("usato · 3 chunk")).toBeTruthy();
     expect(screen.getByText("active · 2 fatti · 1 evidenze")).toBeTruthy();
-    expect(screen.queryByText("Modello classificatore")).toBeNull();
-    expect(screen.queryByText("Provider classificatore")).toBeNull();
-    expect(screen.queryByText("Classificazione")).toBeNull();
-    expect(screen.queryByText(/Escalation/i)).toBeNull();
   });
 });

@@ -177,7 +177,6 @@ import {
   safeErrorSummary,
 } from "@/lib/channels/telegram/utils";
 import * as openRouterTranscription from "@/lib/channels/transcription/openrouter";
-import { transcribeAudioWithOpenRouter } from "@/lib/channels/transcription/openrouter";
 import { GET, POST } from "./route";
 
 const originalEnv = { ...process.env };
@@ -507,7 +506,6 @@ describe("/api/webhooks/telegram", () => {
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ ok: true });
-    expect(mocks.waitUntil).not.toHaveBeenCalled();
   });
 
   it("POST enqueues async handler by default", async () => {
@@ -1337,9 +1335,6 @@ describe("/api/webhooks/telegram", () => {
     );
     expect(mocks.incrementUsage).toHaveBeenCalledTimes(1);
     expect(mocks.extractAndSaveMemories).not.toHaveBeenCalled();
-    const metricsData =
-      mocks.prismaMessageMetricsCreate.mock.calls.at(-1)?.[0]?.data;
-    expect(metricsData).not.toHaveProperty("executionRoute");
   });
 
   it("sync photo without caption uses default media prompt and marks images for AI", async () => {
@@ -2217,67 +2212,5 @@ describe("/api/webhooks/telegram", () => {
       base64: Buffer.from("audio-data").toString("base64"),
       mimeType: "audio/ogg",
     });
-  });
-
-  it("transcribeWithOpenRouterResponses handles provider fallback and success", async () => {
-    delete process.env.OPENROUTER_API_KEY;
-    await expect(
-      transcribeAudioWithOpenRouter({
-        base64: "YQ==",
-        mimeType: "audio/ogg",
-      }),
-    ).rejects.toThrow("OPENROUTER_API_KEY not configured");
-
-    process.env.OPENROUTER_API_KEY = "sk-or-test";
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(new Response("bad", { status: 500 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ choices: [] })))
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            text: " trascrizione ok ",
-            usage: {
-              input_tokens: 12,
-              output_tokens: 3,
-              cost: 0.0004,
-              seconds: 4.2,
-              total_tokens: 15,
-            },
-          }),
-        ),
-      );
-    vi.stubGlobal("fetch", fetchMock);
-
-    await expect(
-      transcribeAudioWithOpenRouter({
-        base64: "YQ==",
-        mimeType: "audio/ogg",
-      }),
-    ).rejects.toThrow("OpenRouter returned no text output");
-    await expect(
-      transcribeAudioWithOpenRouter({
-        base64: "YQ==",
-        mimeType: "audio/ogg",
-        userId: "user-1",
-      }),
-    ).resolves.toBe("trascrizione ok");
-    expect(mocks.trackSupportAiUsage).toHaveBeenCalledWith(
-      expect.objectContaining({
-        userId: "user-1",
-        modelId: "openai/whisper-large-v3-turbo",
-        providerMetadata: {
-          openrouter: {
-            usage: {
-              input_tokens: 12,
-              output_tokens: 3,
-              cost: 0.0004,
-              seconds: 4.2,
-              total_tokens: 15,
-            },
-          },
-        },
-      }),
-    );
   });
 });

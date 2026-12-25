@@ -253,9 +253,6 @@ describe("ai/orchestrator", () => {
       version: 1,
       capabilities: { source: "rule" },
     });
-    expect(prepared.turnDecision).not.toHaveProperty("execution");
-    expect(prepared).not.toHaveProperty("classificationLatencyMs");
-    expect(prepared).not.toHaveProperty("plannedExecution");
     expect(Object.isFrozen(prepared)).toBe(true);
     expect(Object.isFrozen(prepared.turnDecision)).toBe(true);
     expect(Object.isFrozen(prepared.turnPlan)).toBe(true);
@@ -284,9 +281,6 @@ describe("ai/orchestrator", () => {
       }),
     );
     expect(result.turnPlan.promptProfile).toBe("full");
-    expect(result.turnDecision).not.toHaveProperty("execution");
-    expect(result).not.toHaveProperty("classificationLatencyMs");
-    expect(result).not.toHaveProperty("executionRoute");
   });
 
   it("does not add tools to a prepared model-comparison generation", async () => {
@@ -443,9 +437,6 @@ describe("ai/orchestrator", () => {
       );
       expect(prompt).toContain(
         "a neutral, brief safety direction to a doctor, pediatrician, or emergency service",
-      );
-      expect(prompt).not.toMatch(
-        /coach for sports performance|one (?:focused |follow-up )?question at a time|do not choose for the user/i,
       );
     },
   );

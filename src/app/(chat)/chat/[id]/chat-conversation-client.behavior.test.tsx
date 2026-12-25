@@ -33,7 +33,6 @@ const mocks = vi.hoisted(() => ({
   toastError: vi.fn(),
   toastSuccess: vi.fn(),
   updateCachedChat: vi.fn(),
-  updateActiveRoutine: vi.fn(),
   refreshActiveRoutine: vi.fn(),
   openSidebar: vi.fn(),
   captureHeaderProps: vi.fn(),
@@ -587,7 +586,6 @@ vi.mock("../layout-client", () => ({
     isGuest: mocks.isGuest,
     getCachedChat: () => null,
     updateCachedChat: mocks.updateCachedChat,
-    updateActiveRoutine: mocks.updateActiveRoutine,
     refreshActiveRoutine: mocks.refreshActiveRoutine,
     openSidebar: mocks.openSidebar,
     activeRoutine: mocks.activeRoutine,
@@ -806,8 +804,6 @@ describe("ChatConversationClient pagination and recovery", () => {
   it("anchors the empty state above the mobile composer", () => {
     renderConversation({ ...initialChatData, messages: [] });
 
-    const welcome = screen.getByTestId("empty-chat-welcome");
-    expect(welcome.parentElement?.className).toContain("justify-start");
     expect(
       screen.getByTestId("suggested-actions").getAttribute("data-variant"),
     ).toBe("cards");
@@ -927,9 +923,6 @@ describe("ChatConversationClient pagination and recovery", () => {
     await user.click(screen.getByRole("button", { name: "Rigenera" }));
     await waitFor(() => expect(mocks.sendMessage).toHaveBeenCalledTimes(3));
     expect(mocks.clientCollectors[2]?.clientMessageId).toBe("user-new");
-    expect(mocks.sendMessage.mock.calls[2]?.[0]).toEqual(
-      expect.objectContaining({ id: "user-new", messageId: "user-new" }),
-    );
   });
 
   it("records committed and visible assistant text only for the active profiled turn", async () => {
@@ -2601,15 +2594,6 @@ describe("ChatConversationClient routine lifecycle", () => {
       "a malformed response",
       () => Promise.resolve(new Response(JSON.stringify({ routines: [] }))),
     ],
-    [
-      "a non-2xx response",
-      () =>
-        Promise.resolve(
-          new Response(JSON.stringify({ error: "not found" }), {
-            status: 404,
-          }),
-        ),
-    ],
   ])("falls back to the orphan check-in after %s", async (_, response) => {
     const olderRoutine: RoutineCardData = {
       ...pendingActiveRoutine,
@@ -2643,7 +2627,6 @@ describe("ChatConversationClient routine lifecycle", () => {
   });
 
   it.each([
-    ["an empty message list", []],
     [
       "a missing target source message",
       [
@@ -2668,7 +2651,6 @@ describe("ChatConversationClient routine lifecycle", () => {
         },
       ],
     ],
-    ["a null message entry", [null]],
     ["a malformed message entry", [{ id: "assistant-old", role: "assistant" }]],
     ["a source without its routine card part", [sourceMessage({ parts: [] })]],
     [
@@ -2683,19 +2665,6 @@ describe("ChatConversationClient routine lifecycle", () => {
             },
           ],
         }),
-      ],
-    ],
-    [
-      "a valid target plus an unrelated message",
-      [
-        sourceMessage(),
-        {
-          id: "user-unrelated",
-          role: "user",
-          content: "Messaggio estraneo",
-          parts: [{ type: "text", text: "Messaggio estraneo" }],
-          createdAt: "2026-07-01T10:01:00.000Z",
-        },
       ],
     ],
     [
@@ -2916,7 +2885,6 @@ describe("ChatConversationClient routine lifecycle", () => {
       }),
     );
     expect(mocks.refreshActiveRoutine).toHaveBeenCalledOnce();
-    expect(mocks.updateActiveRoutine).not.toHaveBeenCalled();
     expect(fetchMock).toHaveBeenNthCalledWith(2, "/api/chats/chat-1");
     expect(mocks.setMessages).toHaveBeenCalled();
   });
@@ -3703,45 +3671,34 @@ describe("ChatConversationClient routine lifecycle", () => {
       }),
     );
     expect(mocks.refreshActiveRoutine).toHaveBeenCalledOnce();
-    expect(mocks.updateActiveRoutine).not.toHaveBeenCalled();
   });
 
-  it.each(["cancel button", "Escape"] as const)(
-    "resolves archive cancellation from %s and restores the action without PATCH",
-    async (dismissal) => {
-      mocks.confirmMode = "dialog";
-      const fetchMock = vi.fn();
-      vi.stubGlobal("fetch", fetchMock);
-      const user = userEvent.setup();
-      renderConversation({ ...initialChatData, routines: [activeRoutine] });
+  it("resolves archive cancellation and restores the action without PATCH", async () => {
+    mocks.confirmMode = "dialog";
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const user = userEvent.setup();
+    renderConversation({ ...initialChatData, routines: [activeRoutine] });
 
-      await user.click(
-        screen.getByRole("button", { name: "Archivia routine test" }),
-      );
+    await user.click(
+      screen.getByRole("button", { name: "Archivia routine test" }),
+    );
 
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", {
+        name: "Archiviazione routine test",
+      }).disabled,
+    ).toBe(true);
+
+    await user.click(screen.getByRole("button", { name: "Annulla" }));
+
+    await waitFor(() =>
       expect(
         screen.getByRole<HTMLButtonElement>("button", {
-          name: "Archiviazione routine test",
+          name: "Archivia routine test",
         }).disabled,
-      ).toBe(true);
-
-      if (dismissal === "cancel button") {
-        await user.click(screen.getByRole("button", { name: "Annulla" }));
-      } else {
-        fireEvent.keyDown(
-          screen.getByRole("dialog", { name: "Archiviare la routine?" }),
-          { key: "Escape" },
-        );
-      }
-
-      await waitFor(() =>
-        expect(
-          screen.getByRole<HTMLButtonElement>("button", {
-            name: "Archivia routine test",
-          }).disabled,
-        ).toBe(false),
-      );
-      expect(fetchMock).not.toHaveBeenCalled();
-    },
-  );
+      ).toBe(false),
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });

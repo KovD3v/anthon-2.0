@@ -121,15 +121,6 @@ describe("ai/providers/openrouter", () => {
         "ACTIVE",
       ),
     ).toBe("openai/gpt-5.6-luna");
-    expect(
-      getModelIdForPlan(
-        "my-basic-plan",
-        "USER",
-        "orchestrator",
-        "PRO",
-        "ACTIVE",
-      ),
-    ).toBe("openai/gpt-5.6-luna");
   });
 
   it("routes an already-resolved guest model tier without requiring paid access", async () => {

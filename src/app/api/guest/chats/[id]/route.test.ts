@@ -515,7 +515,6 @@ describe("/api/guest/chats/[id] route", () => {
       chatId: "chat-1",
     });
     expect(mocks.deleteChatWithDerivedData).toHaveBeenCalledWith("chat-1");
-    expect(mocks.chatDelete).not.toHaveBeenCalled();
     expect(mocks.revalidateTag).toHaveBeenCalledWith("chats-guest-1", "max");
     expect(mocks.revalidateTag).toHaveBeenCalledWith("chat-chat-1", "max");
     await expect(response.json()).resolves.toEqual({ success: true });
@@ -568,6 +567,6 @@ describe("/api/guest/chats/[id] route", () => {
     );
 
     expect(response.status).toBe(500);
-    expect(mocks.chatDelete).not.toHaveBeenCalled();
+    expect(mocks.deleteChatWithDerivedData).not.toHaveBeenCalled();
   });
 });

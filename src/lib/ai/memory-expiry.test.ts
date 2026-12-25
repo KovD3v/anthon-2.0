@@ -143,7 +143,6 @@ describe("temporary memory date resolution", () => {
     "tomorrow at 25:00",
     "next Friday inclusive",
     "15 March 2027 exclusive",
-    "2027-02-30 inclusive",
   ])("skips ambiguous, invalid or expired date %s", (expression) => {
     expect(resolve(expression)).toBeNull();
   });

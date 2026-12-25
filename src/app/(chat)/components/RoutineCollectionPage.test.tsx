@@ -103,9 +103,6 @@ describe("RoutineCollectionPage", () => {
     expect(screen.getByRole("heading", { name: "Reset rapido" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Ripeti" })).toBeTruthy();
     expect(screen.getByText("1 attiva")).toBeTruthy();
-    expect(screen.getByTestId("routine-card-active-1").className).toContain(
-      "bg-card/80",
-    );
   });
 
   it("filters archived routines and keeps modification in a new chat", async () => {

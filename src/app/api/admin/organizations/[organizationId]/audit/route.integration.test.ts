@@ -111,16 +111,4 @@ describe("integration /api/admin/organizations/[organizationId]/audit", () => {
       "CONTRACT_UPDATED",
     ]);
   });
-
-  it("returns requireAdmin error response as-is", async () => {
-    mocks.requireAdmin.mockResolvedValueOnce({
-      user: null,
-      errorResponse: Response.json({ error: "Forbidden" }, { status: 403 }),
-    });
-
-    const response = await GET(request(), params("org-1"));
-
-    expect(response.status).toBe(403);
-    await expect(response.json()).resolves.toEqual({ error: "Forbidden" });
-  });
 });

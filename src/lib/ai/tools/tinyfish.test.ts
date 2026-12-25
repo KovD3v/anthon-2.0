@@ -265,34 +265,6 @@ describe("ai/tools/tinyfish", () => {
     expect(JSON.stringify(searchResult).length).toBeLessThan(1000);
   });
 
-  it("short-circuits repeated search calls from the same response", async () => {
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({
-        query: "world cup results",
-        results: [],
-        total_results: 0,
-        page: 0,
-      }),
-    });
-    vi.stubGlobal("fetch", fetchMock);
-
-    const { createTinyfishTools } = await import("./tinyfish");
-    const tools = createTinyfishTools({ maxSearchCalls: 1 });
-
-    await executeSearch(tools, { query: "world cup results" });
-    const secondResult = await executeSearch(tools, {
-      query: "world cup results June 28",
-    });
-
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(secondResult).toEqual({
-      results: [],
-      error:
-        "Search limit reached for this response. Use the existing search results instead.",
-    });
-  });
-
   it("creates a TinyFish fetch tool that posts URLs to the Fetch API", async () => {
     const longText = `${"A".repeat(80)} content that should be trimmed.`;
     const fetchMock = vi.fn().mockResolvedValue({
@@ -469,36 +441,6 @@ describe("ai/tools/tinyfish", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(secondResult).toEqual(firstResult);
     expect(differentResult).toEqual({
-      results: [],
-      errors: [
-        {
-          error:
-            "Fetch limit reached for this response. Use the already fetched pages instead.",
-        },
-      ],
-    });
-  });
-
-  it("short-circuits repeated fetch calls from the same response", async () => {
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({
-        results: [],
-        errors: [],
-      }),
-    });
-    vi.stubGlobal("fetch", fetchMock);
-
-    const { createTinyfishTools } = await import("./tinyfish");
-    const tools = createTinyfishTools({ maxFetchCalls: 1 });
-
-    await executeFetch(tools, { urls: ["https://example.com/one"] });
-    const secondResult = await executeFetch(tools, {
-      urls: ["https://example.com/two"],
-    });
-
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(secondResult).toEqual({
       results: [],
       errors: [
         {

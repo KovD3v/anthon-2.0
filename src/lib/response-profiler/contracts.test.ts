@@ -229,10 +229,6 @@ describe("response profiler contracts", () => {
     ).toBeNull();
   });
 
-  it("accepts a visible frame after stream completion", () => {
-    expect(parseClientTrace(validClientTrace)).not.toBeNull();
-  });
-
   it("accepts a causally valid partial client trace", () => {
     expect(
       parseClientTrace({

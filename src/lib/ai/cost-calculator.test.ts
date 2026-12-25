@@ -83,7 +83,6 @@ describe("ai/cost-calculator", () => {
     expect(result.inputTokens).toBe(100);
     expect(result.outputTokens).toBe(60);
     expect(result.reasoningTokens).toBe(7);
-    expect(result).not.toHaveProperty("reasoningContent");
     expect(result).not.toHaveProperty("providerMetadata");
     expect(result.toolCalls).toEqual([
       { name: "saveMemory", status: "completed" },

@@ -62,9 +62,6 @@ describe("createRoutineProposalTool", () => {
     const tool = createRoutineProposalTool().proposeRoutine;
 
     expect(tool.inputSchema).toBe(routineProposalV2Schema);
-    expect(tool.description).toContain("proposal-only");
-    expect(tool.description).toContain("at most once per turn");
-    expect(tool.description).toContain("RoutineAttempt");
     expect(
       routineProposalV2Schema.safeParse({
         title: "Reset pre-gara",

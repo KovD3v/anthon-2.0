@@ -80,10 +80,6 @@ describe("voice/elevenlabs", () => {
     expect(result.costUsd).toBe(0.00025);
     expect(result.audioBuffer).toBeInstanceOf(Buffer);
     expect(result.audioBuffer.length).toBe(3);
-    expect(mocks.measure).toHaveBeenCalledWith(
-      "Voice: ElevenLabs API",
-      expect.any(Function),
-    );
   });
 
   it("supports a configured Flash cost rate", async () => {

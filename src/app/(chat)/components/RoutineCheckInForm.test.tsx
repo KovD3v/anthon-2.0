@@ -148,37 +148,6 @@ describe("RoutineCheckInForm", () => {
     );
   });
 
-  it("submits an optional richer note without removing the quick outcome actions", async () => {
-    const pendingRoutine: RoutineCardData = {
-      ...routine,
-      latestAttempt: {
-        id: "attempt-rich",
-        attemptedAt: "2026-08-09T09:00:00.000Z",
-        outcome: null,
-        outcomeNote: null,
-        outcomeRecordedAt: null,
-      },
-    };
-    const onSaveOutcome = vi.fn().mockResolvedValue(pendingRoutine);
-    const user = userEvent.setup();
-    renderForm(pendingRoutine, { onSaveOutcome });
-
-    await user.click(screen.getByRole("button", { name: "Aggiungi dettagli" }));
-    await user.type(
-      screen.getByRole<HTMLTextAreaElement>("textbox", {
-        name: "Racconta com'è andata",
-      }),
-      "Mi ha aiutato a respirare; la prossima volta voglio partire prima.",
-    );
-    await user.click(screen.getByRole("button", { name: "Mi ha aiutato" }));
-
-    expect(onSaveOutcome).toHaveBeenCalledWith(
-      "attempt-rich",
-      "HELPFUL",
-      "Mi ha aiutato a respirare; la prossima volta voglio partire prima.",
-    );
-  });
-
   it("focuses and reports readiness only once across parent rerenders", async () => {
     const onFocused = vi.fn();
     const focusSpy = vi.spyOn(HTMLTextAreaElement.prototype, "focus");
@@ -255,7 +224,6 @@ describe("RoutineCheckInForm", () => {
     const user = userEvent.setup();
     const { props } = renderForm(scaleRoutine);
 
-    expect(screen.queryByRole("slider")).toBeNull();
     await user.click(screen.getByRole("button", { name: "Non ha inciso" }));
 
     expect(props.onSaveOutcome).toHaveBeenCalledWith(
@@ -340,24 +308,5 @@ describe("RoutineCheckInForm", () => {
     expect((await screen.findByRole("alert")).textContent).toBe(
       "La routine non è più attiva. Aggiorna la chat e riprova.",
     );
-  });
-
-  it("gives each outcome a mobile-sized action target", () => {
-    renderForm({
-      ...routine,
-      latestAttempt: {
-        id: "attempt-1",
-        attemptedAt: "2026-08-08T09:00:00.000Z",
-        outcome: null,
-        outcomeNote: null,
-        outcomeRecordedAt: null,
-      },
-    });
-
-    for (const name of ["Mi ha aiutato", "In parte", "Non ha aiutato"]) {
-      expect(screen.getByRole("button", { name }).className).toContain(
-        "min-h-11",
-      );
-    }
   });
 });

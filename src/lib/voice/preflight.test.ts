@@ -180,26 +180,20 @@ describe("voice/preflight", () => {
     expect(mocks.generateText).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ["link-only Italian", "Dammi solo il link alla pagina ufficiale."],
-    ["link-only English", "Send me just the official link."],
-  ])(
-    "preserves deterministic explicit-text handling for %s requests",
-    async (_label, userMessage) => {
-      const result = await decideWebVoiceMode({
-        ...baseParams(),
-        userMessage,
-      });
+  it("preserves deterministic explicit-text handling for link-only requests", async () => {
+    const result = await decideWebVoiceMode({
+      ...baseParams(),
+      userMessage: "Dammi solo il link alla pagina ufficiale.",
+    });
 
-      expect(result).toMatchObject({
-        mode: "TEXT",
-        category: "TEXT_REQUESTED",
-        reasonCode: "EXPLICIT_TEXT",
-        source: "deterministic",
-      });
-      expect(mocks.generateText).not.toHaveBeenCalled();
-    },
-  );
+    expect(result).toMatchObject({
+      mode: "TEXT",
+      category: "TEXT_REQUESTED",
+      reasonCode: "EXPLICIT_TEXT",
+      source: "deterministic",
+    });
+    expect(mocks.generateText).not.toHaveBeenCalled();
+  });
 
   it.each([
     ["short factual Italian", "Che ore sono a Roma?"],

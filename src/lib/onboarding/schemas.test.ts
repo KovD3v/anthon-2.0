@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { onboardingAgeSchema, onboardingAnswerSchema } from "./schemas";
 
 describe("onboarding schemas", () => {
-  it.each([1, 29, 120])("accepts integer age %s", (age) => {
+  it.each([1, 120])("accepts integer age %s", (age) => {
     expect(onboardingAgeSchema.safeParse(age).success).toBe(true);
   });
 

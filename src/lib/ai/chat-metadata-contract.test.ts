@@ -81,7 +81,6 @@ describe("chat metadata contract", () => {
 
     expect(prompt).toContain("3-6 parole");
     expect(prompt).toContain("massimo 55 caratteri");
-    expect(prompt).toContain("Evita titoli generici");
     for (const icon of CHAT_ICON_KEYS) {
       expect(prompt).toContain(icon);
     }

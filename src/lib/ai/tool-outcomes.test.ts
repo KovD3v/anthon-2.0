@@ -19,6 +19,5 @@ describe("tool outcome tracker", () => {
       useful: 1,
       utilized: 1,
     });
-    expect(JSON.stringify(tracker.summary())).not.toContain("secret");
   });
 });

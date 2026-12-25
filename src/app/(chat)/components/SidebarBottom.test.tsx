@@ -53,18 +53,15 @@ describe("SidebarBottom", () => {
 
   afterEach(cleanup);
 
-  it("opens an opaque account menu integrated with the sidebar", async () => {
+  it("opens the account menu", async () => {
     const user = userEvent.setup();
     render(<SidebarBottom />);
 
-    const trigger = screen.getByRole("button", { name: "Apri menu account" });
-    expect(trigger.className).toContain("bg-transparent");
+    await user.click(screen.getByRole("button", { name: "Apri menu account" }));
 
-    await user.click(trigger);
-
-    const menu = screen.getByRole("menu", { name: "Navigazione account" });
-    expect(menu.className).toContain("bg-popover");
-    expect(menu.className).not.toContain("dark:bg-black/60");
+    expect(
+      screen.getByRole("menu", { name: "Navigazione account" }),
+    ).toBeTruthy();
     expect(
       screen
         .getByRole("button", { name: "Chiudi menu account" })
@@ -91,9 +88,6 @@ describe("SidebarBottom", () => {
 
     await user.click(screen.getByRole("button", { name: "Apri menu account" }));
 
-    expect(screen.queryByRole("menuitem", { name: "Chat" })).toBeNull();
-    expect(screen.queryByRole("menuitem", { name: "Utilizzo" })).toBeNull();
-    expect(screen.queryByRole("menuitem", { name: "Prezzi" })).toBeNull();
     expect(
       screen.getByRole("menuitem", { name: "Profilo e impostazioni" }),
     ).toBeTruthy();

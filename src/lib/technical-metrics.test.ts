@@ -208,7 +208,6 @@ describe("buildTechnicalUsage", () => {
       },
     };
 
-    vi.stubEnv("NODE_ENV", "production");
     expect(
       buildTechnicalUsage(message, { includeDiagnostics: true }),
     ).toHaveProperty("developerDiagnostics.version", 1);

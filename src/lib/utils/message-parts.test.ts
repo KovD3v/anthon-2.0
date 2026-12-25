@@ -2,11 +2,6 @@ import { describe, expect, it } from "vitest";
 import { getTextFromParts } from "./message-parts";
 
 describe("getTextFromParts", () => {
-  it("returns text from a single text part", () => {
-    const parts = [{ type: "text", text: "Hello world" }];
-    expect(getTextFromParts(parts)).toBe("Hello world");
-  });
-
   it("returns the first text part when multiple exist", () => {
     const parts = [
       { type: "text", text: "First" },

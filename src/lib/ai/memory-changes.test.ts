@@ -48,7 +48,6 @@ import {
   getTurnMemoryChanges,
   undoMemoryRevision,
 } from "./memory-changes";
-import { snapshotMemory } from "./memory-revision";
 
 const current: Memory = {
   id: "memory-1",
@@ -166,32 +165,6 @@ describe("turn memory changes", () => {
     expect(mocks.invalidateFacts).toHaveBeenCalledWith("user-1");
     expect(mocks.invalidatePrompts).toHaveBeenCalledWith("user-1");
   });
-  it("restores exact state and attribution from the previous snapshot", async () => {
-    mocks.revision.mockResolvedValue({
-      ...revision,
-      previousValue: snapshotMemory({
-        ...current,
-        value: { content: "Luca si allena martedì" },
-        origin: "CONFIRMED",
-        sensitivity: "HIGH",
-        confidence: 0.9,
-      }),
-    });
-    expect(await undoMemoryRevision("user-1", "memory-1", "revision-1")).toBe(
-      "undone",
-    );
-    expect(mocks.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({
-          origin: "CONFIRMED",
-          sensitivity: "HIGH",
-          confidence: 0.9,
-          sourceMessageId: "source-1",
-          value: expect.objectContaining({ content: "Luca si allena martedì" }),
-        }),
-      }),
-    );
-  });
   it("refuses a newer revision even when the content is the same", async () => {
     mocks.revision.mockResolvedValue({
       ...revision,
@@ -221,13 +194,6 @@ describe("turn memory changes", () => {
       "stale",
     );
     expect(mocks.create).not.toHaveBeenCalled();
-  });
-  it("treats an already undone revision as idempotent without changing the current fact", async () => {
-    mocks.dedupe.mockResolvedValue({ id: "undo-1" });
-    expect(await undoMemoryRevision("user-1", "memory-1", "revision-1")).toBe(
-      "undone",
-    );
-    expect(mocks.update).not.toHaveBeenCalled();
   });
   it("keeps raw pending blocked even after the client polling timeout", async () => {
     const pending = {

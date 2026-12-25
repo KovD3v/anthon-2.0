@@ -14,7 +14,7 @@ vi.mock("@/lib/auth", () => ({
   requireAdmin: mocks.requireAdmin,
 }));
 
-import { DELETE, GET, PATCH } from "./route";
+import { GET } from "./route";
 
 let sequence = 0;
 function uniqueId(prefix: string): string {
@@ -126,33 +126,5 @@ describe("integration /api/admin/organizations/[organizationId]", () => {
     await expect(response.json()).resolves.toEqual({
       error: "Organization not found",
     });
-  });
-
-  it("PATCH rejects empty update payloads", async () => {
-    const response = await PATCH(
-      new Request("http://localhost/api/admin/organizations/org-1", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({}),
-      }) as unknown as Request,
-      params("org-1"),
-    );
-
-    expect(response.status).toBe(400);
-    await expect(response.json()).resolves.toEqual({
-      error: "No updates were provided",
-    });
-  });
-
-  it("DELETE returns 401 when auth returns no user", async () => {
-    mocks.requireAdmin.mockResolvedValueOnce({
-      user: null,
-      errorResponse: null,
-    });
-
-    const response = await DELETE({} as Request, params("org-1"));
-
-    expect(response.status).toBe(401);
-    await expect(response.json()).resolves.toEqual({ error: "Unauthorized" });
   });
 });

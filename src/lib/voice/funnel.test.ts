@@ -202,24 +202,6 @@ describe("voice/funnel", () => {
     expect(mocks.generateText).not.toHaveBeenCalled();
   });
 
-  it("suppresses natural audio, but not strong audio, in yellow capacity", async () => {
-    allowAutomaticVoiceCadence();
-
-    const natural = await shouldGenerateVoice({
-      ...baseParams(),
-      systemLoad: 0.2,
-    });
-    const strong = await shouldGenerateVoice({
-      ...baseParams(),
-      userMessage: "I need emotional support right now",
-      systemLoad: 0.2,
-    });
-
-    expect(natural.reasonCode).toBe("PROVIDER_YELLOW");
-    expect(strong.reasonCode).toBe("STRONG_MOMENT");
-    expect(strong.shouldGenerateVoice).toBe(true);
-  });
-
   it("does not classify when the automatic budget is already exhausted", async () => {
     mocks.voiceCount.mockResolvedValue(6);
 

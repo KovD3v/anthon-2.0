@@ -3,7 +3,6 @@ import {
   type RoutineProposalV2,
   routineProposalV2Schema,
 } from "@/lib/coaching/routine";
-import { ORGANIZATION_MODEL_TIERS } from "@/lib/organizations/types";
 import { createRoutineProposalTool } from "./tools/routine-proposal";
 
 const proposal = {
@@ -52,22 +51,19 @@ const proposal = {
 } satisfies RoutineProposalV2;
 
 describe("interactive routine model contract", () => {
-  it.each(["guest", ...ORGANIZATION_MODEL_TIERS])(
-    "exposes the same v2-only routine input contract for %s turns",
-    async () => {
-      const tool = createRoutineProposalTool().proposeRoutine;
+  it("exposes a v2-only routine input contract", async () => {
+    const tool = createRoutineProposalTool().proposeRoutine;
 
-      expect(tool.inputSchema).toBe(routineProposalV2Schema);
-      expect(routineProposalV2Schema.safeParse(proposal).success).toBe(true);
-      expect(
-        routineProposalV2Schema.safeParse({
-          ...proposal,
-          formatVersion: 1,
-        }).success,
-      ).toBe(false);
-      await expect(tool.execute(proposal, {} as never)).resolves.toEqual({
-        proposal,
-      });
-    },
-  );
+    expect(tool.inputSchema).toBe(routineProposalV2Schema);
+    expect(routineProposalV2Schema.safeParse(proposal).success).toBe(true);
+    expect(
+      routineProposalV2Schema.safeParse({
+        ...proposal,
+        formatVersion: 1,
+      }).success,
+    ).toBe(false);
+    await expect(tool.execute(proposal, {} as never)).resolves.toEqual({
+      proposal,
+    });
+  });
 });

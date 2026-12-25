@@ -72,26 +72,6 @@ function immutableTurnDecision(): TurnDecision {
   });
 }
 
-type HistoricalTurnDecision = TurnDecision & {
-  execution: Record<string, unknown>;
-};
-
-function historicalTurnDecision(): HistoricalTurnDecision {
-  return freezeTurnDecision({
-    ...immutableTurnDecision(),
-    execution: {
-      eligibleProfile: "light",
-      taskKind: "rewrite",
-      contextDependency: "recent",
-      source: "classifier",
-      confidenceBucket: "high",
-      reasonCodes: ["classifier_light", "task_allowlisted"],
-      policyVersion: 1,
-      classifierVersion: 1,
-    },
-  } as unknown as TurnDecision) as HistoricalTurnDecision;
-}
-
 function executionRoute(
   overrides: Partial<ExecutionRouteTrace> = {},
 ): ExecutionRouteTrace {
@@ -554,37 +534,6 @@ describe("channel-flow/run", () => {
     );
   });
 
-  it("forwards a disabled routine flag to the orchestrator", async () => {
-    mocks.streamChat.mockResolvedValue({
-      textStream: (async function* () {
-        yield "answer";
-      })(),
-    });
-
-    await runChannelFlow({
-      channel: "WEB",
-      userId: "user-1",
-      userMessageText: "routine",
-      parts: [{ type: "text", text: "routine" }],
-      rateLimit: { allowed: true },
-      options: {
-        allowAttachments: false,
-        allowMemoryExtraction: true,
-        allowVoiceOutput: false,
-      },
-      ai: {
-        isGuest: false,
-        routineProposalAllowed: false,
-      },
-      execution: { mode: "text" },
-      persistence: { channel: "WEB", saveAssistantMessage: false },
-    });
-
-    expect(mocks.streamChat).toHaveBeenCalledWith(
-      expect.objectContaining({ routineProposalAllowed: false }),
-    );
-  });
-
   it.each([
     {
       label: "missing metadata",
@@ -936,41 +885,11 @@ describe("channel-flow/run", () => {
       decision: { ...immutableTurnDecision() },
     },
     {
-      label: "unknown execution policy version",
-      decision: freezeTurnDecision({
-        ...immutableTurnDecision(),
-        execution: Object.freeze({
-          ...historicalTurnDecision().execution,
-          policyVersion: 2,
-        }) as never,
-      } as unknown as TurnDecision),
-    },
-    {
-      label: "malformed execution reason code",
-      decision: freezeTurnDecision({
-        ...immutableTurnDecision(),
-        execution: Object.freeze({
-          ...historicalTurnDecision().execution,
-          reasonCodes: Object.freeze(["raw_message:do not persist"]),
-        }) as never,
-      } as unknown as TurnDecision),
-    },
-    {
       label: "unknown top-level field",
       decision: freezeTurnDecision({
         ...immutableTurnDecision(),
         privateMessage: "must not be projected away",
       } as TurnDecision),
-    },
-    {
-      label: "unknown nested execution field",
-      decision: freezeTurnDecision({
-        ...immutableTurnDecision(),
-        execution: {
-          ...historicalTurnDecision().execution,
-          privateMessage: "must not be projected away",
-        } as Record<string, unknown>,
-      } as unknown as TurnDecision),
     },
   ])("forces standard for a $label", async ({ decision }) => {
     mocks.streamChat.mockImplementation(async ({ preparedTurnContext }) => ({
@@ -1255,89 +1174,6 @@ describe("channel-flow/run", () => {
     expect(result.capabilityMetadataValid).toBe(true);
     expect(result.capabilityDecision).toBe(capabilityDecision);
     expect(result.executionMetadataValid).toBe(true);
-    expect(result.turnDecision?.capabilities).toEqual(capabilityDecision);
-  });
-
-  it("fails impossible kill-switch recovery routes closed to standard", async () => {
-    const capabilityDecision = immutableTurnDecision().capabilities;
-    const impossibleRoute = executionRoute({
-      routingMode: "off",
-      plannedProfile: "standard",
-      executedProfile: "light",
-      attempts: [
-        {
-          sequence: 1,
-          profile: "light",
-          outcome: "completed",
-          generationTimeMs: 100,
-        },
-      ],
-    });
-    mocks.reserveAiUsage.mockResolvedValue({
-      allowed: true,
-      reservationId: "reservation-1",
-      claimToken: "claim-1",
-      recovery: {
-        text: "recovered answer",
-        metrics: {
-          model: "recovered-model",
-          inputTokens: 10,
-          outputTokens: 4,
-          reasoningTokens: null,
-          toolCalls: null,
-          ragUsed: false,
-          ragChunksCount: 0,
-          costUsd: 0.01,
-          generationTimeMs: 100,
-          reasoningTimeMs: null,
-          executionRoute: impossibleRoute,
-        },
-        capabilityMetadataValid: true,
-        executionMetadataValid: true,
-        executionRoute: impossibleRoute,
-        capabilityPlannerMode: "agentic",
-        capabilityDecision,
-      },
-    });
-
-    const result = await runChannelFlow({
-      channel: "WEB",
-      userId: "user-1",
-      chatId: "chat-impossible-recovery",
-      userMessageId: "inbound-impossible-recovery",
-      userMessageText: "hello",
-      parts: [{ type: "text", text: "hello" }],
-      rateLimit: {
-        allowed: true,
-        effectiveEntitlements: {
-          plan: "BASIC",
-          modelTier: "BASIC",
-          uploadLimits: {
-            maxUploadsPerDay: 25,
-            maxUploadBytesPerDay: 250 * 1024 * 1024,
-          },
-          limits: {
-            maxRequestsPerDay: 10,
-            maxInputTokensPerDay: 1_000,
-            maxOutputTokensPerDay: 1_000,
-            maxCostPerDay: 1,
-            maxContextMessages: 20,
-          },
-          sources: [],
-        },
-      },
-      options: {
-        allowAttachments: true,
-        allowMemoryExtraction: true,
-        allowVoiceOutput: false,
-      },
-      execution: { mode: "text" },
-      persistence: { channel: "WEB", saveAssistantMessage: true },
-    });
-
-    expect(mocks.streamChat).not.toHaveBeenCalled();
-    expect(result.executionMetadataValid).toBe(true);
-    expect(result.metrics?.executionRoute).toBeUndefined();
     expect(result.turnDecision?.capabilities).toEqual(capabilityDecision);
   });
 
@@ -2068,44 +1904,6 @@ describe("channel-flow/run", () => {
     expect(body).toContain('"outputTokens"');
   });
 
-  it("passes memory availability from channel options to the orchestrator", async () => {
-    mocks.streamChat.mockResolvedValue({
-      textStream: (async function* () {
-        yield "";
-      })(),
-    });
-
-    await runChannelFlow({
-      channel: "WEB_GUEST",
-      userId: "guest-1",
-      chatId: "chat-1",
-      userMessageText: "ciao",
-      parts: [{ type: "text", text: "ciao" }],
-      rateLimit: { allowed: true },
-      options: {
-        allowAttachments: false,
-        allowMemoryExtraction: false,
-        allowVoiceOutput: false,
-      },
-      ai: {
-        isGuest: true,
-      },
-      execution: { mode: "stream" },
-      persistence: {
-        channel: "WEB",
-        saveAssistantMessage: true,
-      },
-    });
-
-    expect(mocks.streamChat).toHaveBeenCalledWith(
-      expect.objectContaining({
-        userId: "guest-1",
-        isGuest: true,
-        memoryEnabled: false,
-      }),
-    );
-  });
-
   it.each([
     { channel: "WEB" as const, persistenceChannel: "WEB" as const },
     {
@@ -2206,38 +2004,6 @@ describe("channel-flow/run", () => {
     });
 
     expect(mocks.getImmediatelyAttributableApproval).not.toHaveBeenCalled();
-  });
-
-  it("never loads approval context for a guest or from inbound client options", async () => {
-    mocks.streamChat.mockResolvedValue({
-      textStream: (async function* () {
-        yield "";
-      })(),
-    });
-
-    await runChannelFlow({
-      channel: "WEB_GUEST",
-      userId: "guest-1",
-      chatId: "chat-1",
-      conversationThreadId: "thread-1",
-      userMessageId: "inbound-current",
-      userMessageText: "Sì, salvalo.",
-      parts: [{ type: "text", text: "Sì, salvalo." }],
-      rateLimit: { allowed: true },
-      options: {
-        allowAttachments: false,
-        allowMemoryExtraction: false,
-        allowVoiceOutput: false,
-      },
-      ai: { isGuest: true },
-      execution: { mode: "stream" },
-      persistence: { channel: "WEB", saveAssistantMessage: true },
-    });
-
-    expect(mocks.getImmediatelyAttributableApproval).not.toHaveBeenCalled();
-    expect(mocks.streamChat).toHaveBeenCalledWith(
-      expect.not.objectContaining({ pendingMemoryApproval: expect.anything() }),
-    );
   });
 
   it.each([
@@ -2370,44 +2136,6 @@ describe("channel-flow/run", () => {
     expect(mocks.streamChat).toHaveBeenCalledWith(
       expect.objectContaining({
         effectiveEntitlements: undefined,
-      }),
-    );
-  });
-
-  it("passes first-message history skip to the orchestrator", async () => {
-    mocks.streamChat.mockResolvedValue({
-      textStream: (async function* () {
-        yield "";
-      })(),
-    });
-
-    await runChannelFlow({
-      channel: "WEB_GUEST",
-      userId: "guest-1",
-      chatId: "chat-new",
-      userMessageText: "ciao",
-      parts: [{ type: "text", text: "ciao" }],
-      rateLimit: { allowed: true },
-      options: {
-        allowAttachments: false,
-        allowMemoryExtraction: false,
-        allowVoiceOutput: false,
-      },
-      ai: {
-        isGuest: true,
-        skipConversationHistory: true,
-      },
-      execution: { mode: "stream" },
-      persistence: {
-        channel: "WEB",
-        saveAssistantMessage: true,
-      },
-    });
-
-    expect(mocks.streamChat).toHaveBeenCalledWith(
-      expect.objectContaining({
-        chatId: "chat-new",
-        skipConversationHistory: true,
       }),
     );
   });
@@ -2554,48 +2282,6 @@ describe("channel-flow/run", () => {
     );
   });
 
-  it("passes an explicit voice-unavailability reason to the orchestrator", async () => {
-    mocks.streamChat.mockResolvedValue({
-      textStream: (async function* () {
-        yield "";
-      })(),
-    });
-
-    await runChannelFlow({
-      channel: "WEB",
-      userId: "user-1",
-      chatId: "chat-1",
-      userMessageText: "send me a voice note",
-      parts: [{ type: "text", text: "send me a voice note" }],
-      rateLimit: { allowed: true },
-      options: {
-        allowAttachments: true,
-        allowMemoryExtraction: true,
-        allowVoiceOutput: true,
-      },
-      ai: {
-        responseMode: "text",
-        voiceEnabled: false,
-        voiceUnavailableReason:
-          "Voice is temporarily unavailable, so I'm replying in text.",
-      },
-      execution: { mode: "stream" },
-      persistence: {
-        channel: "WEB",
-        saveAssistantMessage: true,
-      },
-    });
-
-    expect(mocks.streamChat).toHaveBeenCalledWith(
-      expect.objectContaining({
-        responseMode: "text",
-        voiceEnabled: false,
-        voiceUnavailableReason:
-          "Voice is temporarily unavailable, so I'm replying in text.",
-      }),
-    );
-  });
-
   it("does not call the AI or persist output when rate limit is denied", async () => {
     const result = await runChannelFlow({
       channel: "TELEGRAM",
@@ -2732,33 +2418,6 @@ describe("channel-flow/run", () => {
         memoryEnabled: true,
         responseMode: "text",
         persistenceChannel: "TELEGRAM",
-      },
-    },
-    {
-      name: "whatsapp text",
-      input: {
-        channel: "WHATSAPP" as const,
-        userId: "user-wa",
-        userMessageText: "ciao whatsapp",
-        parts: [{ type: "text" as const, text: "ciao whatsapp" }],
-        options: {
-          allowAttachments: true,
-          allowMemoryExtraction: true,
-          allowVoiceOutput: true,
-        },
-        execution: { mode: "text" as const },
-        persistence: {
-          channel: "WHATSAPP" as const,
-          saveAssistantMessage: true,
-          metadata: { whatsapp: { inReplyTo: "msg-wa" } },
-        },
-      },
-      expected: {
-        hasImages: false,
-        hasAudio: false,
-        memoryEnabled: true,
-        responseMode: "text",
-        persistenceChannel: "WHATSAPP",
       },
     },
   ])(

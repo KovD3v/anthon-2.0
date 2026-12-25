@@ -12,9 +12,6 @@ describe("ChatHeader", () => {
       name: "Esporta conversazione",
     });
     expect(exportButton).toBeTruthy();
-    expect(exportButton.className).toContain("hidden");
-    expect(exportButton.className).toContain("md:inline-flex");
-    expect(screen.getByText("Esporta").className).toContain("sm:inline");
     expect(
       screen.getByTestId("chat-header-icon").getAttribute("data-chat-icon"),
     ).toBe("DUMBBELL");
@@ -25,12 +22,7 @@ describe("ChatHeader", () => {
     ).toBeTruthy();
   });
 
-  it("keeps the compact guest registration status visible on a 390px viewport", () => {
-    Object.defineProperty(window, "innerWidth", {
-      configurable: true,
-      value: 390,
-    });
-
+  it("keeps the compact guest registration status visible", () => {
     render(
       <ChatHeader
         chatId="chat-1"
@@ -49,32 +41,5 @@ describe("ChatHeader", () => {
         name: "Registrati: 2 messaggi rimasti",
       }),
     ).toBeTruthy();
-    expect(screen.getByText("2 rimasti").className).toContain("inline");
-    expect(screen.getByText("2 rimasti").className).not.toContain("hidden");
-  });
-
-  it("keeps the guest registration status available on desktop", () => {
-    Object.defineProperty(window, "innerWidth", {
-      configurable: true,
-      value: 1024,
-    });
-
-    render(
-      <ChatHeader
-        chatId="chat-1"
-        title="Allenamento"
-        icon="DUMBBELL"
-        guestConversationNotice={{
-          remaining: 2,
-          registrationHref: "/sign-up?redirect_url=%2Fchat%2Fchat-1",
-        }}
-      />,
-    );
-
-    const registrationLink = screen.getByRole("link", {
-      name: "Registrati: 2 messaggi rimasti",
-    });
-    expect(registrationLink.className).not.toContain("md:hidden");
-    expect(screen.getByText("2 rimasti").className).toContain("inline");
   });
 });

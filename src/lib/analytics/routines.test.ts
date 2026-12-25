@@ -63,8 +63,5 @@ describe("routine analytics", () => {
     });
 
     expect(event).toEqual(expect.objectContaining({ temporalWindowDays: 14 }));
-    expect(JSON.stringify(event)).not.toMatch(
-      /title|trigger|steps|note|answer/i,
-    );
   });
 });

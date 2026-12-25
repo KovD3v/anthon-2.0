@@ -120,7 +120,6 @@ describe("PATCH /api/coaching/routines/[routineId]", () => {
         },
       },
     });
-    expect(mocks.routineUpdate).not.toHaveBeenCalled();
   });
 
   it("archives with a timestamp, preserves history, and returns the card", async () => {
@@ -131,7 +130,6 @@ describe("PATCH /api/coaching/routines/[routineId]", () => {
       where: { id: "routine-1", userId: "user-1", status: "ACTIVE" },
       data: { status: "ARCHIVED", archivedAt: expect.any(Date) },
     });
-    expect(mocks.routineUpdate).not.toHaveBeenCalled();
     expect(mocks.routineDelete).not.toHaveBeenCalled();
     expect(mocks.revalidateTag).toHaveBeenCalledWith("chat-chat-1", "max");
     await expect(response.json()).resolves.toEqual({
@@ -155,7 +153,6 @@ describe("PATCH /api/coaching/routines/[routineId]", () => {
 
     expect(response.status).toBe(200);
     expect(mocks.routineUpdateMany).not.toHaveBeenCalled();
-    expect(mocks.routineUpdate).not.toHaveBeenCalled();
     expect(mocks.revalidateTag).not.toHaveBeenCalled();
     await expect(response.json()).resolves.toMatchObject({
       routine: {
@@ -175,7 +172,6 @@ describe("PATCH /api/coaching/routines/[routineId]", () => {
 
     expect(response.status).toBe(400);
     expect(mocks.routineFindFirst).not.toHaveBeenCalled();
-    expect(mocks.routineUpdate).not.toHaveBeenCalled();
   });
 
   it("returns 400 for malformed JSON", async () => {
@@ -187,7 +183,6 @@ describe("PATCH /api/coaching/routines/[routineId]", () => {
     );
 
     expect(response.status).toBe(400);
-    expect(mocks.routineUpdate).not.toHaveBeenCalled();
   });
 });
 

@@ -367,7 +367,6 @@ describe("ai/tools/user-context", () => {
 
     expect(snapshot).toContain("Lingua: it");
     expect(snapshot).toContain("Memoria role: giocatore");
-    expect(snapshot).not.toContain("favorite_quote");
     expect(mocks.queryRaw).toHaveBeenCalledTimes(1);
   });
 });

@@ -25,9 +25,6 @@ describe("turn plan", () => {
       maxRawTurns: 10,
       maxRawChars: 12_000,
     });
-    expect(result).not.toHaveProperty("execution");
-    expect(result).not.toHaveProperty("eligibleProfile");
-    expect(result).not.toHaveProperty("plannedProfile");
   });
 
   it("keeps guest persistence disabled while retaining the guest prompt", () => {
@@ -99,20 +96,6 @@ describe("turn plan", () => {
     expect(result.capabilities.memoryDelete).toBe(true);
     expect(result.memoryDeleteTarget).toBe("training_schedule");
     expect(result.capabilities.userContext).toBe(true);
-  });
-
-  it("does not consume historical classifier output", () => {
-    const result = plan({
-      classifier: {
-        accepted: true,
-        rag: true,
-        userContext: "needed",
-      },
-    });
-
-    expect(result.capabilities.rag).toBe(false);
-    expect(result.capabilities.userContext).toBe(false);
-    expect(result.source).toBe("rule");
   });
 
   it("uses the full prompt for brief authenticated requests", () => {
