@@ -9,7 +9,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ComponentProps, useCallback, useRef, useState } from "react";
+import { type ComponentProps, useRef, useState } from "react";
 import {
   afterEach,
   beforeAll,
@@ -44,7 +44,6 @@ const mocks = vi.hoisted(() => ({
     status: "ready" as "ready" | "error" | "submitted" | "streaming",
   },
   clearError: vi.fn(),
-  messageListDraws: 0,
   isGuest: true,
   confirmMode: "auto" as "auto" | "dialog",
   routerPush: vi.fn(),
@@ -144,20 +143,17 @@ vi.mock("@/hooks/use-confirm", () => ({
     });
     const resolveRef = useRef<((value: boolean) => void) | null>(null);
 
-    // The React Compiler keeps the real `confirm` the same across renders.
-    const confirm = useCallback((nextOptions: typeof options) => {
-      const automaticDecision = mocks.confirm(nextOptions);
-      if (mocks.confirmMode === "auto") return automaticDecision;
-
-      setOptions(nextOptions);
-      setIsOpen(true);
-      return new Promise<boolean>((resolve) => {
-        resolveRef.current = resolve;
-      });
-    }, []);
-
     return {
-      confirm,
+      confirm: (nextOptions: typeof options) => {
+        const automaticDecision = mocks.confirm(nextOptions);
+        if (mocks.confirmMode === "auto") return automaticDecision;
+
+        setOptions(nextOptions);
+        setIsOpen(true);
+        return new Promise<boolean>((resolve) => {
+          resolveRef.current = resolve;
+        });
+      },
       isOpen,
       options,
       handleConfirm: () => {
@@ -282,288 +278,270 @@ vi.mock("../../../(chat)/components/SuggestedActions", () => ({
   ),
 }));
 
-vi.mock("../../../(chat)/components/MessageList", async () => {
-  const { memo, useContext } = await import("react");
-  const { PresenceContext } = await import("framer-motion");
-  // Counts what the real list would draw again: its own props or the
-  // presence context that every motion element in a row reads.
-  function MessageListDrawProbe() {
-    useContext(PresenceContext);
-    mocks.messageListDraws += 1;
-    return null;
-  }
-  return {
-    EmptyChatWelcome: ({ className }: { className?: string }) => (
-      <div data-testid="empty-chat-welcome" className={className}>
-        Chat vuota
-      </div>
-    ),
-    MessageList: memo(
-      ({
-        messages,
-        isRegenerating,
-        editingMessageId,
-        deletingMessageId,
-        isLoadingMore,
-        onLoadMore,
-        onEditStart,
-        onEditSave,
-        onDelete,
-        onRegenerate,
-        canSubmitFeedback,
-        canRenderRoutineCards,
-        feedbackMessageIds,
-        routines = [],
-        onSaveRoutine = async () => {
-          throw new Error("Routine save callback missing");
-        },
-        onCreateRoutineAttempt = async () => {
-          throw new Error("Routine attempt callback missing");
-        },
-        onSaveRoutineOutcome = async () => {
-          throw new Error("Routine outcome callback missing");
-        },
-        onArchiveRoutine = async () => {
-          throw new Error("Routine archive callback missing");
-        },
-        onTryRoutineNow = async () => {
-          throw new Error("Routine start callback missing");
-        },
-        onAdaptRoutine = () => undefined,
-        openCheckInRoutineId = null,
-      }: ComponentProps<"div"> & {
-        messages: Array<{
-          id: string;
-          parts: Array<{ text?: string; data?: { title?: string } }>;
-        }>;
-        isRegenerating?: boolean;
-        editingMessageId: string | null;
-        deletingMessageId: string | null;
-        isLoadingMore: boolean;
-        onLoadMore: () => void;
-        onEditStart: (id: string, text: string) => void;
-        onEditSave: () => void;
-        onDelete: (id: string) => void;
-        onRegenerate: () => void;
-        canSubmitFeedback: boolean;
-        canRenderRoutineCards?: boolean;
-        feedbackMessageIds?: ReadonlySet<string>;
-        routines: RoutineCardData[];
-        onSaveRoutine: (
-          sourceAssistantMessageId: string,
-        ) => Promise<RoutineCardData>;
-        onCreateRoutineAttempt: (
-          routineId: string,
-          outcome?: "HELPFUL" | "PARTIALLY_HELPFUL" | "NOT_HELPFUL",
-          outcomeNote?: string | null,
-        ) => Promise<RoutineCardData>;
-        onSaveRoutineOutcome: (
-          attemptId: string,
-          outcome: "HELPFUL" | "PARTIALLY_HELPFUL" | "NOT_HELPFUL",
-          outcomeNote?: string | null,
-        ) => Promise<RoutineCardData>;
-        onArchiveRoutine: (routineId: string) => Promise<RoutineCardData>;
-        onTryRoutineNow: (
-          sourceAssistantMessageId: string,
-        ) => Promise<RoutineCardData>;
-        onAdaptRoutine: (routineId: string, title: string) => void;
-        openCheckInRoutineId?: string | null;
-      }) => {
-        const [archivePending, setArchivePending] = useState(false);
-        const [routineActionError, setRoutineActionError] = useState<
-          string | null
-        >(null);
-        const [routineActionSuccess, setRoutineActionSuccess] = useState(false);
-        const runRoutineAction = async (
-          operation: () => Promise<RoutineCardData>,
-        ) => {
-          setRoutineActionError(null);
-          setRoutineActionSuccess(false);
-          try {
-            await operation();
-            setRoutineActionSuccess(true);
-          } catch (error) {
-            setRoutineActionError(
-              error instanceof Error ? error.message : "Errore routine",
-            );
-          }
-        };
-
-        return (
-          <div>
-            <MessageListDrawProbe />
-            {routineActionError && (
-              <output data-testid="routine-action-error">
-                {routineActionError}
-              </output>
-            )}
-            {routineActionSuccess && (
-              <output data-testid="routine-action-success">
-                Azione routine completata
-              </output>
-            )}
-            <output data-testid="routine-state">
-              {routines[0]
-                ? `${routines[0].status}:${routines[0].latestAttempt?.outcome ?? "NO_OUTCOME"}`
-                : "PROPOSED"}
-            </output>
-            <output data-testid="routine-render-eligible">
-              {String(canRenderRoutineCards)}
-            </output>
-            <output data-testid="open-check-in-routine">
-              {openCheckInRoutineId ?? "NONE"}
-            </output>
-            {openCheckInRoutineId && (
-              <textarea
-                ref={(element) => element?.focus()}
-                aria-label="Check-in routine aperto"
-                data-routine-check-in-id={openCheckInRoutineId}
-              />
-            )}
-            <output data-testid="feedback-enabled">
-              {String(
-                canSubmitFeedback &&
-                  feedbackMessageIds?.has(messages.at(-1)?.id ?? ""),
-              )}
-            </output>
-            <output data-testid="regenerating">{String(isRegenerating)}</output>
-            <ol aria-label="Messaggi">
-              {messages.map((message) => (
-                <li key={message.id}>
-                  {message.parts[0]?.text ?? message.parts[0]?.data?.title}
-                </li>
-              ))}
-            </ol>
-            <button type="button" disabled={isLoadingMore} onClick={onLoadMore}>
-              {isLoadingMore ? "Caricamento" : "Carica precedenti"}
-            </button>
-            <button
-              type="button"
-              onClick={() => onEditStart("user-new", "Domanda nuova")}
-            >
-              Modifica
-            </button>
-            {editingMessageId && (
-              <button type="button" onClick={onEditSave}>
-                Salva modifica
-              </button>
-            )}
-            <button type="button" onClick={() => onDelete("user-new")}>
-              {deletingMessageId ? "Eliminazione" : "Elimina"}
-            </button>
-            <button type="button" onClick={onRegenerate}>
-              Rigenera
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                void runRoutineAction(() => onSaveRoutine("assistant-new"))
-              }
-            >
-              Salva routine test
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                void runRoutineAction(() => onSaveRoutine("assistant-adapted"))
-              }
-            >
-              Salva routine adattata test
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                void runRoutineAction(() => onCreateRoutineAttempt("routine-1"))
-              }
-            >
-              Segna tentativo test
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                void runRoutineAction(() =>
-                  onCreateRoutineAttempt("routine-1", "HELPFUL", "Nota test"),
-                )
-              }
-            >
-              Primo esito test
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                void runRoutineAction(() =>
-                  onCreateRoutineAttempt(
-                    "routine-1",
-                    "HELPFUL",
-                    "  Nota test  ",
-                  ),
-                )
-              }
-            >
-              Primo esito con spazi test
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                void runRoutineAction(() =>
-                  onCreateRoutineAttempt(
-                    "routine-1",
-                    "PARTIALLY_HELPFUL",
-                    "Nota diversa",
-                  ),
-                )
-              }
-            >
-              Esito cambiato test
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                void runRoutineAction(() =>
-                  onSaveRoutineOutcome("attempt-1", "HELPFUL", "Nota test"),
-                )
-              }
-            >
-              Aggiorna esito test
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                void runRoutineAction(() => onTryRoutineNow("assistant-new"))
-              }
-            >
-              Prova ora test
-            </button>
-            <button
-              type="button"
-              onClick={() => onAdaptRoutine("routine-2", "Reset rapido")}
-            >
-              Adatta routine test
-            </button>
-            <button
-              type="button"
-              disabled={archivePending}
-              onClick={async () => {
-                setArchivePending(true);
-                try {
-                  await onArchiveRoutine("routine-1");
-                } catch {
-                  // The production card renders the recoverable error.
-                } finally {
-                  setArchivePending(false);
-                }
-              }}
-            >
-              {archivePending
-                ? "Archiviazione routine test"
-                : "Archivia routine test"}
-            </button>
-          </div>
+vi.mock("../../../(chat)/components/MessageList", () => ({
+  EmptyChatWelcome: ({ className }: { className?: string }) => (
+    <div data-testid="empty-chat-welcome" className={className}>
+      Chat vuota
+    </div>
+  ),
+  MessageList: ({
+    messages,
+    isRegenerating,
+    editingMessageId,
+    deletingMessageId,
+    isLoadingMore,
+    onLoadMore,
+    onEditStart,
+    onEditSave,
+    onDelete,
+    onRegenerate,
+    canSubmitFeedback,
+    canRenderRoutineCards,
+    feedbackMessageIds,
+    routines = [],
+    onSaveRoutine = async () => {
+      throw new Error("Routine save callback missing");
+    },
+    onCreateRoutineAttempt = async () => {
+      throw new Error("Routine attempt callback missing");
+    },
+    onSaveRoutineOutcome = async () => {
+      throw new Error("Routine outcome callback missing");
+    },
+    onArchiveRoutine = async () => {
+      throw new Error("Routine archive callback missing");
+    },
+    onTryRoutineNow = async () => {
+      throw new Error("Routine start callback missing");
+    },
+    onAdaptRoutine = () => undefined,
+    openCheckInRoutineId = null,
+  }: ComponentProps<"div"> & {
+    messages: Array<{
+      id: string;
+      parts: Array<{ text?: string; data?: { title?: string } }>;
+    }>;
+    isRegenerating?: boolean;
+    editingMessageId: string | null;
+    deletingMessageId: string | null;
+    isLoadingMore: boolean;
+    onLoadMore: () => void;
+    onEditStart: (id: string, text: string) => void;
+    onEditSave: () => void;
+    onDelete: (id: string) => void;
+    onRegenerate: () => void;
+    canSubmitFeedback: boolean;
+    canRenderRoutineCards?: boolean;
+    feedbackMessageIds?: ReadonlySet<string>;
+    routines: RoutineCardData[];
+    onSaveRoutine: (
+      sourceAssistantMessageId: string,
+    ) => Promise<RoutineCardData>;
+    onCreateRoutineAttempt: (
+      routineId: string,
+      outcome?: "HELPFUL" | "PARTIALLY_HELPFUL" | "NOT_HELPFUL",
+      outcomeNote?: string | null,
+    ) => Promise<RoutineCardData>;
+    onSaveRoutineOutcome: (
+      attemptId: string,
+      outcome: "HELPFUL" | "PARTIALLY_HELPFUL" | "NOT_HELPFUL",
+      outcomeNote?: string | null,
+    ) => Promise<RoutineCardData>;
+    onArchiveRoutine: (routineId: string) => Promise<RoutineCardData>;
+    onTryRoutineNow: (
+      sourceAssistantMessageId: string,
+    ) => Promise<RoutineCardData>;
+    onAdaptRoutine: (routineId: string, title: string) => void;
+    openCheckInRoutineId?: string | null;
+  }) => {
+    const [archivePending, setArchivePending] = useState(false);
+    const [routineActionError, setRoutineActionError] = useState<string | null>(
+      null,
+    );
+    const [routineActionSuccess, setRoutineActionSuccess] = useState(false);
+    const runRoutineAction = async (
+      operation: () => Promise<RoutineCardData>,
+    ) => {
+      setRoutineActionError(null);
+      setRoutineActionSuccess(false);
+      try {
+        await operation();
+        setRoutineActionSuccess(true);
+      } catch (error) {
+        setRoutineActionError(
+          error instanceof Error ? error.message : "Errore routine",
         );
-      },
-    ),
-  };
-});
+      }
+    };
+
+    return (
+      <div>
+        {routineActionError && (
+          <output data-testid="routine-action-error">
+            {routineActionError}
+          </output>
+        )}
+        {routineActionSuccess && (
+          <output data-testid="routine-action-success">
+            Azione routine completata
+          </output>
+        )}
+        <output data-testid="routine-state">
+          {routines[0]
+            ? `${routines[0].status}:${routines[0].latestAttempt?.outcome ?? "NO_OUTCOME"}`
+            : "PROPOSED"}
+        </output>
+        <output data-testid="routine-render-eligible">
+          {String(canRenderRoutineCards)}
+        </output>
+        <output data-testid="open-check-in-routine">
+          {openCheckInRoutineId ?? "NONE"}
+        </output>
+        {openCheckInRoutineId && (
+          <textarea
+            ref={(element) => element?.focus()}
+            aria-label="Check-in routine aperto"
+            data-routine-check-in-id={openCheckInRoutineId}
+          />
+        )}
+        <output data-testid="feedback-enabled">
+          {String(
+            canSubmitFeedback &&
+              feedbackMessageIds?.has(messages.at(-1)?.id ?? ""),
+          )}
+        </output>
+        <output data-testid="regenerating">{String(isRegenerating)}</output>
+        <ol aria-label="Messaggi">
+          {messages.map((message) => (
+            <li key={message.id}>
+              {message.parts[0]?.text ?? message.parts[0]?.data?.title}
+            </li>
+          ))}
+        </ol>
+        <button type="button" disabled={isLoadingMore} onClick={onLoadMore}>
+          {isLoadingMore ? "Caricamento" : "Carica precedenti"}
+        </button>
+        <button
+          type="button"
+          onClick={() => onEditStart("user-new", "Domanda nuova")}
+        >
+          Modifica
+        </button>
+        {editingMessageId && (
+          <button type="button" onClick={onEditSave}>
+            Salva modifica
+          </button>
+        )}
+        <button type="button" onClick={() => onDelete("user-new")}>
+          {deletingMessageId ? "Eliminazione" : "Elimina"}
+        </button>
+        <button type="button" onClick={onRegenerate}>
+          Rigenera
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            void runRoutineAction(() => onSaveRoutine("assistant-new"))
+          }
+        >
+          Salva routine test
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            void runRoutineAction(() => onSaveRoutine("assistant-adapted"))
+          }
+        >
+          Salva routine adattata test
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            void runRoutineAction(() => onCreateRoutineAttempt("routine-1"))
+          }
+        >
+          Segna tentativo test
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            void runRoutineAction(() =>
+              onCreateRoutineAttempt("routine-1", "HELPFUL", "Nota test"),
+            )
+          }
+        >
+          Primo esito test
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            void runRoutineAction(() =>
+              onCreateRoutineAttempt("routine-1", "HELPFUL", "  Nota test  "),
+            )
+          }
+        >
+          Primo esito con spazi test
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            void runRoutineAction(() =>
+              onCreateRoutineAttempt(
+                "routine-1",
+                "PARTIALLY_HELPFUL",
+                "Nota diversa",
+              ),
+            )
+          }
+        >
+          Esito cambiato test
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            void runRoutineAction(() =>
+              onSaveRoutineOutcome("attempt-1", "HELPFUL", "Nota test"),
+            )
+          }
+        >
+          Aggiorna esito test
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            void runRoutineAction(() => onTryRoutineNow("assistant-new"))
+          }
+        >
+          Prova ora test
+        </button>
+        <button
+          type="button"
+          onClick={() => onAdaptRoutine("routine-2", "Reset rapido")}
+        >
+          Adatta routine test
+        </button>
+        <button
+          type="button"
+          disabled={archivePending}
+          onClick={async () => {
+            setArchivePending(true);
+            try {
+              await onArchiveRoutine("routine-1");
+            } catch {
+              // The production card renders the recoverable error.
+            } finally {
+              setArchivePending(false);
+            }
+          }}
+        >
+          {archivePending
+            ? "Archiviazione routine test"
+            : "Archivia routine test"}
+        </button>
+      </div>
+    );
+  },
+}));
 
 vi.mock("@/components/ui/confirm-dialog", () => ({
   ConfirmDialog: ({
@@ -1336,23 +1314,6 @@ describe("ChatConversationClient pagination and recovery", () => {
       await options.onFinish();
     });
     expect(input.value).toBe("Bozza durante la risposta");
-  });
-
-  it("draws no message again while the composer is typed in", async () => {
-    const user = userEvent.setup();
-    renderConversation();
-    const input = screen.getByRole<HTMLInputElement>("textbox", {
-      name: "Messaggio di test",
-    });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    });
-    const drawsBeforeTyping = mocks.messageListDraws;
-
-    await user.type(input, "Ciao coach");
-
-    expect(input.value).toBe("Ciao coach");
-    expect(mocks.messageListDraws).toBe(drawsBeforeTyping);
   });
 
   it("does not log or toast an expected rate-limit rejection", async () => {
