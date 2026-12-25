@@ -35,7 +35,10 @@ bun run format           # Biome format --write
 
 # Testing
 bun run test                         # Unit tests
-bun run test:integration             # Integration tests on an ephemeral Neon branch
+bun run test:integration --local     # Integration tests on a throwaway Postgres container (Docker, no credentials)
+bun run test:integration             # Same suite on an ephemeral Neon branch
+bun run test:e2e --local             # Browser suite on a throwaway Postgres container
+bun run test:e2e                     # Same suite on an ephemeral Neon branch
 bun run test:emulate                 # Clerk + Vercel Blob flows against local Emulate, offline
 bun run test:coverage:unit           # Unit coverage
 bun run test:coverage:integration    # Integration coverage
@@ -123,7 +126,11 @@ Runtime DB URLs:
 
 - `DATABASE_URL` is the pooled runtime connection.
 - `DIRECT_DATABASE_URL` is the direct migration connection.
-- Integration tests require `NEON_API_KEY` and `NEON_PROJECT_ID`. The runner
+- Any test or script that needs a local database goes through
+  `bun run test:integration --local [file]` or `bun run test:e2e --local`. Each
+  integration run has its own database, so shards such as `--shard=1/3` can run
+  at the same time; browser runs share fixed ports, so run one at a time.
+- Without `--local`, integration tests require `NEON_API_KEY` and `NEON_PROJECT_ID`. The runner
   derives an ephemeral branch from the development `DATABASE_URL` and injects
   `TEST_DATABASE_URL` only into the test process.
 
@@ -146,7 +153,7 @@ For chat or AI changes, run targeted tests around:
 
 For Telegram or WhatsApp changes, run the relevant webhook/channel tests and any shared channel-flow tests.
 
-For schema, auth, billing, or cross-route behavior, consider `bun run test:integration` when the required database is available.
+For schema, auth, billing, or cross-route behavior, run `bun run test:integration --local`.
 
 For changes to Clerk Backend API calls, `src/proxy.ts` session handling, or Vercel Blob calls, run `bun run test:emulate`.
 

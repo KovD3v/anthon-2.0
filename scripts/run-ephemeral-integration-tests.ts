@@ -1,11 +1,19 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { Client } from "pg";
 
 const NEON_API_BASE = "https://console.neon.tech/api/v2";
 const BRANCH_TTL_MS = 2 * 60 * 60 * 1000;
 const DATABASE_READY_TIMEOUT_MS = 90_000;
+const NEON_READY_POLL_MS = 1_500;
+const LOCAL_READY_POLL_MS = 100;
+const LOCAL_FLAG = "--local";
+const LOCAL_POSTGRES_IMAGE =
+  "pgvector/pgvector:pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061";
+// Never resolves, so nothing can fall back to a configured database.
+const NO_DEVELOPMENT_DATABASE_URL = "postgresql://none@database.invalid/none";
 
 type NeonEndpoint = {
   id: string;
@@ -206,6 +214,7 @@ function errorMessage(error: unknown) {
 async function waitForDatabase(
   connectionString: string,
   wasInterrupted: () => boolean,
+  pollMs: number,
 ) {
   const deadline = Date.now() + DATABASE_READY_TIMEOUT_MS;
   let lastError = "database is not ready";
@@ -217,13 +226,13 @@ async function waitForDatabase(
       return;
     } catch (error) {
       lastError = errorMessage(error);
-      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      await new Promise((resolve) => setTimeout(resolve, pollMs));
     } finally {
       await client.end().catch(() => {});
     }
   }
   if (wasInterrupted()) throw new Error("Integration run interrupted");
-  throw new Error(`Ephemeral Neon compute did not become ready: ${lastError}`);
+  throw new Error(`Ephemeral database did not become ready: ${lastError}`);
 }
 
 let activeChild: ChildProcess | null = null;
@@ -252,22 +261,129 @@ async function runCommand(
   });
 }
 
+async function migrateDatabase(
+  connectionString: string,
+  childProcessEnv: NodeJS.ProcessEnv,
+) {
+  const exitCode = await runCommand(
+    join(process.cwd(), "node_modules/.bin/prisma"),
+    ["migrate", "deploy"],
+    {
+      ...childProcessEnv,
+      DATABASE_URL: connectionString,
+      DIRECT_DATABASE_URL: connectionString,
+    },
+  );
+  if (exitCode !== 0) {
+    throw new Error(`Prisma migration failed with exit code ${exitCode}`);
+  }
+}
+
 interface EphemeralRunContext {
-  branch: NeonBranch;
+  branchId: string;
   childProcessEnv: NodeJS.ProcessEnv;
   developmentUrl: string;
   testDatabaseUrl: string;
 }
 
-async function runOnEphemeralNeon({
-  branchPrefix,
-  label,
-  run,
-}: {
-  branchPrefix: string;
-  label: string;
+interface EphemeralRun {
+  label: "integration" | "e2e";
   run: (context: EphemeralRunContext) => Promise<number>;
-}) {
+}
+
+const execFileAsync = promisify(execFile);
+
+async function docker(...args: string[]) {
+  const { stdout } = await execFileAsync("docker", args);
+  return stdout.trim();
+}
+
+/** Separates `--local` from the arguments for Vitest or Playwright. */
+export function parseRunnerArgs(args: string[]) {
+  return {
+    local: args.includes(LOCAL_FLAG),
+    testArgs: args.filter((arg) => arg !== LOCAL_FLAG),
+  };
+}
+
+/** Port from `docker port`, such as `127.0.0.1:55001`. */
+export function buildLocalConnectionString(publishedAddress: string) {
+  const port = publishedAddress.match(/^127\.0\.0\.1:(\d+)$/m)?.[1];
+  if (!port) {
+    throw new Error("Docker did not publish the database on 127.0.0.1.");
+  }
+  return `postgresql://anthon:anthon@127.0.0.1:${port}/anthon`;
+}
+
+/**
+ * Same migrations and suites as the Neon run, on an empty Postgres container
+ * that lives in memory for one run. It needs Docker, no credentials, and no
+ * network after the first image download.
+ */
+async function runOnLocalPostgres({ label, run }: EphemeralRun) {
+  const container = `anthon-${buildEphemeralBranchName(new Date(), label)}`;
+  const childProcessEnv = buildChildProcessEnv(process.env);
+  let interruptedSignal: NodeJS.Signals | null = null;
+  const handleSignal = (signal: NodeJS.Signals) => {
+    interruptedSignal = signal;
+    activeChild?.kill(signal);
+  };
+  process.once("SIGINT", handleSignal);
+  process.once("SIGTERM", handleSignal);
+
+  try {
+    await docker(
+      "run",
+      "--detach",
+      "--rm",
+      `--name=${container}`,
+      "--tmpfs=/var/lib/postgresql/data",
+      "--env=POSTGRES_USER=anthon",
+      "--env=POSTGRES_PASSWORD=anthon",
+      "--publish=127.0.0.1::5432",
+      LOCAL_POSTGRES_IMAGE,
+      // The data never outlives the run, so waiting for the disk adds nothing.
+      "-cfsync=off",
+      "-csynchronous_commit=off",
+      "-cfull_page_writes=off",
+    );
+    const testDatabaseUrl = buildLocalConnectionString(
+      await docker("port", container, "5432/tcp"),
+    );
+    await waitForDatabase(
+      testDatabaseUrl,
+      () => Boolean(interruptedSignal),
+      LOCAL_READY_POLL_MS,
+    );
+    console.log(`[${label}] Started local Postgres container ${container}.`);
+    // A Neon branch inherits this extension from development.
+    await docker(
+      "exec",
+      container,
+      "psql",
+      "--host=127.0.0.1",
+      "--username=anthon",
+      "--command=CREATE EXTENSION vector",
+    );
+    await migrateDatabase(testDatabaseUrl, childProcessEnv);
+    const exitCode = await run({
+      branchId: `br-local-${container}`,
+      childProcessEnv,
+      developmentUrl: NO_DEVELOPMENT_DATABASE_URL,
+      testDatabaseUrl,
+    });
+    if (interruptedSignal) {
+      throw new Error(`${label} run interrupted by ${interruptedSignal}`);
+    }
+    return exitCode;
+  } finally {
+    process.removeListener("SIGINT", handleSignal);
+    process.removeListener("SIGTERM", handleSignal);
+    await docker("rm", "--force", "--volumes", container);
+  }
+}
+
+async function runOnEphemeralNeon({ label, run }: EphemeralRun) {
   const apiKey = process.env.NEON_API_KEY?.trim();
   const projectId = process.env.NEON_PROJECT_ID?.trim();
   const developmentUrl = process.env.DATABASE_URL?.trim();
@@ -301,7 +417,7 @@ async function runOnEphemeralNeon({
   );
   assertDevelopmentParent(parent, developmentEndpoint.branch_id);
 
-  const branchName = buildEphemeralBranchName(new Date(), branchPrefix);
+  const branchName = buildEphemeralBranchName(new Date(), label);
   const childProcessEnv = buildChildProcessEnv(process.env);
   let ephemeralBranch: CreatedBranch | null = null;
   let cleanupError: Error | null = null;
@@ -335,25 +451,15 @@ async function runOnEphemeralNeon({
       developmentUrl,
       readWriteEndpoint.host,
     );
-    await waitForDatabase(testDatabaseUrl, () => Boolean(interruptedSignal));
-
-    const prismaExitCode = await runCommand(
-      join(process.cwd(), "node_modules/.bin/prisma"),
-      ["migrate", "deploy"],
-      {
-        ...childProcessEnv,
-        DATABASE_URL: testDatabaseUrl,
-        DIRECT_DATABASE_URL: testDatabaseUrl,
-      },
+    await waitForDatabase(
+      testDatabaseUrl,
+      () => Boolean(interruptedSignal),
+      NEON_READY_POLL_MS,
     );
-    if (prismaExitCode !== 0) {
-      throw new Error(
-        `Prisma migration failed with exit code ${prismaExitCode}`,
-      );
-    }
+    await migrateDatabase(testDatabaseUrl, childProcessEnv);
 
     testExitCode = await run({
-      branch: ephemeralBranch.branch,
+      branchId: ephemeralBranch.branch.id,
       childProcessEnv,
       developmentUrl,
       testDatabaseUrl,
@@ -382,11 +488,11 @@ async function runOnEphemeralNeon({
   return testExitCode;
 }
 
-export async function runEphemeralIntegrationTests(testArgs: string[] = []) {
-  return runOnEphemeralNeon({
-    branchPrefix: "integration",
+export async function runEphemeralIntegrationTests(args: string[] = []) {
+  const { local, testArgs } = parseRunnerArgs(args);
+  return (local ? runOnLocalPostgres : runOnEphemeralNeon)({
     label: "integration",
-    run: ({ branch, childProcessEnv, developmentUrl, testDatabaseUrl }) =>
+    run: ({ branchId, childProcessEnv, developmentUrl, testDatabaseUrl }) =>
       runCommand(
         join(process.cwd(), "node_modules/.bin/vitest"),
         ["run", "-c", "vitest.integration.config.ts", ...testArgs],
@@ -394,25 +500,21 @@ export async function runEphemeralIntegrationTests(testArgs: string[] = []) {
           ...childProcessEnv,
           DATABASE_URL: developmentUrl,
           TEST_DATABASE_URL: testDatabaseUrl,
-          INTEGRATION_EPHEMERAL_BRANCH_ID: branch.id,
+          INTEGRATION_EPHEMERAL_BRANCH_ID: branchId,
         },
       ),
   });
 }
 
-export async function runEphemeralE2ETests(testArgs: string[] = []) {
-  return runOnEphemeralNeon({
-    branchPrefix: "e2e",
+export async function runEphemeralE2ETests(args: string[] = []) {
+  const { local, testArgs } = parseRunnerArgs(args);
+  return (local ? runOnLocalPostgres : runOnEphemeralNeon)({
     label: "e2e",
-    run: ({ branch, childProcessEnv, testDatabaseUrl }) =>
+    run: ({ branchId, childProcessEnv, testDatabaseUrl }) =>
       runCommand(
         join(process.cwd(), "node_modules/.bin/playwright"),
         ["test", ...testArgs],
-        buildE2EProcessEnv({
-          childProcessEnv,
-          testDatabaseUrl,
-          branchId: branch.id,
-        }),
+        buildE2EProcessEnv({ childProcessEnv, testDatabaseUrl, branchId }),
       ),
   });
 }

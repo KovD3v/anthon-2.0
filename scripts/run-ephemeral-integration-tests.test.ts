@@ -5,9 +5,35 @@ import {
   buildE2EProcessEnv,
   buildEphemeralBranchName,
   buildEphemeralConnectionString,
+  buildLocalConnectionString,
   getEndpointId,
   NeonBranchApi,
+  parseRunnerArgs,
 } from "./run-ephemeral-integration-tests";
+
+describe("local Postgres runner", () => {
+  it("uses Neon unless --local is given and passes on every other argument", () => {
+    expect(parseRunnerArgs(["--coverage"])).toEqual({
+      local: false,
+      testArgs: ["--coverage"],
+    });
+    expect(parseRunnerArgs(["--shard=1/3", "--local", "src/lib/ai"])).toEqual({
+      local: true,
+      testArgs: ["--shard=1/3", "src/lib/ai"],
+    });
+  });
+
+  it("connects only to a port Docker published on the loopback address", () => {
+    expect(buildLocalConnectionString("127.0.0.1:55001")).toBe(
+      "postgresql://anthon:anthon@127.0.0.1:55001/anthon",
+    );
+    for (const address of ["", "0.0.0.0:55001", "db.example.test:5432"]) {
+      expect(() => buildLocalConnectionString(address)).toThrow(
+        "did not publish",
+      );
+    }
+  });
+});
 
 describe("ephemeral Neon integration runner", () => {
   it("derives the development endpoint from direct and pooled URLs", () => {

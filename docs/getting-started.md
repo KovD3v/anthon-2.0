@@ -77,6 +77,7 @@ environment. Live OAuth, email delivery, bot
 protection, client trust, MFA, and session-task checks require development Clerk
 credentials and are release gates rather than mocked unit-test assertions.
 
+`bun run test:integration --local` needs only Docker. Without `--local`,
 `bun run test:integration` requires `NEON_API_KEY` and `NEON_PROJECT_ID`.
 `DATABASE_URL` must point to the long-lived Neon `development` branch. The
 runner creates a short-lived child branch, injects its connection string only
@@ -187,6 +188,7 @@ bun run start
 | `bun run verify` | Run lint, typecheck, and enforced unit coverage |
 | `bun run format` | Format code with Biome   |
 | `bun run test`   | Run unit tests (Vitest)  |
+| `bun run test:integration --local` | Run migrations/tests on a throwaway Postgres container |
 | `bun run test:integration` | Run migrations/tests on an ephemeral Neon branch |
 | `bun run test:e2e` | Run guest browser tests on a separate ephemeral Neon branch |
 | `bun run test:coverage:unit` | Run unit coverage |
