@@ -6,10 +6,14 @@ import {
   isValidElement,
   type ReactElement,
   type ReactNode,
+  useEffect,
   useState,
 } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+
+/** A text that has not changed for this long is parsed whole once more. */
+const SETTLE_MS = 500;
 
 /**
  * Renders Markdown exactly as `<Markdown remarkPlugins={[remarkGfm]}>` does,
@@ -29,6 +33,9 @@ import remarkGfm from "remark-gfm";
  * Only definitions act at a distance (`[a]: /url` and footnotes change text
  * anywhere in the answer), so a text that contains one is parsed whole, as
  * before.
+ *
+ * Once the text stops growing it is parsed whole one last time, so what stays
+ * on screen never depends on the rules above.
  */
 export function MarkdownRenderer({ content }: { content: string }) {
   const [parsed, setParsed] = useState(() => parseFrom(undefined, content));
@@ -37,6 +44,16 @@ export function MarkdownRenderer({ content }: { content: string }) {
     current = parseFrom(parsed, content);
     setParsed(current);
   }
+
+  const { pieced } = current;
+  useEffect(() => {
+    if (!pieced) return;
+    const timeout = setTimeout(
+      () => setParsed(parseFrom(undefined, content)),
+      SETTLE_MS,
+    );
+    return () => clearTimeout(timeout);
+  }, [content, pieced]);
 
   return current.blocks.map((block, index) => (
     // The position is the identity of a block: block 3 stays block 3 while the
@@ -59,6 +76,8 @@ interface Parsed {
   finalEnd: number;
   /** The text holds a definition, so it is always parsed whole. */
   whole: boolean;
+  /** Some blocks come from an earlier parse. */
+  pieced: boolean;
 }
 
 /** The parts of the Markdown syntax tree read here. */
@@ -149,6 +168,7 @@ function parseTail(
     finalCount: finalBlocks.length + open,
     finalEnd: nextEnd,
     whole: false,
+    pieced: finalBlocks.length > 0,
   };
 }
 
@@ -160,6 +180,7 @@ function parseWhole(content: string): Parsed {
     finalCount: 0,
     finalEnd: 0,
     whole: true,
+    pieced: false,
   };
 }
 

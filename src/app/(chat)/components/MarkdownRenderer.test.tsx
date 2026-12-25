@@ -140,6 +140,37 @@ describe("MarkdownRenderer while an answer streams", () => {
     expect(container.querySelectorAll("table")).toHaveLength(6);
   });
 
+  it("parses the whole answer once after it stops growing", () => {
+    vi.useFakeTimers();
+    try {
+      const container = document.createElement("div");
+      const root = createRoot(container);
+      const text = markdownCorpus.longAnswer;
+      for (const end of chunkEnds(text.length, 5, 40)) {
+        act(() =>
+          root.render(<MarkdownRenderer content={text.slice(0, end)} />),
+        );
+        act(() => vi.advanceTimersByTime(100));
+      }
+      expect(parsedLengths).not.toContain(text.length);
+      const blocks = [...container.children];
+      const html = container.innerHTML;
+
+      act(() => vi.advanceTimersByTime(500));
+      expect(parsedLengths.at(-1)).toBe(text.length);
+      expect(container.innerHTML).toBe(html);
+      expect([...container.children]).toEqual(blocks);
+      expect(container.firstElementChild).toBe(blocks[0]);
+
+      const parses = parsedLengths.length;
+      act(() => vi.advanceTimersByTime(5_000));
+      expect(parsedLengths).toHaveLength(parses);
+      act(() => root.unmount());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("starts again when the answer is replaced or shortened", () => {
     const container = document.createElement("div");
     const root = createRoot(container);
