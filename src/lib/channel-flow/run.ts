@@ -20,6 +20,7 @@ import { loadThreadHistory, type ThreadHistory } from "@/lib/ai/thread-context";
 import { createToolStreamRedactor } from "@/lib/ai/tool-privacy";
 import { freezeTurnDecision, type TurnDecision } from "@/lib/ai/turn-decision";
 import { serializeSafeTurnDecision } from "@/lib/ai/turn-decision-metadata";
+import { LIVE_ROUTINE_PART_ID } from "@/lib/coaching/live-routine-part";
 import {
   type StoredRoutineProposal,
   storedRoutineProposalSchema,
@@ -49,18 +50,11 @@ export class AssistantPersistenceError extends Error {
 }
 
 /**
- * The live part that carries the routine proposal. A fixed id makes a second
- * copy replace the first in the client instead of adding a part, which would
- * make the client drop the proposal.
- */
-const LIVE_ROUTINE_PART_ID = "routine-proposal";
-
-/**
  * Finds the routine proposal in the raw UI stream with the rule persistence
  * uses for the saved part: the first `proposeRoutine` result that carries a
  * proposal, validated with the stored schema. Returns it once.
  */
-export function createRoutineProposalStreamPicker() {
+function createRoutineProposalStreamPicker() {
   const routineToolCallIds = new Set<string>();
   let picked = false;
 

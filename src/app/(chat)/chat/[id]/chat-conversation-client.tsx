@@ -157,6 +157,9 @@ export function ChatConversationClient({
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [isSubmitInFlight, setIsSubmitInFlight] = useState(false);
   const [isResponseSettling, setIsResponseSettling] = useState(false);
+  // The chat read after an answer is under way; only the latest one counts.
+  const [isReconcilingTurn, setIsReconcilingTurn] = useState(false);
+  const reconciliationRef = useRef(0);
   const [isAssistantReasoning, setIsAssistantReasoning] = useState(false);
   const [isRegenerating, setIsRegenerating] = useState(false);
   const [isRecoveringChatError, setIsRecoveringChatError] = useState(false);
@@ -518,7 +521,19 @@ export function ChatConversationClient({
       // The streamed response is already visible. Reconcile persisted chat
       // data in the background so a slow refresh does not extend the loading
       // state or block the next interaction.
+      const reconciliation = ++reconciliationRef.current;
+      setIsReconcilingTurn(true);
       void refreshChatData().then((newMessages) => {
+        try {
+          reconcile(newMessages);
+        } finally {
+          if (reconciliationRef.current === reconciliation) {
+            setIsReconcilingTurn(false);
+          }
+        }
+      });
+
+      function reconcile(newMessages: ChatUIMessage[] | null) {
         if (!newMessages) {
           if (completedClientMessageId) {
             releaseClientTrace(completedClientMessageId, { abandon: true });
@@ -570,7 +585,7 @@ export function ChatConversationClient({
               }
             : null;
         }
-      });
+      }
     },
     onError: (error) => {
       if (resentMessageRef.current) resentMessageRef.current.error = error;
@@ -1985,6 +2000,7 @@ export function ChatConversationClient({
               messages={streamingMessages}
               status={status}
               isLoading={isLoading}
+              isReconcilingTurn={isReconcilingTurn}
               isAssistantReasoning={isAssistantReasoning}
               isRegenerating={isRegenerating}
               editingMessageId={editingMessageId}

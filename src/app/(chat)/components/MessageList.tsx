@@ -39,6 +39,7 @@ import {
   type ChatUIMessage,
   normalizeFilePartForPreview,
 } from "@/lib/chat-client";
+import { LIVE_ROUTINE_PART_ID } from "@/lib/coaching/live-routine-part";
 import type { RoutineCardData, RoutineProposal } from "@/lib/coaching/routine";
 import type {
   ModelComparisonData,
@@ -168,6 +169,12 @@ function getRoutineParts(parts: ExtendedMessage["parts"]) {
   return (parts ?? []).filter((part) => part.type === "data-coachingRoutine");
 }
 
+function hasLiveRoutinePart({ parts }: ExtendedMessage) {
+  return getRoutineParts(parts).some(
+    (part) => (part as { id?: unknown }).id === LIVE_ROUTINE_PART_ID,
+  );
+}
+
 /** Validates the routine a message proposes. The validators load on demand. */
 function useRoutineProposals(messages: ExtendedMessage[], isNeeded: boolean) {
   const isFromServerHtml = useMountedFromServerHtml();
@@ -204,6 +211,12 @@ interface MessageListProps {
   messages: ExtendedMessage[];
   status: ChatRequestStatus;
   isLoading: boolean;
+  /**
+   * The answer has ended and the chat read that follows it is under way. A
+   * streamed routine proposal stays on screen until that read shows whether
+   * the answer was saved.
+   */
+  isReconcilingTurn?: boolean;
   isAssistantReasoning?: boolean;
   isRegenerating?: boolean;
   editingMessageId: string | null;
@@ -301,6 +314,7 @@ function MessageListContent({
   messages,
   status,
   isLoading,
+  isReconcilingTurn = false,
   isAssistantReasoning = false,
   isRegenerating = false,
   editingMessageId,
@@ -350,11 +364,24 @@ function MessageListContent({
   const [feedbackSavingState, setFeedbackSavingState] = useState<
     Record<string, boolean>
   >({});
-  const getRoutineProposalData = useRoutineProposals(
+  const getValidRoutineProposal = useRoutineProposals(
     messages,
     reusedRoutine !== null,
   );
   const latestMessage = messages[messages.length - 1];
+  // A streamed proposal has no saved message to act on. It shows only while
+  // its answer runs or the read after it runs; then the saved card replaces
+  // it, or the answer was not saved and it goes.
+  const isLiveTurnOpen = isLoading || isReconcilingTurn;
+  const latestMessageId = latestMessage?.id;
+  const getRoutineProposalData = useCallback(
+    (message: ExtendedMessage) =>
+      hasLiveRoutinePart(message) &&
+      !(isLiveTurnOpen && message.id === latestMessageId)
+        ? null
+        : getValidRoutineProposal(message),
+    [getValidRoutineProposal, isLiveTurnOpen, latestMessageId],
+  );
   const assistantPendingLabel = getAssistantPendingLabel({
     status,
     latestMessage,
@@ -1203,7 +1230,8 @@ function MessageListContent({
                           }}
                           isReused={isReusedRoutineMessage}
                           isAwaitingSave={
-                            !isReusedRoutineMessage && !isPersistedMessage
+                            !isReusedRoutineMessage &&
+                            hasLiveRoutinePart(message)
                           }
                           isResponding={isLoading}
                           openCheckIn={openCheckInRoutineId === routine?.id}

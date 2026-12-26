@@ -659,6 +659,51 @@ describe("MessageList rendered interactions", () => {
     expect(onSaveRoutine).toHaveBeenCalledWith("assistant-1");
   });
 
+  it("keeps an older saved proposal usable when a refresh returns only the latest 50 messages", () => {
+    const messages: ChatUIMessage[] = Array.from({ length: 56 }, (_, index) =>
+      index === 1
+        ? {
+            ...assistantMessage,
+            parts: [
+              { type: "text", text: "Prova questa routine." },
+              routinePart,
+            ],
+          }
+        : {
+            id: `message-${index + 1}`,
+            role: index % 2 === 0 ? "user" : "assistant",
+            parts: [{ type: "text", text: `Messaggio ${index + 1}` }],
+          },
+    );
+    messages[0] = { ...messages[0], id: "user-1" };
+    const onSaveRoutine = vi.fn();
+    const { rerender, props } = renderMessageList({
+      messages,
+      feedbackMessageIds: new Set(messages.map(({ id }) => id)),
+      onSaveRoutine,
+    });
+    expect(
+      screen
+        .getByRole("button", { name: "Salva routine" })
+        .hasAttribute("disabled"),
+    ).toBe(false);
+
+    // The last turn is deleted; the refresh reads the latest 50 rows only.
+    const remaining = messages.slice(0, 54);
+    rerender(
+      <MessageList
+        {...props}
+        messages={remaining}
+        feedbackMessageIds={new Set(remaining.slice(-50).map(({ id }) => id))}
+      />,
+    );
+
+    const save = screen.getByRole("button", { name: "Salva routine" });
+    expect(save.hasAttribute("disabled")).toBe(false);
+    fireEvent.click(save);
+    expect(onSaveRoutine).toHaveBeenCalledWith("assistant-1");
+  });
+
   it("keeps a routine card renderable when the assistant has no prose part", () => {
     renderMessageList({
       messages: [
