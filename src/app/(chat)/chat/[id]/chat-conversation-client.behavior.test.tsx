@@ -45,6 +45,7 @@ const mocks = vi.hoisted(() => ({
   },
   clearError: vi.fn(),
   isGuest: true,
+  voicePolling: false,
   confirmMode: "auto" as "auto" | "dialog",
   routerPush: vi.fn(),
   routerReplace: vi.fn(),
@@ -171,38 +172,43 @@ vi.mock("@/hooks/use-confirm", () => ({
   },
 }));
 
-vi.mock("@/lib/chat-client", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/chat-client")>()),
-  convertToUIMessages: (messages: ChatData["messages"]) =>
-    messages.map((message) => ({
-      id: message.id,
-      clientMessageId: message.clientMessageId,
-      sourceClientMessageId: message.sourceClientMessageId,
-      role: message.role,
-      parts:
-        Array.isArray(message.parts) && message.parts.length > 0
-          ? message.parts
-          : [{ type: "text", text: message.content ?? "" }],
-    })),
-  extractTextFromParts: (parts: Array<{ type: string; text?: string }>) =>
-    parts.find((part) => part.type === "text")?.text ?? "",
-  hasPendingVoiceGeneration: () => false,
-  hasPersistedAssistantResponseForClientMessage: (
-    messages: Array<{
-      role: string;
-      sourceClientMessageId?: string;
-    }>,
-    clientMessageId?: string,
-  ) =>
-    Boolean(
-      clientMessageId &&
-        messages.some(
-          (message) =>
-            message.role === "assistant" &&
-            message.sourceClientMessageId === clientMessageId,
-        ),
-    ),
-}));
+vi.mock("@/lib/chat-client", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/lib/chat-client")>();
+  return {
+    ...original,
+    convertToUIMessages: (messages: ChatData["messages"]) =>
+      messages.map((message) => ({
+        id: message.id,
+        clientMessageId: message.clientMessageId,
+        sourceClientMessageId: message.sourceClientMessageId,
+        role: message.role,
+        parts:
+          Array.isArray(message.parts) && message.parts.length > 0
+            ? message.parts
+            : [{ type: "text", text: message.content ?? "" }],
+      })),
+    extractTextFromParts: (parts: Array<{ type: string; text?: string }>) =>
+      parts.find((part) => part.type === "text")?.text ?? "",
+    hasPendingVoiceGeneration: (
+      messages: Parameters<typeof original.hasPendingVoiceGeneration>[0],
+    ) => mocks.voicePolling && original.hasPendingVoiceGeneration(messages),
+    hasPersistedAssistantResponseForClientMessage: (
+      messages: Array<{
+        role: string;
+        sourceClientMessageId?: string;
+      }>,
+      clientMessageId?: string,
+    ) =>
+      Boolean(
+        clientMessageId &&
+          messages.some(
+            (message) =>
+              message.role === "assistant" &&
+              message.sourceClientMessageId === clientMessageId,
+          ),
+      ),
+  };
+});
 
 vi.mock("@/lib/rate-limit/paywall", () => ({
   getPaywallCardContent: (payload: { error?: string }) =>
@@ -682,6 +688,7 @@ beforeEach(() => {
   mocks.chatState.status = "ready";
   mocks.chatState.error = null;
   mocks.isGuest = true;
+  mocks.voicePolling = false;
   mocks.confirmMode = "auto";
   mocks.searchParams = new URLSearchParams();
   mocks.activeRoutine = null;
@@ -796,6 +803,59 @@ describe("ChatConversationClient pagination and recovery", () => {
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
+  it("checks the voice again when a failed regeneration puts back a pending reply", async () => {
+    vi.useFakeTimers();
+    mocks.isGuest = false;
+    mocks.voicePolling = true;
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const deletion = deferredResponse();
+    const fetchMock = vi.fn((url: string) =>
+      url.includes("/voice-status")
+        ? Promise.resolve(
+            new Response(
+              JSON.stringify({
+                messages: [{ id: "assistant-new", voice: { status: "READY" } }],
+              }),
+            ),
+          )
+        : deletion.promise,
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const voiceChecks = () =>
+      fetchMock.mock.calls.filter(([url]) => url.includes("/voice-status"))
+        .length;
+    renderConversation({
+      ...initialChatData,
+      messages: initialChatData.messages.map((message) =>
+        message.role === "assistant"
+          ? {
+              ...message,
+              voice: { status: "PENDING", isExplicitRequest: true },
+            }
+          : message,
+      ),
+    });
+
+    // The old answer leaves the screen, then its voice becomes READY.
+    fireEvent.click(screen.getByRole("button", { name: "Rigenera" }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(voiceChecks()).toBe(1);
+
+    // The deletion fails and the pending answer comes back: check it again.
+    await act(async () => {
+      deletion.resolve(new Response(null, { status: 500 }));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(mocks.toastError).toHaveBeenCalledWith(
+      "Impossibile rigenerare la risposta",
+    );
+    expect(voiceChecks()).toBe(2);
+  });
+
   it("bounds memory polling when the refresh endpoint stays unavailable", async () => {
     vi.useFakeTimers();
     mocks.isGuest = false;
@@ -815,6 +875,91 @@ describe("ChatConversationClient pagination and recovery", () => {
       await vi.advanceTimersByTimeAsync(180_000);
     });
     expect(fetchMock).toHaveBeenCalledTimes(20);
+  });
+
+  it("patches a finished spoken reply without dropping loaded history or a streaming reply", async () => {
+    vi.useFakeTimers();
+    mocks.isGuest = false;
+    const audio = {
+      id: "att-1",
+      name: "voice.mp3",
+      contentType: "audio/mpeg",
+      size: 32_000,
+      blobUrl: "/api/voice/messages/assistant-new",
+    };
+    const withVoice = (status: "PENDING" | "READY") => ({
+      ...initialChatData,
+      messages: initialChatData.messages.map((message) =>
+        message.role === "assistant"
+          ? {
+              ...message,
+              voice: { status, isExplicitRequest: true },
+              attachments: status === "READY" ? [audio] : [],
+            }
+          : message,
+      ),
+    });
+    const fetchMock = vi.fn(async (url: string) =>
+      url.includes("/voice-status")
+        ? new Response(
+            JSON.stringify({
+              messages: [
+                {
+                  id: "assistant-new",
+                  voice: { status: "READY" },
+                  attachments: [audio],
+                },
+              ],
+            }),
+          )
+        : new Response(JSON.stringify(withVoice("READY"))),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    mocks.voicePolling = true;
+    // jsdom reports a hidden page; the voice watch waits while a tab is hidden.
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    renderConversation(withVoice("PENDING"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+
+    const patch = mocks.setMessages.mock.calls.find(
+      ([value]) => typeof value === "function",
+    )?.[0];
+    expect(patch).toBeTypeOf("function");
+    const older = {
+      id: "older",
+      role: "user",
+      parts: [{ type: "text", text: "Pagina precedente" }],
+    };
+    const streaming = {
+      id: "streaming",
+      role: "assistant",
+      parts: [{ type: "text", text: "Risposta in corso" }],
+    };
+    const result = patch([
+      older,
+      { id: "assistant-new", role: "assistant", parts: [] },
+      streaming,
+    ]);
+    expect(result).toHaveLength(3);
+    expect(result[0]).toBe(older);
+    expect(result[1]).toMatchObject({
+      voice: { status: "READY" },
+      attachments: [audio],
+    });
+    expect(result[2]).toBe(streaming);
+    expect(
+      mocks.setMessages.mock.calls.some(([value]) => Array.isArray(value)),
+    ).toBe(false);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      "/api/chats/chat-1/voice-status?ids=assistant-new",
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120_000);
+    });
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
 
   it("anchors the empty state above the mobile composer", () => {
