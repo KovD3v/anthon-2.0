@@ -218,19 +218,6 @@ async function findOwnersWithOldAttachments(input: {
       UNION
       SELECT u."id", o."userId"
       FROM old o
-      CROSS JOIN LATERAL string_to_array(o."blobUrl", '/') AS s(parts)
-      CROSS JOIN LATERAL generate_series(2, cardinality(s.parts) - 2) AS i(n)
-      CROSS JOIN LATERAL generate_series(i.n + 1, cardinality(s.parts) - 1) AS j(n)
-      JOIN "User" u ON u."id" = array_to_string(s.parts[i.n + 1 : j.n], '/')
-      WHERE o."messageId" IS NULL
-        AND s.parts[i.n] IN ('uploads', 'attachments')
-        AND (
-          o."blobUrl" LIKE ('%' || ('/uploads/' || u."id" || '/') || '%')
-          OR o."blobUrl" LIKE ('%' || ('/attachments/' || u."id" || '/') || '%')
-        )
-      UNION
-      SELECT u."id", o."userId"
-      FROM old o
       JOIN "User" u
         ON strpos(u."id", '_') > 0
         OR strpos(u."id", '%') > 0
