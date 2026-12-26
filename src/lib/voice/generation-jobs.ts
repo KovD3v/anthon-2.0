@@ -9,7 +9,7 @@ import { createLogger } from "@/lib/logger";
 import { publishToQueue } from "@/lib/qstash";
 import { patchMessageMetadata } from "@/lib/utils/message-metadata";
 import { getTextFromParts } from "@/lib/utils/message-parts";
-import { generateVoice } from "./elevenlabs";
+import { ElevenLabsTtsError, generateVoice } from "./elevenlabs";
 import {
   deletePrivateVoiceBlob,
   isPrivateVoiceBlobUrl,
@@ -256,8 +256,9 @@ async function markExpiredVoiceGenerationJob(messageId: string) {
 async function releaseOrFailVoiceGenerationJob(
   job: { id: string; messageId: string; attempts: number; claimToken: string },
   errorCode: string,
+  { permanent = false }: { permanent?: boolean } = {},
 ): Promise<"retry" | "failed"> {
-  const terminal = job.attempts >= MAX_PROCESSING_ATTEMPTS;
+  const terminal = permanent || job.attempts >= MAX_PROCESSING_ATTEMPTS;
   const updated = await prisma.voiceGenerationJob.updateMany({
     where: {
       id: job.id,
@@ -557,6 +558,15 @@ export async function processVoiceGenerationJob(
           attempt: job.attempts,
         },
       );
+      // A refusal such as a bad key or an exhausted quota will not change on
+      // retry; fail now so the next status check shows it.
+      if (error instanceof ElevenLabsTtsError && error.permanent) {
+        return await releaseOrFailVoiceGenerationJob(
+          claimedJob,
+          "PROVIDER_REFUSED",
+          { permanent: true },
+        );
+      }
       return await releaseOrFailVoiceGenerationJob(
         claimedJob,
         "GENERATION_OR_STORAGE_FAILED",

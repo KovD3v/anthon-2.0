@@ -29,6 +29,35 @@ interface ElevenLabsSubscription {
   next_character_count_reset_unix: number;
 }
 
+// Flash produced 18 s of speech in about 0.8 s (whole file), so 20 s covers
+// several minutes of audio, far beyond any reply we voice. Queue workers and
+// channel webhooks stop at 60 s; this leaves room to store or send the audio,
+// or to fall back to text, before that.
+export const TTS_TIMEOUT_MS = 20_000;
+
+/**
+ * The provider answered with an error. `permanent` marks refusals that a
+ * retry cannot change (bad key, no quota, invalid request), so callers can
+ * stop instead of retrying.
+ */
+export class ElevenLabsTtsError extends Error {
+  readonly status: number;
+  readonly permanent: boolean;
+
+  constructor(status: number) {
+    super(`[ElevenLabs] TTS failed: ${status}`);
+    this.name = "ElevenLabsTtsError";
+    this.status = status;
+    this.permanent =
+      status >= 400 &&
+      status < 500 &&
+      status !== 408 &&
+      status !== 409 &&
+      status !== 425 &&
+      status !== 429;
+  }
+}
+
 interface GenerateVoiceResult {
   audioBuffer: Buffer;
   characterCount: number;
@@ -91,6 +120,8 @@ export async function generateVoice(
           use_speaker_boost: true,
         },
       }),
+      // The signal also bounds reading the audio body below.
+      signal: AbortSignal.timeout(TTS_TIMEOUT_MS),
     });
 
     if (!response.ok) {
@@ -103,7 +134,7 @@ export async function generateVoice(
           errorBody,
         },
       );
-      throw new Error(`[ElevenLabs] TTS failed: ${response.status}`);
+      throw new ElevenLabsTtsError(response.status);
     }
 
     const arrayBuffer = await response.arrayBuffer();

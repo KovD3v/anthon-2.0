@@ -1658,6 +1658,123 @@ describe("/api/webhooks/telegram", () => {
     );
   });
 
+  it("sends the text once when the Telegram voice upload times out", async () => {
+    process.env.TELEGRAM_SYNC_WEBHOOK = "true";
+    process.env.OPENROUTER_API_KEY = "sk-test";
+    process.env.TELEGRAM_BOT_TOKEN = "bot-token";
+
+    // sendVoice never answers until its timeout fires; every other call works.
+    const fetchMock = vi.fn((url: string, init: RequestInit) => {
+      if (!url.endsWith("/sendVoice")) {
+        return Promise.resolve(new Response("{}"));
+      }
+      return new Promise<Response>((_resolve, reject) => {
+        init.signal?.addEventListener("abort", () =>
+          reject(init.signal?.reason),
+        );
+      });
+    });
+    const timeoutSpy = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockImplementation(() => {
+        const controller = new AbortController();
+        queueMicrotask(() =>
+          controller.abort(new DOMException("timed out", "TimeoutError")),
+        );
+        return controller.signal;
+      });
+    vi.stubGlobal("fetch", fetchMock);
+
+    mocks.prismaMessageFindFirst.mockResolvedValue(null);
+    mocks.prismaChannelIdentityFindUnique.mockResolvedValue({
+      id: "ci_1",
+      userId: "user_1",
+      user: {
+        id: "user_1",
+        role: "USER",
+        isGuest: false,
+        subscription: {
+          status: "ACTIVE",
+          planId: "my-basic-plan",
+        },
+      },
+    });
+    mocks.checkRateLimit.mockResolvedValue({
+      allowed: true,
+      effectiveEntitlements: { modelTier: "STANDARD" },
+    });
+    mocks.prismaMessageCreate
+      .mockResolvedValueOnce({ id: "msg_in_1" })
+      .mockResolvedValueOnce({ id: "msg_out_1" });
+    mocks.prismaMessageFindUnique.mockResolvedValueOnce({
+      parts: [
+        { type: "text", text: "risposta vocale" },
+        {
+          type: "data-aiCapabilities",
+          data: { capabilities: ["memory"] },
+        },
+      ],
+    });
+    mocks.incrementUsage.mockResolvedValue(undefined);
+    mocks.extractAndSaveMemories.mockResolvedValue(undefined);
+    mocks.isElevenLabsConfigured.mockReturnValue(true);
+    mocks.shouldGenerateVoice.mockResolvedValue({
+      shouldGenerateVoice: true,
+      category: "VOICE_NATURAL",
+      capacityState: "GREEN",
+      reasonCode: "NATURAL_MOMENT",
+    });
+    mocks.getVoicePlanConfig.mockReturnValue({ enabled: true });
+    mocks.generateVoice.mockResolvedValue({
+      audioBuffer: Buffer.from("audio"),
+      characterCount: 21,
+      costUsd: 0.00105,
+    });
+    mocks.streamChat.mockImplementation(async ({ onFinish }) => {
+      await onFinish?.({
+        text: "risposta vocale",
+        metrics: {
+          model: "test-model",
+          inputTokens: 10,
+          outputTokens: 20,
+          reasoningTokens: 0,
+          reasoningContent: null,
+          toolCalls: [],
+          ragUsed: false,
+          ragChunksCount: 0,
+          costUsd: 0.001,
+          generationTimeMs: 42,
+          reasoningTimeMs: 0,
+        },
+      });
+      return {
+        textStream: (async function* () {
+          yield "risposta vocale";
+        })(),
+      };
+    });
+
+    const response = await POST(
+      new Request("http://localhost/api/webhooks/telegram", {
+        method: "POST",
+        body: JSON.stringify(buildTextUpdate("mandami un vocale")),
+        headers: { "x-telegram-bot-api-secret-token": "tg-secret" },
+      }),
+    );
+
+    expect(response.status).toBe(200);
+    const callsTo = (method: string) =>
+      fetchMock.mock.calls.filter(([url]) => url.endsWith(`/${method}`));
+    expect(callsTo("sendVoice")).toHaveLength(1);
+    expect(callsTo("sendMessage")).toHaveLength(1);
+    expect(String(callsTo("sendMessage")[0]?.[1]?.body)).toContain(
+      "risposta vocale",
+    );
+    expect(mocks.trackVoiceUsage).not.toHaveBeenCalled();
+    expect(mocks.generateVoice).toHaveBeenCalledTimes(1);
+    timeoutSpy.mockRestore();
+  });
+
   it("explains an explicit voice request blocked by provider capacity", async () => {
     process.env.TELEGRAM_SYNC_WEBHOOK = "true";
     process.env.OPENROUTER_API_KEY = "sk-test";

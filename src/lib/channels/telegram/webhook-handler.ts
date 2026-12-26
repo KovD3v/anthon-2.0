@@ -1065,6 +1065,9 @@ async function sendTelegramVoice(
   const res = await fetch(url, {
     method: "POST",
     body: formData,
+    // A few minutes of MP3 upload in well under 15 s; on timeout the caller
+    // sends the text answer instead of losing the reply at the 60 s limit.
+    signal: AbortSignal.timeout(15_000),
   });
 
   if (!res.ok) {

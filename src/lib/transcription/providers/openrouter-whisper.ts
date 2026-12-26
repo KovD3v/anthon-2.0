@@ -9,6 +9,10 @@ import type {
 export const OPENROUTER_WHISPER_TRANSCRIPTION_MODEL_ID =
   "openai/whisper-large-v3-turbo";
 
+// Whisper turbo transcribes minutes of speech in a few seconds; 20 s leaves
+// the Gemini fallback 20 s and the chat answer 20 s inside the 60 s limit.
+export const WHISPER_TIMEOUT_MS = 20_000;
+
 export const openRouterWhisperTranscriptionProvider: TranscriptionProvider = {
   name: "openrouter-whisper",
   async transcribe(input) {
@@ -50,6 +54,8 @@ export async function transcribeWithOpenRouterWhisper({
           format: getAudioFormat(mimeType),
         },
       }),
+      // Also bounds reading the response body.
+      signal: AbortSignal.timeout(WHISPER_TIMEOUT_MS),
     },
   ).catch(async (error: unknown) => {
     await recordAiOperationFailure(
