@@ -12,6 +12,7 @@ import { migrateGuestToUser } from "@/lib/guest-migration";
 import {
   createChat,
   createMessage,
+  createUser,
   resetIntegrationDb,
 } from "@/test/integration/factories";
 import { runAttachmentCleanup } from "./attachment-cleanup";
@@ -252,6 +253,15 @@ async function seed(now: Date) {
   mustDelete.push(await unlinked("wX1", "/uploads/wX1/g.jpg", ago(2)));
   mustDelete.push(await unlinked("pzzz", "/uploads/pzzz/h.jpg", ago(2)));
 
+  // An ordinary id (a cuid: no LIKE wildcard) whose only expired file is an
+  // unlinked upload. Only the URL-segment branch of discovery can find this
+  // owner, so dropping that branch makes the comparison below fail.
+  const ordinary = await createUser({ isGuest: true });
+  expect(ordinary.id).toMatch(/^[a-z0-9]+$/);
+  mustDelete.push(
+    await unlinked(ordinary.id, `/uploads/${ordinary.id}/i.jpg`, ago(2)),
+  );
+
   // A soft-deleted user is not visited today.
   await user("c_gone", { isGuest: true, email: null, deletedAt: now });
   mustKeep.push(await linked("c_gone", "c_gone", ago(400)));
@@ -275,19 +285,19 @@ describe("runAttachmentCleanup on a real database", () => {
 
   // On a quiet night seven owners still hold files older than the shortest
   // retention: one step at the default size, four at two owners per step.
+  // Both cases set every size, so a deployment's overrides cannot change the
+  // expected number of steps.
   it.each([
-    ["default batches", {}, 1],
+    ["default batches", { users: "25", attachments: "20", perRun: "100" }, 1],
     [
       "tiny batches that force every resume path",
       { users: "2", attachments: "1", perRun: "2" },
       4,
     ],
   ])("deletes exactly today's selection with %s", async (_, sizes, steps) => {
-    if ("users" in sizes) {
-      vi.stubEnv("ATTACHMENT_CLEANUP_USER_BATCH_SIZE", sizes.users);
-      vi.stubEnv("ATTACHMENT_CLEANUP_ATTACHMENT_BATCH_SIZE", sizes.attachments);
-      vi.stubEnv("ATTACHMENT_CLEANUP_MAX_ATTACHMENTS_PER_RUN", sizes.perRun);
-    }
+    vi.stubEnv("ATTACHMENT_CLEANUP_USER_BATCH_SIZE", sizes.users);
+    vi.stubEnv("ATTACHMENT_CLEANUP_ATTACHMENT_BATCH_SIZE", sizes.attachments);
+    vi.stubEnv("ATTACHMENT_CLEANUP_MAX_ATTACHMENTS_PER_RUN", sizes.perRun);
     const now = new Date(Math.floor(Date.now() / 1000) * 1000);
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(now);
@@ -308,5 +318,37 @@ describe("runAttachmentCleanup on a real database", () => {
     const second = await runNight();
     expect(second.deleted).toEqual([]);
     expect(second.invocations).toBe(steps);
+  });
+  it("keeps the file of an owner who buys PRO while an earlier owner's files are deleted", async () => {
+    vi.stubEnv("ATTACHMENT_CLEANUP_USER_BATCH_SIZE", "2");
+    vi.stubEnv("ATTACHMENT_CLEANUP_ATTACHMENT_BATCH_SIZE", "20");
+    vi.stubEnv("ATTACHMENT_CLEANUP_MAX_ATTACHMENTS_PER_RUN", "100");
+    const now = new Date(Math.floor(Date.now() / 1000) * 1000);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(now);
+    const tenDaysAgo = new Date(now.getTime() - 10 * DAY);
+    // Registered without paid access: seven days. B sits between A and C
+    // with nothing, so main read C on a later page; this branch must too.
+    await user("race-a");
+    await user("race-b");
+    await user("race-c");
+    const aFile = await linked("race-a", "race-a", tenDaysAgo);
+    const cFile = await linked("race-c", "race-c", tenDaysAgo);
+    const aUrl = (
+      await prisma.attachment.findUniqueOrThrow({ where: { id: aFile } })
+    ).blobUrl;
+    blob.del.mockImplementation(async (url: string) => {
+      if (url !== aUrl) return;
+      await prisma.subscription.create({
+        data: { userId: "race-c", status: "ACTIVE", planId: "pro" },
+      });
+    });
+
+    const night = await runNight();
+
+    expect(night.deleted).toEqual([aFile]);
+    await expect(
+      prisma.attachment.findUnique({ where: { id: cFile } }),
+    ).resolves.not.toBeNull();
   });
 });

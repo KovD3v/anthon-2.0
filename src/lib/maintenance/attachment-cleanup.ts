@@ -292,51 +292,49 @@ export async function runAttachmentCleanup(input?: {
   const owners = hasMoreOwnerPage
     ? ownerPage.slice(0, config.userBatchSize)
     : ownerPage;
-  const holdersByOwner = new Map(
-    owners.map((owner) => [owner.owner, owner.holders]),
-  );
-  // The soft-delete extension hides soft-deleted users here, as it hid them
-  // from the full user walk before.
-  const users =
-    owners.length === 0
-      ? []
-      : await prisma.user.findMany({
-          where: { id: { in: owners.map((owner) => owner.owner) } },
-          orderBy: { id: "asc" },
-          select: {
-            id: true,
-            role: true,
-            isGuest: true,
-            subscription: {
-              select: {
-                status: true,
-                planId: true,
-              },
-            },
-          },
-        });
   let pagination: AttachmentCleanupPagination = {
     hasMore: hasMoreOwnerPage,
-    // The cursor follows the discovered owners, not the loaded users, so an
-    // owner deleted in between cannot stall the sweep.
+    // The cursor follows the discovered owners, so an owner deleted in
+    // between cannot stall the sweep.
     nextCursor: hasMoreOwnerPage ? (owners.at(-1)?.owner ?? null) : null,
     resumeCurrentUser: false,
   };
 
-  stats.scannedUsers = users.length;
-
-  for (const user of users) {
+  for (const { owner, holders } of owners) {
     const remainingAttachmentBudget =
       config.maxAttachmentsPerRun - stats.scannedAttachments;
 
     if (remainingAttachmentBudget <= 0) {
       pagination = {
         hasMore: true,
-        nextCursor: user.id,
+        nextCursor: owner,
         resumeCurrentUser: true,
       };
       break;
     }
+
+    // Read the plan inputs again right before this owner's files are
+    // selected and deleted: earlier owners' deletions can take seconds, and a
+    // plan bought or an account removed in the meantime must be honoured.
+    // The soft-delete extension hides a soft-deleted owner, as the full user
+    // walk did before. The organization contract is read live inside
+    // getRetentionParams.
+    const user = await prisma.user.findFirst({
+      where: { id: owner },
+      select: {
+        id: true,
+        role: true,
+        isGuest: true,
+        subscription: {
+          select: {
+            status: true,
+            planId: true,
+          },
+        },
+      },
+    });
+    if (!user) continue;
+    stats.scannedUsers += 1;
 
     const { retentionDays } = await getRetentionParams(user);
     if (retentionDays < MIN_ATTACHMENT_RETENTION_DAYS) {
@@ -356,7 +354,7 @@ export async function runAttachmentCleanup(input?: {
         createdAt: { lt: cutoffDate },
         // Indexed narrowing only: the ownership rule below is unchanged, so
         // this can remove rows but never add one.
-        userId: { in: holdersByOwner.get(user.id) ?? [] },
+        userId: { in: holders },
         ...(user.id === cursor && attachmentCursor
           ? { id: { gt: attachmentCursor } }
           : {}),

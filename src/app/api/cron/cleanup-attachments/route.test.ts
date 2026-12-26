@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => {
     del: vi.fn(),
     deletePrivateVoiceBlob: vi.fn(),
     isPrivateVoiceBlobUrl: vi.fn(),
-    userFindMany: vi.fn(),
+    userFindFirst: vi.fn(),
     queryRaw: vi.fn(),
     attachmentFindMany: vi.fn(),
     attachmentDelete: vi.fn(),
@@ -37,7 +37,7 @@ vi.mock("@/lib/db", () => ({
   prisma: {
     $queryRaw: mocks.queryRaw,
     user: {
-      findMany: mocks.userFindMany,
+      findFirst: mocks.userFindFirst,
     },
     attachment: {
       findMany: mocks.attachmentFindMany,
@@ -85,9 +85,9 @@ function setUsers(users: Array<{ id: string; [field: string]: unknown }>) {
   mocks.queryRaw.mockResolvedValue(
     users.map((user) => ({ owner: user.id, holders: [user.id] })),
   );
-  mocks.userFindMany.mockImplementation(
-    async (args: { where: { id: { in: string[] } } }) =>
-      users.filter((user) => args.where.id.in.includes(user.id)),
+  mocks.userFindFirst.mockImplementation(
+    async (args: { where: { id: string } }) =>
+      users.find((user) => user.id === args.where.id) ?? null,
   );
 }
 
@@ -118,7 +118,7 @@ describe("/api/cron/cleanup-attachments", () => {
     mocks.del.mockReset();
     mocks.deletePrivateVoiceBlob.mockReset();
     mocks.isPrivateVoiceBlobUrl.mockReset().mockReturnValue(false);
-    mocks.userFindMany.mockReset();
+    mocks.userFindFirst.mockReset();
     mocks.queryRaw.mockReset();
     mocks.attachmentFindMany.mockReset();
     mocks.attachmentDelete.mockReset();
@@ -159,7 +159,7 @@ describe("/api/cron/cleanup-attachments", () => {
 
     expect(response.status).toBe(401);
     await expect(response.json()).resolves.toEqual({ error: "Unauthorized" });
-    expect(mocks.userFindMany).not.toHaveBeenCalled();
+    expect(mocks.userFindFirst).not.toHaveBeenCalled();
   });
 
   it("cleans up an ordered, bounded attachment page and reports stats", async () => {
@@ -172,9 +172,12 @@ describe("/api/cron/cleanup-attachments", () => {
       cursorValues: [],
       take: 26,
     });
-    expect(mocks.userFindMany).toHaveBeenCalledWith({
-      where: { id: { in: ["user-1", "user-2"] } },
-      orderBy: { id: "asc" },
+    expect(mocks.userFindFirst).toHaveBeenNthCalledWith(1, {
+      where: { id: "user-1" },
+      select: userSelect,
+    });
+    expect(mocks.userFindFirst).toHaveBeenNthCalledWith(2, {
+      where: { id: "user-2" },
       select: userSelect,
     });
     expect(mocks.attachmentFindMany).toHaveBeenNthCalledWith(1, {
@@ -312,9 +315,10 @@ describe("/api/cron/cleanup-attachments", () => {
       cursorValues: ["user-0"],
       take: 3,
     });
-    expect(mocks.userFindMany).toHaveBeenCalledWith({
-      where: { id: { in: ["user-1", "user-2"] } },
-      orderBy: { id: "asc" },
+    // The budget runs out on user-1, so user-2 is not even read.
+    expect(mocks.userFindFirst).toHaveBeenCalledTimes(1);
+    expect(mocks.userFindFirst).toHaveBeenCalledWith({
+      where: { id: "user-1" },
       select: userSelect,
     });
     expect(mocks.attachmentFindMany).toHaveBeenCalledTimes(1);
@@ -337,7 +341,8 @@ describe("/api/cron/cleanup-attachments", () => {
       success: true,
       message: "Attachment cleanup complete",
       stats: {
-        scannedUsers: 2,
+        // Only owners whose plan was read count; user-2 waits for the next run.
+        scannedUsers: 1,
         processedUsers: 1,
         scannedAttachments: 3,
         deletedAttachments: 3,

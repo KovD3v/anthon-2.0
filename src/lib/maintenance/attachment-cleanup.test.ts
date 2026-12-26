@@ -24,7 +24,10 @@ type FakeUser = {
   role: string;
   isGuest: boolean;
   deletedAt: Date | null;
+  /** Retention of the user's own plan inputs (role, guest flag, subscription). */
   retentionDays: number;
+  /** Retention granted by an active organization contract, read live. */
+  orgRetentionDays?: number;
 };
 type FakeMessage = { id: string; userId: string };
 type FakeAttachment = {
@@ -48,6 +51,7 @@ const mocks = vi.hoisted(() => {
     del: vi.fn(),
     queryRaw: vi.fn(),
     userFindMany: vi.fn(),
+    userFindFirst: vi.fn(),
     attachmentFindMany: vi.fn(),
     attachmentDelete: vi.fn(),
     getRetentionParams: vi.fn(),
@@ -74,7 +78,7 @@ vi.mock("@/lib/maintenance/retention-policy", async (importActual) => {
 vi.mock("@/lib/db", () => ({
   prisma: {
     $queryRaw: mocks.queryRaw,
-    user: { findMany: mocks.userFindMany },
+    user: { findMany: mocks.userFindMany, findFirst: mocks.userFindFirst },
     attachment: {
       findMany: mocks.attachmentFindMany,
       delete: mocks.attachmentDelete,
@@ -123,6 +127,11 @@ function owns(userId: string, attachment: FakeAttachment): boolean {
   );
 }
 
+/** What the real retention policy returns: the longer of plan and contract. */
+function effectiveDays(user: FakeUser) {
+  return Math.max(user.retentionDays, user.orgRetentionDays ?? 0);
+}
+
 function cutoffFor(now: Date, days: number) {
   const cutoff = new Date(now);
   cutoff.setDate(cutoff.getDate() - days);
@@ -149,7 +158,7 @@ function expectedDeletedIds(
         (user) =>
           user.deletedAt === null &&
           visits(user.id) &&
-          attachment.createdAt < cutoffFor(now, user.retentionDays) &&
+          attachment.createdAt < cutoffFor(now, effectiveDays(user)) &&
           owns(user.id, attachment),
       ),
     )
@@ -194,12 +203,17 @@ function matchesAttachment(attachment: FakeAttachment, where: Where) {
   });
 }
 
+/**
+ * A copy of the user's plan inputs at read time. The plan's retention rides
+ * in `planId`, so a later change to the stored user does not reach a copy
+ * that was read before it, as with a real row.
+ */
 function selectUser(user: FakeUser) {
   return {
     id: user.id,
     role: user.role,
     isGuest: user.isGuest,
-    subscription: null,
+    subscription: { status: "ACTIVE", planId: `days:${user.retentionDays}` },
   };
 }
 
@@ -217,6 +231,16 @@ function installFakeDatabase() {
       rows = [...rows].sort((a, b) => (a.id < b.id ? -1 : 1));
       if (args.take !== undefined) rows = rows.slice(0, args.take);
       return rows.map(selectUser);
+    },
+  );
+  mocks.userFindFirst.mockImplementation(
+    async (args: { where: { id: string } }) => {
+      // The soft-delete extension adds `deletedAt: null` to findFirst too.
+      const user = db.users.find(
+        (candidate) =>
+          candidate.id === args.where.id && candidate.deletedAt === null,
+      );
+      return user ? selectUser(user) : null;
     },
   );
   mocks.attachmentFindMany.mockImplementation(
@@ -270,11 +294,18 @@ function installFakeDatabase() {
         .map(([owner, set]) => ({ owner, holders: [...set].sort() }));
     },
   );
-  mocks.getRetentionParams.mockImplementation(async (user: { id: string }) => {
-    const found = db.users.find((candidate) => candidate.id === user.id);
-    if (!found) throw new Error(`unknown user ${user.id}`);
-    return { retentionDays: found.retentionDays };
-  });
+  // Like the real policy: the plan comes from the user object passed in, the
+  // organization contract from a live read.
+  mocks.getRetentionParams.mockImplementation(
+    async (user: { id: string; subscription: { planId: string } | null }) => {
+      const planDays = Number(user.subscription?.planId.slice("days:".length));
+      if (!Number.isFinite(planDays)) throw new Error(`no plan for ${user.id}`);
+      const stored = db.users.find((candidate) => candidate.id === user.id);
+      return {
+        retentionDays: Math.max(planDays, stored?.orgRetentionDays ?? 0),
+      };
+    },
+  );
   mocks.del.mockResolvedValue(undefined);
 }
 
@@ -582,9 +613,13 @@ describe("maintenance/attachment-cleanup equivalence", () => {
     expect(queriedUsers).not.toContain("u_none");
     expect(queriedUsers.some((id) => id.startsWith("u_idle_"))).toBe(false);
     expect(invocations).toBe(1);
-    for (const [args] of mocks.userFindMany.mock.calls) {
-      expect((args as { where: Where }).where.id?.in).toBeDefined();
-    }
+    // No walk over every user: each discovered owner is read on its own.
+    expect(mocks.userFindMany).not.toHaveBeenCalled();
+    const readUsers = mocks.userFindFirst.mock.calls.map(
+      ([args]) => (args as { where: { id: string } }).where.id,
+    );
+    expect(readUsers).not.toContain("u_none");
+    expect(readUsers.some((id) => id.startsWith("u_idle_"))).toBe(false);
   });
 
   it("narrows each user query to the holders without changing the ownership rule", async () => {
@@ -660,6 +695,96 @@ describe("maintenance/attachment-cleanup equivalence", () => {
 
     const union = [...new Set([...first.deleted, ...second.deleted])].sort();
     expect(union).toEqual(expected);
+  });
+
+  describe("plan changes during the run", () => {
+    const tenDaysAgo = () => new Date(NOW.getTime() - 10 * DAY);
+
+    /** A and C hold ten-day-old files; B sits between them with none. */
+    function seedTwoOwners() {
+      setBatchSizes({ users: 2 });
+      addUser("a_owner", RETENTION.NO_ACCESS, { isGuest: false });
+      addUser("b_idle", RETENTION.NO_ACCESS, { isGuest: false });
+      addUser("c_owner", RETENTION.NO_ACCESS, { isGuest: false });
+      const aFile = addAttachment({
+        holder: "a_owner",
+        messageOwner: "a_owner",
+        createdAt: tenDaysAgo(),
+      });
+      const cFile = addAttachment({
+        holder: "c_owner",
+        messageOwner: "c_owner",
+        createdAt: tenDaysAgo(),
+      });
+      const aUrl = mustFind(db.attachments, (row) => row.id === aFile).blobUrl;
+      return { aFile, cFile, aUrl };
+    }
+
+    /** Applies `change` while A's file is being deleted from the Blob store. */
+    function duringDeletionOf(url: string, change: () => void) {
+      mocks.del.mockImplementation(async (deletedUrl: string) => {
+        if (deletedUrl === url) change();
+      });
+    }
+
+    it("keeps the file of an owner who upgrades to PRO while an earlier owner's files are deleted", async () => {
+      const { aFile, aUrl } = seedTwoOwners();
+      duringDeletionOf(aUrl, () => {
+        mustFind(db.users, (user) => user.id === "c_owner").retentionDays =
+          RETENTION.PRO;
+      });
+
+      const { deleted } = await runNight();
+
+      expect(deleted).toEqual([aFile]);
+    });
+
+    it("keeps the file of an owner soft-deleted while an earlier owner's files are deleted", async () => {
+      const { aFile, aUrl } = seedTwoOwners();
+      duringDeletionOf(aUrl, () => {
+        mustFind(db.users, (user) => user.id === "c_owner").deletedAt = NOW;
+      });
+
+      const { deleted } = await runNight();
+
+      expect(deleted).toEqual([aFile]);
+    });
+
+    it("keeps the file of an owner whose organization contract starts while an earlier owner's files are deleted", async () => {
+      const { aFile, aUrl } = seedTwoOwners();
+      duringDeletionOf(aUrl, () => {
+        mustFind(db.users, (user) => user.id === "c_owner").orgRetentionDays =
+          RETENTION.PRO;
+      });
+
+      const { deleted } = await runNight();
+
+      expect(deleted).toEqual([aFile]);
+    });
+
+    it("reads the plan again for every batch of the same owner", async () => {
+      setBatchSizes({ users: 2, attachments: 1, perRun: 1 });
+      addUser("a_owner", RETENTION.NO_ACCESS, { isGuest: false });
+      const files = [1, 2, 3].map(() =>
+        addAttachment({
+          holder: "a_owner",
+          messageOwner: "a_owner",
+          createdAt: tenDaysAgo(),
+        }),
+      );
+      const firstUrl = mustFind(
+        db.attachments,
+        (row) => row.id === files[0],
+      ).blobUrl;
+      duringDeletionOf(firstUrl, () => {
+        mustFind(db.users, (user) => user.id === "a_owner").retentionDays =
+          RETENTION.PRO;
+      });
+
+      const { deleted } = await runNight();
+
+      expect(deleted).toEqual([files[0]]);
+    });
   });
 
   it("stops before deleting if a retention is shorter than discovery covers", async () => {
