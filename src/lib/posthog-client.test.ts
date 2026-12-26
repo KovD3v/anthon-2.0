@@ -32,6 +32,7 @@ describe("posthog client loading", () => {
       api_host: "https://test.posthog.local",
       capture_exceptions: true,
       defaults: "2025-11-30",
+      disable_session_recording: true,
     });
   });
 
