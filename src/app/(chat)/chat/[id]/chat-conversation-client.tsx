@@ -40,6 +40,11 @@ import {
   createClientTraceCollector,
   submitClientTrace,
 } from "@/lib/response-profiler/client-trace";
+import {
+  applyVoiceStatus,
+  pendingVoiceIds,
+  watchVoiceStatus,
+} from "@/lib/voice/status-poll";
 import type { AttachmentData, ChatData } from "@/types/chat";
 import { ChatHeader } from "../../../(chat)/components/ChatHeader";
 import { ChatInput } from "../../../(chat)/components/ChatInput";
@@ -59,8 +64,6 @@ import { MessageNotSentError } from "./chat-session";
 import { useChatSession } from "./use-chat-session";
 
 const DELETE_UNDO_MS = 5_000;
-const VOICE_GENERATION_POLL_INITIAL_DELAY_MS = 750;
-const VOICE_GENERATION_POLL_MAX_ATTEMPTS = 30;
 
 function createWebClientMessageId() {
   return `web-${crypto.randomUUID()}`;
@@ -144,7 +147,6 @@ export function ChatConversationClient({
   const chatErrorRecoveryKeyRef = useRef<string | null>(null);
   const submitInFlightRef = useRef(false);
   const pendingInitialMessageSubmittedRef = useRef(false);
-  const voiceGenerationPollAttemptsRef = useRef(0);
   const routineAttemptActionIdsRef = useRef(new Map<string, string>());
   const pendingRoutineAdaptationRef = useRef<{
     routineId: string;
@@ -1043,55 +1045,28 @@ export function ChatConversationClient({
   }, [chatId, pendingMemoryIds, setMessages]);
 
   // Voice jobs are durable and eventually attach their file to the existing
-  // assistant message. Poll only while one is unresolved so reconnects receive
-  // the final attachment without holding the chat stream open indefinitely.
+  // assistant message. Watch only the pending replies through the small
+  // status route, and patch only their voice state: a full refresh here would
+  // drop loaded history and could overwrite a reply that is streaming.
+  const pendingVoiceMessageIds = hasUnresolvedVoiceGeneration
+    ? pendingVoiceIds(chatData.messages)
+    : "";
   useEffect(() => {
-    if (!hasUnresolvedVoiceGeneration) {
-      voiceGenerationPollAttemptsRef.current = 0;
-      return;
-    }
-
-    let cancelled = false;
-    let timeoutId: number | undefined;
-
-    const poll = async () => {
-      const refreshedMessages = await refreshChatData();
-      if (cancelled) return;
-
-      if (refreshedMessages) {
-        setMessages(refreshedMessages);
-      }
-
-      voiceGenerationPollAttemptsRef.current += 1;
-      // A failed or misconfigured queue must not leave a mounted chat making
-      // requests forever. A later navigation or refresh starts a fresh,
-      // bounded observation window for the durable job.
-      if (
-        voiceGenerationPollAttemptsRef.current >=
-        VOICE_GENERATION_POLL_MAX_ATTEMPTS
-      ) {
-        return;
-      }
-
-      const backoffMultiplier = Math.floor(
-        voiceGenerationPollAttemptsRef.current / 4,
-      );
-      const delay = Math.min(
-        4_000,
-        VOICE_GENERATION_POLL_INITIAL_DELAY_MS * 2 ** backoffMultiplier,
-      );
-      timeoutId = window.setTimeout(poll, delay);
-    };
-
-    timeoutId = window.setTimeout(poll, VOICE_GENERATION_POLL_INITIAL_DELAY_MS);
-
-    return () => {
-      cancelled = true;
-      if (timeoutId) {
-        window.clearTimeout(timeoutId);
-      }
-    };
-  }, [hasUnresolvedVoiceGeneration, refreshChatData, setMessages]);
+    if (!pendingVoiceMessageIds) return;
+    return watchVoiceStatus({
+      chatId,
+      ids: pendingVoiceMessageIds,
+      onUpdate: (updates) => {
+        setChatData((current) => {
+          const messages = applyVoiceStatus(current.messages, updates);
+          return messages === current.messages
+            ? current
+            : { ...current, messages };
+        });
+        setMessages((current) => applyVoiceStatus(current, updates));
+      },
+    });
+  }, [chatId, pendingVoiceMessageIds, setMessages]);
 
   useEffect(() => () => inputWarmup.dispose(), [inputWarmup]);
 
