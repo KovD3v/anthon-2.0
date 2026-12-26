@@ -32,23 +32,31 @@ const toolExecutionOptions: ToolExecutionOptions<Record<string, unknown>> = {
   context: {},
 };
 
-async function executeSearch(tools: TinyfishTools, input: TinyfishSearchInput) {
+async function executeSearch(
+  tools: TinyfishTools,
+  input: TinyfishSearchInput,
+  abortSignal?: AbortSignal,
+) {
   const execute = tools.tinyfishSearch.execute;
   if (!execute) {
     throw new Error("tinyfishSearch execute is missing");
   }
-  return await execute(input, toolExecutionOptions);
+  return await execute(input, { ...toolExecutionOptions, abortSignal });
 }
 
 async function executeFetch(
   tools: TinyfishTools,
   input: TinyfishFetchTestInput,
+  abortSignal?: AbortSignal,
 ) {
   const execute = tools.tinyfishFetch.execute;
   if (!execute) {
     throw new Error("tinyfishFetch execute is missing");
   }
-  return await execute(input as TinyfishFetchInput, toolExecutionOptions);
+  return await execute(input as TinyfishFetchInput, {
+    ...toolExecutionOptions,
+    abortSignal,
+  });
 }
 
 describe("ai/tools/tinyfish", () => {
@@ -475,4 +483,32 @@ describe("ai/tools/tinyfish", () => {
       ],
     });
   });
+
+  it.each(["search", "fetch"])(
+    "ends a %s at once when the turn is stopped",
+    async (kind) => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          (_url: unknown, init: RequestInit) =>
+            new Promise((_resolve, reject) => {
+              init.signal?.addEventListener("abort", () =>
+                reject(init.signal?.reason),
+              );
+            }),
+        ),
+      );
+      const { createTinyfishTools } = await import("./tinyfish");
+      const tools = createTinyfishTools();
+      const turn = new AbortController();
+      const result =
+        kind === "search"
+          ? executeSearch(tools, { query: "monza" }, turn.signal)
+          : executeFetch(tools, { urls: ["https://example.com"] }, turn.signal);
+
+      turn.abort();
+
+      await expect(result).resolves.toMatchObject({ results: [] });
+    },
+  );
 });

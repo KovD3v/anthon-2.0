@@ -3,7 +3,14 @@
 import { AnimatePresence, m, useReducedMotion } from "framer-motion";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { useConfirm } from "@/hooks/use-confirm";
@@ -25,6 +32,11 @@ import {
   saveRoutineOutcome,
   saveRoutineProposal,
 } from "@/lib/coaching/routine-client";
+import {
+  isLostConnectionError,
+  LOST_ANSWER_WAIT_MS,
+  waitForSavedAnswer,
+} from "@/lib/lost-answer";
 import type {
   AnthonUIMessage,
   ModelComparisonSlot,
@@ -40,7 +52,7 @@ import {
   createClientTraceCollector,
   submitClientTrace,
 } from "@/lib/response-profiler/client-trace";
-import type { AttachmentData, ChatData } from "@/types/chat";
+import type { AttachmentData, ChatData, Usage } from "@/types/chat";
 import { ChatHeader } from "../../../(chat)/components/ChatHeader";
 import { ChatInput } from "../../../(chat)/components/ChatInput";
 import { DeferredConfirmDialog } from "../../../(chat)/components/deferred-dialogs";
@@ -80,6 +92,20 @@ function isExpectedChatRejection(error: Error, isGuest: boolean) {
   } catch {
     return false;
   }
+}
+
+/**
+ * Keeps one function across renders that always runs the latest `run`, so the
+ * memoized message list does not draw every row again on each key press.
+ */
+function useLatestCallback<Args extends unknown[], Result>(
+  run: (...args: Args) => Result,
+) {
+  const latestRef = useRef(run);
+  useLayoutEffect(() => {
+    latestRef.current = run;
+  });
+  return useCallback((...args: Args) => latestRef.current(...args), []);
 }
 
 export function ChatConversationClient({
@@ -134,6 +160,9 @@ export function ChatConversationClient({
   const [isAssistantReasoning, setIsAssistantReasoning] = useState(false);
   const [isRegenerating, setIsRegenerating] = useState(false);
   const [isRecoveringChatError, setIsRecoveringChatError] = useState(false);
+  /** The lost-connection error whose answer the server does not have. */
+  const [lostAnswerGivenUpFor, setLostAnswerGivenUpFor] =
+    useState<Error | null>(null);
   const [hasInitialized, setHasInitialized] = useState(false);
   const [comparisonDeltas, setComparisonDeltas] = useState<
     Record<string, Partial<Record<ModelComparisonSlot, string>>>
@@ -142,6 +171,14 @@ export function ChatConversationClient({
     useConfirm();
 
   const chatErrorRecoveryKeyRef = useRef<string | null>(null);
+  const turnStartedAtRef = useRef(0);
+  const lostTurnRef = useRef<{
+    error: Error;
+    clientMessageId: string | undefined;
+    responseStarted: boolean;
+    isNewMessage: boolean;
+  } | null>(null);
+  const stopAwaitingLostAnswerRef = useRef<(() => void) | null>(null);
   const submitInFlightRef = useRef(false);
   const pendingInitialMessageSubmittedRef = useRef(false);
   const voiceGenerationPollAttemptsRef = useRef(0);
@@ -260,54 +297,46 @@ export function ChatConversationClient({
       : null;
 
   // Initial messages from server data
-  const initialMessages = convertToUIMessages(chatData.messages);
+  const initialMessages = useMemo(
+    () => convertToUIMessages(chatData.messages),
+    [chatData.messages],
+  );
   const persistedMessageIds = useMemo(
     () => new Set(chatData.messages.map((message) => message.id)),
     [chatData.messages],
   );
 
-  /** Downloads started, and the newest one shown in `chatData`. */
-  const downloadCountRef = useRef(0);
-  const shownDownloadRef = useRef(0);
-  /**
-   * Counts sends, finished answers and local edits of the list. A download
-   * started before one of them must not replace the messages on screen.
-   */
-  const localMessagesEpochRef = useRef(0);
-  const shownMessagesEpochRef = useRef(0);
-  const isAnswerInFlightRef = useRef(false);
+  const latestReadRef = useRef<Promise<ChatUIMessage[] | null> | null>(null);
+  const refreshChatData = useCallback(() => {
+    const startRead = () => {
+      const read: Promise<ChatUIMessage[] | null> = load();
+      latestReadRef.current = read;
+      return read;
 
-  const downloadChatData = useCallback(async () => {
-    const download = ++downloadCountRef.current;
-    const epoch = localMessagesEpochRef.current;
-    try {
-      const response = await fetch(`${apiBase}/chats/${chatId}`);
-      if (response.ok) {
-        const [data] = (await Promise.all([
-          response.json(),
-          whenMessagesCanRender(),
-        ])) as [ChatData, unknown];
-        if (download > shownDownloadRef.current) {
-          shownDownloadRef.current = download;
-          setChatData(data);
+      async function load() {
+        try {
+          const response = await fetch(`${apiBase}/chats/${chatId}`);
+          if (response.ok) {
+            const [data] = await Promise.all([
+              response.json(),
+              whenMessagesCanRender(),
+            ]);
+            // A slow read lacks what a later one has seen, such as the next
+            // turn. When the later one failed, only a new read can tell.
+            if (latestReadRef.current !== read) {
+              return (await latestReadRef.current) ?? startRead();
+            }
+            setChatData(data);
+            return convertToUIMessages(data.messages);
+          }
+        } catch (err) {
+          reportClientError(err, { source: "chat.refresh_data" });
         }
-        return {
-          data,
-          messages: convertToUIMessages(data.messages),
-          canShow: () =>
-            epoch === localMessagesEpochRef.current &&
-            !isAnswerInFlightRef.current,
-        };
+        return null;
       }
-    } catch (err) {
-      reportClientError(err, { source: "chat.refresh_data" });
-    }
-    return null;
+    };
+    return startRead();
   }, [apiBase, chatId]);
-  const refreshChatData = useCallback(
-    async () => (await downloadChatData())?.messages ?? null,
-    [downloadChatData],
-  );
 
   async function loadMoreMessages() {
     if (
@@ -434,7 +463,7 @@ export function ChatConversationClient({
 
   const {
     messages: streamingMessages,
-    sendMessage: sendSessionMessage,
+    sendMessage,
     status,
     error: chatError,
     setMessages,
@@ -473,6 +502,7 @@ export function ChatConversationClient({
       }));
     },
     onFinish: () => {
+      inputWarmup.markActive();
       setIsAssistantReasoning(false);
       const completedClientMessageId = activeClientTraceIdRef.current;
       const completedCollector = completedClientMessageId
@@ -488,17 +518,15 @@ export function ChatConversationClient({
       // The streamed response is already visible. Reconcile persisted chat
       // data in the background so a slow refresh does not extend the loading
       // state or block the next interaction.
-      localMessagesEpochRef.current += 1;
-      void downloadChatData().then((download) => {
-        if (!download) {
+      void refreshChatData().then((newMessages) => {
+        if (!newMessages) {
           if (completedClientMessageId) {
             releaseClientTrace(completedClientMessageId, { abandon: true });
           }
           return;
         }
 
-        const newMessages = download.messages;
-        showDownloadedMessages(download);
+        setMessages(newMessages);
         if (resent) giveBackIfLost(resent, newMessages);
         if (completedClientMessageId && completedCollector) {
           const persistedAssistant = newMessages.find(
@@ -510,21 +538,18 @@ export function ChatConversationClient({
             completedCollector.markPersistedMessageResolved();
             // Only a viewer of the expanded diagnostics, whose messages carry
             // the server trace, sees the stored trace after a new download.
-            // A new chat may also get its generated title after the answer.
-            const needsLaterData =
-              download.data.title === "Nuova Chat" ||
-              download.data.messages.some(
-                (message) =>
-                  message.id === persistedAssistant.id &&
-                  message.usage?.serverTrace,
-              );
+            const { annotations } = persistedAssistant as {
+              annotations?: Usage[];
+            };
+            const showsTraces = Boolean(annotations?.[0]?.serverTrace);
             void submitClientTrace({
               chatId,
               collector: completedCollector,
             })
               .then(async (result) => {
-                if (result !== "stored" || !needsLaterData) return;
-                showDownloadedMessages(await downloadChatData());
+                if (result !== "stored" || !showsTraces) return;
+                const reconciledMessages = await refreshChatData();
+                if (reconciledMessages) setMessages(reconciledMessages);
               })
               .finally(() => releaseClientTrace(completedClientMessageId));
           } else {
@@ -532,16 +557,18 @@ export function ChatConversationClient({
           }
         }
         if (submittedAdaptation) {
-          const sourceMessage = [...newMessages]
-            .reverse()
-            .find(
-              (message) =>
-                message.role === "assistant" &&
-                !submittedAdaptation.assistantMessageIds.has(message.id) &&
-                message.parts.some(
-                  (part) => part.type === "data-coachingRoutine",
-                ),
-            );
+          const sourceMessage = [...newMessages].reverse().find(
+            (message) =>
+              message.role === "assistant" &&
+              !submittedAdaptation.assistantMessageIds.has(message.id) &&
+              // The read can also hold the answer to a later message.
+              (!completedClientMessageId ||
+                !message.sourceClientMessageId ||
+                message.sourceClientMessageId === completedClientMessageId) &&
+              message.parts.some(
+                (part) => part.type === "data-coachingRoutine",
+              ),
+          );
           pendingRoutineAdaptationRef.current = sourceMessage
             ? {
                 routineId: submittedAdaptation.routineId,
@@ -552,7 +579,6 @@ export function ChatConversationClient({
       });
     },
     onError: (error) => {
-      localMessagesEpochRef.current += 1;
       if (resentMessageRef.current) resentMessageRef.current.error = error;
       setIsAssistantReasoning(false);
       const clientMessageId = activeClientTraceIdRef.current;
@@ -564,36 +590,6 @@ export function ChatConversationClient({
       setIsResponseSettling(false);
     },
   });
-
-  const sendMessage = useCallback(
-    async (message: Parameters<typeof sendSessionMessage>[0]) => {
-      localMessagesEpochRef.current += 1;
-      isAnswerInFlightRef.current = true;
-      try {
-        return await sendSessionMessage(message);
-      } finally {
-        isAnswerInFlightRef.current = false;
-      }
-    },
-    [sendSessionMessage],
-  );
-  /** Changes the list on screen; a download started before then is older. */
-  const setLocalMessages = useCallback(
-    (messages: ChatUIMessage[]) => {
-      localMessagesEpochRef.current += 1;
-      setMessages(messages);
-    },
-    [setMessages],
-  );
-  const showDownloadedMessages = useCallback(
-    (download: Awaited<ReturnType<typeof downloadChatData>>) => {
-      if (!download?.canShow()) return false;
-      shownMessagesEpochRef.current = localMessagesEpochRef.current;
-      setMessages(download.messages);
-      return true;
-    },
-    [setMessages],
-  );
 
   useEffect(() => {
     const clientMessageId = activeClientTraceIdRef.current;
@@ -650,28 +646,7 @@ export function ChatConversationClient({
   useEffect(() => {
     if (!pendingHydrationMessageSyncRef.current) return;
     pendingHydrationMessageSyncRef.current = false;
-    const synced = convertToUIMessages(chatData.messages);
-    if (
-      !isAnswerInFlightRef.current &&
-      shownMessagesEpochRef.current === localMessagesEpochRef.current
-    ) {
-      setMessages(synced);
-      return;
-    }
-    // The screen has newer messages than this chat data: add only the older
-    // ones it brought, such as a hydrated routine source.
-    setMessages((current) => {
-      const currentIds = new Set(current.map(({ id }) => id));
-      const firstShown = synced.findIndex(({ id }) => currentIds.has(id));
-      return firstShown > 0
-        ? [
-            ...synced
-              .slice(0, firstShown)
-              .filter(({ id }) => !currentIds.has(id)),
-            ...current,
-          ]
-        : current;
-    });
+    setMessages(convertToUIMessages(chatData.messages));
   }, [chatData.messages, setMessages]);
 
   useEffect(() => {
@@ -852,10 +827,12 @@ export function ChatConversationClient({
   );
 
   const handleModelComparisonResolved = useCallback(async () => {
-    if (showDownloadedMessages(await downloadChatData())) {
+    const newMessages = await refreshChatData();
+    if (newMessages) {
+      setMessages(newMessages);
       setComparisonDeltas({});
     }
-  }, [downloadChatData, showDownloadedMessages]);
+  }, [refreshChatData, setMessages]);
 
   const loadRoutineChatData = useCallback(async () => {
     try {
@@ -1183,6 +1160,13 @@ export function ChatConversationClient({
   useEffect(() => () => inputWarmup.dispose(), [inputWarmup]);
 
   useEffect(() => {
+    // A message on its way already wakes the server; typing meanwhile must not.
+    if (status === "submitted" || status === "streaming") {
+      inputWarmup.markActive();
+    }
+  }, [inputWarmup, status]);
+
+  useEffect(() => {
     if (pendingInitialMessageSubmittedRef.current || status !== "ready") {
       return;
     }
@@ -1213,13 +1197,9 @@ export function ChatConversationClient({
       parts.push({ type: "text", text: pendingInitialMessage });
     }
     pendingInitialAttachments.forEach((attachment) => {
-      const isAudio = attachment.contentType.startsWith("audio/");
       parts.push({
         type: "file",
-        data:
-          isAudio && attachment.base64Data
-            ? attachment.base64Data
-            : attachment.url,
+        data: attachment.url,
         mimeType: attachment.contentType,
         name: attachment.name,
         size: attachment.size,
@@ -1314,18 +1294,36 @@ export function ChatConversationClient({
       .find((message) => message.role === "user");
     return failedUserMessage?.clientMessageId ?? failedUserMessage?.id;
   }, [streamingMessages]);
+  // The server finishes and saves an answer whose connection was lost: the
+  // screen waits for it, as during the answer, before it shows an error.
+  const isAwaitingLostAnswer = Boolean(
+    chatError &&
+      isLostConnectionError(chatError) &&
+      lostAnswerGivenUpFor !== chatError,
+  );
 
   const formattedError:
     | { message: string; title?: string }
     | PaywallCardContent
     | null = (() => {
-    if (!chatError || isRecoveringChatError) return null;
+    if (!chatError || isRecoveringChatError || isAwaitingLostAnswer) {
+      return null;
+    }
     try {
       if (chatError.message.trim().startsWith("{")) {
         const parsed = JSON.parse(chatError.message);
         const paywallCard = getPaywallCardContent(parsed, isGuest);
         if (paywallCard) {
           return paywallCard;
+        }
+        if (
+          parsed.retryable === true &&
+          parsed.error === "Generation already in progress"
+        ) {
+          return {
+            title: "Sto ancora finendo la risposta precedente",
+            message: "Riprova tra qualche secondo.",
+          };
         }
         return { message: parsed.error || chatError.message };
       }
@@ -1335,6 +1333,99 @@ export function ChatConversationClient({
     return { message: chatError.message };
   })();
 
+  const statusRef = useRef(status);
+  const shownMessagesRef = useRef(streamingMessages);
+  useEffect(() => {
+    statusRef.current = status;
+    shownMessagesRef.current = streamingMessages;
+  });
+  useEffect(() => {
+    if (status === "submitted") turnStartedAtRef.current = Date.now();
+  }, [status]);
+
+  useEffect(() => {
+    if (!isAwaitingLostAnswer || !chatError) return;
+    // The messages as they were when the connection failed: the read that
+    // follows every turn replaces them with the server's.
+    if (lostTurnRef.current?.error !== chatError) {
+      const shown = shownMessagesRef.current;
+      const sent = [...shown].reverse().find(({ role }) => role === "user");
+      lostTurnRef.current = {
+        error: chatError,
+        clientMessageId: sent?.clientMessageId ?? sent?.id,
+        responseStarted: shown.at(-1)?.role === "assistant",
+        // A message the server already had says nothing about this request.
+        isNewMessage: !sent?.clientMessageId,
+      };
+    }
+    const { clientMessageId, responseStarted, isNewMessage } =
+      lostTurnRef.current;
+    if (!clientMessageId) {
+      setLostAnswerGivenUpFor(chatError);
+      return;
+    }
+    const waiting = new AbortController();
+    stopAwaitingLostAnswerRef.current = () => {
+      waiting.abort();
+      clearError();
+    };
+    void waitForSavedAnswer({
+      clientMessageId,
+      loadMessages: refreshChatData,
+      responseStarted,
+      isNewMessage,
+      until: (turnStartedAtRef.current || Date.now()) + LOST_ANSWER_WAIT_MS,
+      signal: waiting.signal,
+    }).then((saved) => {
+      if (waiting.signal.aborted) return;
+      if (!saved) {
+        setLostAnswerGivenUpFor(chatError);
+        return;
+      }
+      setMessages(saved);
+      clearError();
+      setIsResponseSettling(false);
+    });
+    return () => {
+      waiting.abort();
+      stopAwaitingLostAnswerRef.current = null;
+    };
+  }, [
+    chatError,
+    clearError,
+    isAwaitingLostAnswer,
+    refreshChatData,
+    setMessages,
+  ]);
+
+  // A page reloaded during an answer: the server still finishes and saves it.
+  // Show it without a second reload, unless the person has sent more since.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only the chat as first loaded can show a turn cut short by a reload.
+  useEffect(() => {
+    const last = initialChatData.messages.at(-1);
+    if (last?.role !== "user") return;
+    const until = Math.min(
+      new Date(last.createdAt).getTime() + LOST_ANSWER_WAIT_MS,
+      Date.now() + LOST_ANSWER_WAIT_MS,
+    );
+    if (Date.now() >= until) return;
+    const waiting = new AbortController();
+    void waitForSavedAnswer({
+      clientMessageId: last.clientMessageId ?? last.id,
+      loadMessages: refreshChatData,
+      responseStarted: true,
+      isNewMessage: false,
+      until,
+      signal: waiting.signal,
+    }).then((saved) => {
+      if (!saved || statusRef.current !== "ready") return;
+      setMessages((current) =>
+        current.at(-1)?.id === last.id ? saved : current,
+      );
+    });
+    return () => waiting.abort();
+  }, [chatId]);
+
   useEffect(() => {
     if (!chatError) {
       chatErrorRecoveryKeyRef.current = null;
@@ -1342,7 +1433,11 @@ export function ChatConversationClient({
       return;
     }
 
-    if (isExpectedChatRejection(chatError, isGuest)) {
+    // The effect above waits for the answer to a lost connection.
+    if (
+      isExpectedChatRejection(chatError, isGuest) ||
+      isLostConnectionError(chatError)
+    ) {
       setIsRecoveringChatError(false);
       return;
     }
@@ -1365,17 +1460,17 @@ export function ChatConversationClient({
     let cancelled = false;
     setIsRecoveringChatError(true);
 
-    void downloadChatData().then((recovered) => {
+    void refreshChatData().then((recoveredMessages) => {
       if (cancelled) return;
 
       if (
-        recovered &&
+        recoveredMessages &&
         hasPersistedAssistantResponseForClientMessage(
-          recovered.messages,
+          recoveredMessages,
           clientMessageId,
-        ) &&
-        showDownloadedMessages(recovered)
+        )
       ) {
+        setMessages(recoveredMessages);
         clearError();
         setIsResponseSettling(false);
       }
@@ -1391,8 +1486,8 @@ export function ChatConversationClient({
     chatId,
     clearError,
     isGuest,
-    downloadChatData,
-    showDownloadedMessages,
+    refreshChatData,
+    setMessages,
     failedClientMessageId,
   ]);
 
@@ -1504,10 +1599,9 @@ export function ChatConversationClient({
       }
       if (attachments) {
         attachments.forEach((att: AttachmentData) => {
-          const isAudio = att.contentType.startsWith("audio/");
           parts.push({
             type: "file",
-            data: isAudio && att.base64Data ? att.base64Data : att.url,
+            data: att.url,
             mimeType: att.contentType,
             name: att.name,
             size: att.size,
@@ -1571,13 +1665,15 @@ export function ChatConversationClient({
     }
 
     const restore = () => {
-      setLocalMessages(streamingMessages);
+      setMessages(() => streamingMessages);
       setChatData(chatData);
     };
-    const msgIndex = streamingMessages.findIndex((m) => m.id === messageId);
-    if (msgIndex !== -1) {
-      setLocalMessages(streamingMessages.slice(0, msgIndex));
-    }
+    const removeFromScreen = () =>
+      setMessages((current) => {
+        const index = current.findIndex(({ id }) => id === messageId);
+        return index === -1 ? current : current.slice(0, index);
+      });
+    removeFromScreen();
 
     setDeletingMessageId(messageId);
 
@@ -1599,6 +1695,8 @@ export function ChatConversationClient({
         reportClientError(err, { source: "chat.delete_message" });
       }
       if (deleted) {
+        // A read before the deletion can have brought the messages back.
+        removeFromScreen();
         await refreshChatData();
         try {
           await refreshActiveRoutine();
@@ -1677,7 +1775,7 @@ export function ChatConversationClient({
         setEditContent("");
         // The request carries only the new message, and the answer's own
         // download brings the chat as the server keeps it.
-        setLocalMessages(previousMessages);
+        setMessages(() => previousMessages);
         beginClientTrace(editedMessageId);
         resentMessageRef.current = { id: editedMessageId, text: newContent };
         // A new message: the server has just deleted the one it replaces.
@@ -1754,7 +1852,7 @@ export function ChatConversationClient({
     // Keep the original prompt in place, but remove the old answer before the
     // delete request finishes. sendMessage(messageId) will replace this user
     // message instead of appending a second one when the request starts.
-    setLocalMessages(streamingMessages.slice(0, userMessageIndex + 1));
+    setMessages(() => streamingMessages.slice(0, userMessageIndex + 1));
 
     try {
       // The delete is final, so first make sure the prompt can be sent again.
@@ -1782,7 +1880,7 @@ export function ChatConversationClient({
     } catch (err) {
       releaseClientTrace(userMessage.id, { abandon: true });
       if (!deleteSucceeded) {
-        setLocalMessages(previousMessages);
+        setMessages(() => previousMessages);
       } else {
         resentMessageRef.current = null;
         returnToComposer(userText, undefined);
@@ -1804,11 +1902,25 @@ export function ChatConversationClient({
     }
   };
 
+  const onLoadMore = useLatestCallback(loadMoreMessages);
+  const onEditSave = useLatestCallback(handleSaveEdit);
+  const onDelete = useLatestCallback(handleDeleteMessage);
+  const onRegenerate = useLatestCallback(handleRegenerate);
+  const onEditStart = useCallback((id: string, text: string) => {
+    setEditingMessageId(id);
+    setEditContent(text);
+  }, []);
+  const onEditCancel = useCallback(() => {
+    setEditingMessageId(null);
+    setEditContent("");
+  }, []);
+
   const isLoading =
     status === "streaming" ||
     status === "submitted" ||
     isSubmitInFlight ||
     isResponseSettling ||
+    isAwaitingLostAnswer ||
     isRegenerating;
   const isEmptyIdle = streamingMessages.length === 0 && !isLoading;
   const reusedRoutine =
@@ -1838,7 +1950,13 @@ export function ChatConversationClient({
         }}
       />
 
-      <AnimatePresence initial={false} mode="popLayout">
+      {/* Nothing below animates its layout. Left on, each render of this page
+          would draw every motion element in every message again. */}
+      <AnimatePresence
+        initial={false}
+        mode="popLayout"
+        presenceAffectsLayout={false}
+      >
         {isEmptyIdle && !showRoutineInvocation ? (
           <m.div
             key="empty-chat"
@@ -1878,18 +1996,12 @@ export function ChatConversationClient({
               editingMessageId={editingMessageId}
               deletingMessageId={deletingMessageId}
               editContent={editContent}
-              onEditStart={(id, text) => {
-                setEditingMessageId(id);
-                setEditContent(text);
-              }}
-              onEditCancel={() => {
-                setEditingMessageId(null);
-                setEditContent("");
-              }}
-              onEditSave={handleSaveEdit}
+              onEditStart={onEditStart}
+              onEditCancel={onEditCancel}
+              onEditSave={onEditSave}
               onEditContentChange={setEditContent}
-              onDelete={handleDeleteMessage}
-              onRegenerate={handleRegenerate}
+              onDelete={onDelete}
+              onRegenerate={onRegenerate}
               feedbackEndpoint={
                 isGuest ? "/api/guest/chat/feedback" : "/api/chat/feedback"
               }
@@ -1918,7 +2030,7 @@ export function ChatConversationClient({
               openCheckInRoutineId={openCheckInRoutineId}
               hasMoreMessages={chatData.pagination?.hasMore ?? false}
               isLoadingMore={isLoadingMore}
-              onLoadMore={loadMoreMessages}
+              onLoadMore={onLoadMore}
             />
           </m.div>
         )}
@@ -1973,7 +2085,10 @@ export function ChatConversationClient({
         isLoading={isLoading}
         onStop={() => {
           stopWaitingRef.current?.();
+          // Before the wait for a lost answer ends: its state tells the
+          // session that the turn still runs on the server.
           stop();
+          stopAwaitingLostAnswerRef.current?.();
           setIsResponseSettling(false);
         }}
         disableAttachments={isGuest}
