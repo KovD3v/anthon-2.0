@@ -1059,11 +1059,12 @@ describe("ChatConversationClient pagination and recovery", () => {
   });
 
   it.each([
-    ["an ordinary owner", undefined, 1],
-    ["a viewer of the diagnostics", { version: 1 }, 2],
+    ["an ordinary owner", "Test", undefined, 1],
+    ["an owner whose new chat has no title yet", "Nuova Chat", undefined, 2],
+    ["a viewer of the diagnostics", "Test", { version: 1 }, 2],
   ])(
     "downloads the chat again after a stored trace only for %s",
-    async (_, serverTrace, downloads) => {
+    async (_, title, serverTrace, downloads) => {
       mocks.isGuest = false;
       const traceSubmission = deferredResponse();
       const stored = traceSubmission.promise.then(() => "stored");
@@ -1078,6 +1079,7 @@ describe("ChatConversationClient pagination and recovery", () => {
       const collector = mocks.clientCollectors[0];
       const persistedData = {
         ...initialChatData,
+        title,
         messages: [
           ...initialChatData.messages,
           {
