@@ -7,6 +7,7 @@ import {
   render,
   screen,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatData } from "@/types/chat";
 import { ChatConversationClient } from "./chat-conversation-client";
@@ -95,6 +96,8 @@ function chatWith(messages: ChatData["messages"]): ChatData {
 }
 
 type Saved = "nothing" | "routine";
+/** How a chat read answers: with the saved chat, a 503, or never. */
+type Read = "ok" | "unavailable" | "hang";
 
 /** The chat as the server saved it after the turn. */
 function savedChat(clientMessageId: string, saved: Saved): ChatData {
@@ -129,9 +132,12 @@ function startServer({
   refresh,
   saved,
 }: {
-  refresh: "ok" | "unavailable";
+  /** One per read in order; the last one repeats. */
+  refresh: Read | Read[];
   saved: Saved;
 }) {
+  const reads = [refresh].flat();
+  let readCount = 0;
   const encoder = new TextEncoder();
   let answer!: ReadableStreamDefaultController<Uint8Array>;
   let clientMessageId = "";
@@ -172,10 +178,16 @@ function startServer({
         });
       }
       if (/\/api(\/guest)?\/chats\/chat-1$/.test(url)) {
+        const read = reads[Math.min(readCount++, reads.length - 1)];
         await chatReads();
-        return refresh === "ok"
+        if (read === "hang") return new Promise<never>(() => {});
+        return read === "ok"
           ? Response.json(savedChat(clientMessageId, saved))
           : new Response("unavailable", { status: 503 });
+      }
+      // An edit the server has not answered yet.
+      if (method === "PATCH" && url.endsWith("/api/chat/messages")) {
+        return new Promise<never>(() => {});
       }
       if (method === "DELETE" && url.endsWith("/api/chat")) {
         return Response.json({ ok: true });
@@ -188,14 +200,14 @@ function startServer({
   return {
     chatReads,
     answerOpened,
-    showCard() {
+    showCard(data: typeof proposal = proposal) {
       push({ type: "start" });
       push({ type: "start-step" });
-      push({
-        type: "data-coachingRoutine",
-        id: "routine-proposal",
-        data: proposal,
-      });
+      push({ type: "data-coachingRoutine", id: "routine-proposal", data });
+    },
+    say(text: string) {
+      push({ type: "text-start", id: "t" });
+      push({ type: "text-delta", id: "t", delta: text });
     },
     finish() {
       push({ type: "text-start", id: "t" });
@@ -213,6 +225,14 @@ function startServer({
   };
 }
 
+async function send(text: string) {
+  const input = await screen.findByRole("textbox", {
+    name: "Scrivi un messaggio",
+  });
+  fireEvent.change(input, { target: { value: text } });
+  fireEvent.click(screen.getByRole("button", { name: "Invia messaggio" }));
+}
+
 async function sendAndShowCard(server: ReturnType<typeof startServer>) {
   render(
     <ChatConversationClient
@@ -220,11 +240,7 @@ async function sendAndShowCard(server: ReturnType<typeof startServer>) {
       initialChatData={chatWith(earlierTurn)}
     />,
   );
-  const input = await screen.findByRole("textbox", {
-    name: "Scrivi un messaggio",
-  });
-  fireEvent.change(input, { target: { value: "Dammi una routine" } });
-  fireEvent.click(screen.getByRole("button", { name: "Invia messaggio" }));
+  await send("Dammi una routine");
   await act(() => server.answerOpened);
   await act(async () => server.showCard());
   await screen.findByRole(
@@ -251,8 +267,14 @@ function expectCardSavedOrGone() {
   return "usable";
 }
 
+/** Lets simulated time pass, for reads that never answer. */
+async function waitSeconds(seconds: number) {
+  await act(() => vi.advanceTimersByTimeAsync(seconds * 1000));
+}
+
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -300,6 +322,26 @@ describe.each([
         expect(expectCardSavedOrGone()).toBe("gone");
       }, 15_000);
 
+      it("keeps the text seen and drops the card when Stop comes after some text", async () => {
+        viewer.isGuest = isGuest;
+        const server = startServer({ refresh, saved: "nothing" });
+        await sendAndShowCard(server);
+        await act(async () => server.say("Ecco una routine breve."));
+        await screen.findByText("Ecco una routine breve.");
+
+        stop();
+        await settle();
+
+        expect(expectCardSavedOrGone()).toBe("gone");
+        // A signed-in person's Stop keeps the text seen. A guest's Stop
+        // cancels the turn, so a read that works shows the chat without it,
+        // as before.
+        const keepsText = !isGuest || refresh === "unavailable";
+        expect(screen.queryByText("Ecco una routine breve.") !== null).toBe(
+          keepsText,
+        );
+      }, 15_000);
+
       it("becomes usable when Stop saved the turn with the routine", async () => {
         viewer.isGuest = isGuest;
         const server = startServer({ refresh, saved: "routine" });
@@ -339,3 +381,126 @@ describe.each([
     },
   );
 });
+
+describe.each([
+  ["a signed-in person", false],
+  ["a guest", true],
+])("an early routine card for %s, when no read answers", (_viewer, isGuest) => {
+  const useSimulatedTime = () => {
+    viewer.isGuest = isGuest;
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  };
+
+  it("goes after a normal end", async () => {
+    useSimulatedTime();
+    const server = startServer({ refresh: "hang", saved: "routine" });
+    await sendAndShowCard(server);
+
+    await act(async () => server.finish());
+    await waitSeconds(120);
+
+    expect(expectCardSavedOrGone()).toBe("gone");
+  }, 15_000);
+
+  it("goes after a stream error", async () => {
+    useSimulatedTime();
+    const server = startServer({ refresh: "hang", saved: "nothing" });
+    await sendAndShowCard(server);
+
+    await act(async () => server.fail());
+    await waitSeconds(120);
+
+    expect(expectCardSavedOrGone()).toBe("gone");
+  }, 15_000);
+
+  it("goes after a lost connection and Stop", async () => {
+    useSimulatedTime();
+    const server = startServer({ refresh: "hang", saved: "nothing" });
+    await sendAndShowCard(server);
+
+    await act(async () => server.drop());
+    await settle();
+    stop();
+    await waitSeconds(120);
+
+    expect(expectCardSavedOrGone()).toBe("gone");
+  }, 15_000);
+
+  it("goes when a later read that never answers overtakes the one after the answer", async () => {
+    useSimulatedTime();
+    // The read after the answer answers; the recovery read after the error
+    // starts later and never does.
+    const server = startServer({ refresh: ["ok", "hang"], saved: "nothing" });
+    await sendAndShowCard(server);
+
+    await act(async () => server.fail());
+    await waitSeconds(120);
+
+    expect(server.chatReads.mock.calls.length).toBeGreaterThan(1);
+    expect(expectCardSavedOrGone()).toBe("gone");
+  }, 15_000);
+});
+
+it("keeps a removed card away while an earlier question is edited", async () => {
+  viewer.isGuest = false;
+  const user = userEvent.setup();
+  const server = startServer({ refresh: "unavailable", saved: "nothing" });
+  await sendAndShowCard(server);
+  stop();
+  await settle();
+  expect(expectCardSavedOrGone()).toBe("gone");
+
+  const [firstQuestionActions] = screen.getAllByRole("button", {
+    name: "Altre azioni sul messaggio",
+  });
+  await user.click(firstQuestionActions);
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Modifica messaggio" }),
+  );
+  await user.clear(screen.getByRole("textbox", { name: "Modifica messaggio" }));
+  await user.type(
+    screen.getByRole("textbox", { name: "Modifica messaggio" }),
+    "Domanda corretta",
+  );
+  await user.click(screen.getByRole("button", { name: "Salva" }));
+  await settle();
+
+  // The edit is still on its way to the server.
+  expect(
+    screen.getByRole("button", { name: "Interrompi risposta" }),
+  ).toBeTruthy();
+  expect(expectCardSavedOrGone()).toBe("gone");
+}, 15_000);
+
+it("keeps each answer's early card when the next message goes before the read", async () => {
+  viewer.isGuest = false;
+  const secondProposal = { ...proposal, title: "Respiro prima del servizio" };
+  const server = startServer({ refresh: "unavailable", saved: "nothing" });
+  let releaseRead!: () => void;
+  server.chatReads.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        releaseRead = resolve;
+      }),
+  );
+  await sendAndShowCard(server);
+  const firstCard = screen.getByRole("heading", { name: proposal.title });
+  await act(async () => server.finish());
+  await settle();
+
+  await send("E una per il servizio?");
+  await settle();
+  // The first answer's read has not answered: its card stays as it was.
+  expect(screen.getByRole("heading", { name: proposal.title })).toBe(firstCard);
+
+  await act(async () => server.showCard(secondProposal));
+  await screen.findByRole("heading", { name: secondProposal.title });
+  await act(async () => releaseRead());
+  await settle();
+
+  // That read failed: the first card goes, the second answer keeps its own.
+  expect(screen.queryByRole("heading", { name: proposal.title })).toBeNull();
+  expect(
+    screen.getByRole("heading", { name: secondProposal.title }),
+  ).toBeTruthy();
+}, 15_000);

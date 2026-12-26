@@ -22,6 +22,10 @@ import {
   hasPersistedAssistantResponseForClientMessage,
 } from "@/lib/chat-client";
 import { reportClientError } from "@/lib/client-error-reporting";
+import {
+  hasLiveRoutinePart,
+  withoutLiveRoutinePart,
+} from "@/lib/coaching/live-routine-part";
 import type { RoutineCardData } from "@/lib/coaching/routine";
 import { trackRoutineAnalytics } from "@/lib/coaching/routine-analytics-client";
 import {
@@ -71,6 +75,8 @@ import { MessageNotSentError } from "./chat-session";
 import { useChatSession } from "./use-chat-session";
 
 const DELETE_UNDO_MS = 5_000;
+/** How long a streamed routine proposal waits for the read after its answer. */
+const LIVE_ROUTINE_READ_WAIT_MS = 10_000;
 const VOICE_GENERATION_POLL_INITIAL_DELAY_MS = 750;
 const VOICE_GENERATION_POLL_MAX_ATTEMPTS = 30;
 
@@ -157,9 +163,6 @@ export function ChatConversationClient({
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [isSubmitInFlight, setIsSubmitInFlight] = useState(false);
   const [isResponseSettling, setIsResponseSettling] = useState(false);
-  // The chat read after an answer is under way; only the latest one counts.
-  const [isReconcilingTurn, setIsReconcilingTurn] = useState(false);
-  const reconciliationRef = useRef(0);
   const [isAssistantReasoning, setIsAssistantReasoning] = useState(false);
   const [isRegenerating, setIsRegenerating] = useState(false);
   const [isRecoveringChatError, setIsRecoveringChatError] = useState(false);
@@ -504,7 +507,7 @@ export function ChatConversationClient({
         },
       }));
     },
-    onFinish: () => {
+    onFinish: (endedAnswer) => {
       inputWarmup.markActive();
       setIsAssistantReasoning(false);
       const completedClientMessageId = activeClientTraceIdRef.current;
@@ -521,15 +524,28 @@ export function ChatConversationClient({
       // The streamed response is already visible. Reconcile persisted chat
       // data in the background so a slow refresh does not extend the loading
       // state or block the next interaction.
-      const reconciliation = ++reconciliationRef.current;
-      setIsReconcilingTurn(true);
+      // A routine proposal streamed in this answer belongs to no saved
+      // message. The read below replaces the answer with the saved one when
+      // the server has it. Otherwise, or when the read takes too long, the
+      // proposal goes; only a later read with the saved card brings it back.
+      const liveRoutineAnswerId =
+        endedAnswer && hasLiveRoutinePart(endedAnswer) ? endedAnswer.id : null;
+      const dropLiveRoutine = () => {
+        clearTimeout(liveRoutineTimer);
+        if (liveRoutineAnswerId === null) return;
+        setMessages((current) =>
+          withoutLiveRoutinePart(current, liveRoutineAnswerId),
+        );
+      };
+      const liveRoutineTimer =
+        liveRoutineAnswerId === null
+          ? undefined
+          : setTimeout(dropLiveRoutine, LIVE_ROUTINE_READ_WAIT_MS);
       void refreshChatData().then((newMessages) => {
         try {
           reconcile(newMessages);
         } finally {
-          if (reconciliationRef.current === reconciliation) {
-            setIsReconcilingTurn(false);
-          }
+          dropLiveRoutine();
         }
       });
 
@@ -2000,7 +2016,6 @@ export function ChatConversationClient({
               messages={streamingMessages}
               status={status}
               isLoading={isLoading}
-              isReconcilingTurn={isReconcilingTurn}
               isAssistantReasoning={isAssistantReasoning}
               isRegenerating={isRegenerating}
               editingMessageId={editingMessageId}

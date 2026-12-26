@@ -112,7 +112,7 @@ export function createChatEngine(
       reconnectToStream: (options) => getTransport().reconnectToStream(options),
     },
     onData: (part) => getOptions().onData(part),
-    onFinish: () => getOptions().onFinish(),
+    onFinish: ({ message }) => getOptions().onFinish(message),
     onError: (error) => getOptions().onError(error),
   });
 }
