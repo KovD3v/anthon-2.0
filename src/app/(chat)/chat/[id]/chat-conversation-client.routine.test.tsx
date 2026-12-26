@@ -588,6 +588,8 @@ it("keeps each answer's early card when the next message goes before the read", 
   await act(async () => server.finish());
   await settle();
 
+  // The answer is complete, its save not confirmed yet.
+  expect(screen.getAllByText("Sto completando la risposta…")).toHaveLength(1);
   await send("E una per il servizio?");
   await settle();
   // The first answer's read has not answered: its card stays as it was.
