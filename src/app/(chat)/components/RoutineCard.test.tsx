@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RoutineCardData } from "@/lib/coaching/routine";
@@ -116,6 +123,66 @@ describe("RoutineCard proposal", () => {
         ([event]) => event.event === "routine_proposed",
       ),
     ).toHaveLength(1);
+  });
+
+  it("keeps a streamed proposal inert until its answer is saved", () => {
+    const onSave = vi.fn();
+    const onTryNow = vi.fn();
+    const { rerender, props } = renderProposal({
+      sourceAssistantMessageId: "streamed-1",
+      isAwaitingSave: true,
+      isResponding: true,
+      onSave,
+      onTryNow,
+    });
+    const card = screen.getByRole("heading", { name: proposal.title });
+
+    const save = screen.getByRole("button", { name: "Salva routine" });
+    const tryNow = screen.getByRole("button", { name: "La provo ora" });
+    expect(save.hasAttribute("disabled")).toBe(true);
+    expect(tryNow.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(save);
+    fireEvent.click(tryNow);
+    expect(onSave).not.toHaveBeenCalled();
+    expect(onTryNow).not.toHaveBeenCalled();
+    expect(screen.getByText("Sto completando la risposta…")).toBeTruthy();
+    expect(screen.queryByText("Routine attiva")).toBeNull();
+    expect(mocks.trackRoutineAnalytics).not.toHaveBeenCalled();
+
+    rerender(
+      <RoutineCard
+        {...props}
+        sourceAssistantMessageId="assistant-1"
+        isAwaitingSave={false}
+        isResponding={false}
+      />,
+    );
+
+    expect(screen.getByRole("heading", { name: proposal.title })).toBe(card);
+    expect(
+      screen
+        .getByRole("button", { name: "Salva routine" })
+        .hasAttribute("disabled"),
+    ).toBe(false);
+    expect(screen.queryByText("Sto completando la risposta…")).toBeNull();
+    expect(mocks.trackRoutineAnalytics).toHaveBeenCalledTimes(1);
+    expect(mocks.trackRoutineAnalytics).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: "routine_proposed",
+        routineId: "assistant-1",
+      }),
+    );
+  });
+
+  it("keeps a guest away from registration until the streamed answer is saved", () => {
+    renderProposal({ isGuest: true, isAwaitingSave: true });
+
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(
+      screen
+        .getByRole("button", { name: "Registrati per provarla" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
   });
 
   it("renders the actionable coaching snapshot without claiming it is active", () => {

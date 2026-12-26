@@ -654,6 +654,61 @@ describe("POST /api/chat", () => {
     );
   });
 
+  it.each([
+    ["PRIVATE", true],
+    ["PUBLIC", false],
+  ])(
+    "streams the routine proposal early only in a %s chat",
+    async (visibility, expected) => {
+      const proposal = {
+        title: "Reset prima della gara",
+        trigger: "Quando senti la tensione salire",
+        completionCue: "Respiro più lento",
+        steps: ["Tre respiri lenti", "Parola chiave"],
+      };
+      mocks.chatFindFirst.mockResolvedValue({
+        id: "chat-1",
+        title: "Chat",
+        customTitle: true,
+        visibility,
+      });
+      mocks.streamChat.mockResolvedValue({
+        textStream: (async function* () {})(),
+        toUIMessageStream: () =>
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue({
+                type: "tool-input-available",
+                toolCallId: "call-routine",
+                toolName: "proposeRoutine",
+                input: proposal,
+              });
+              controller.enqueue({
+                type: "tool-output-available",
+                toolCallId: "call-routine",
+                output: { proposal },
+              });
+              controller.close();
+            },
+          }),
+      });
+
+      const response = await POST(
+        buildRequest({
+          messages: [
+            { role: "user", parts: [{ type: "text", text: "una routine" }] },
+          ],
+          chatId: "chat-1",
+        }),
+      );
+      const body = await response.text();
+
+      expect(response.status).toBe(200);
+      expect(body.includes('"type":"data-coachingRoutine"')).toBe(expected);
+      expect(body.includes(proposal.title)).toBe(expected);
+    },
+  );
+
   it("reuses the rejected comparison capability decision", async () => {
     const capabilityDecision = Object.freeze({
       rag: false,

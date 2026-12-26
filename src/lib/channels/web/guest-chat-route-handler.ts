@@ -321,6 +321,7 @@ export async function handleGuestChatPost(request: Request) {
           abortSignal: request.signal,
           waitUntil,
           includeTechnicalMetrics: false,
+          streamRoutineProposal: chat.visibility === "PRIVATE",
         },
         persistence: {
           channel: "WEB",
