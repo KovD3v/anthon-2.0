@@ -308,29 +308,34 @@ export function ChatConversationClient({
 
   const latestReadRef = useRef<Promise<ChatUIMessage[] | null> | null>(null);
   const refreshChatData = useCallback(() => {
-    const load = async () => {
-      try {
-        const response = await fetch(`${apiBase}/chats/${chatId}`);
-        if (response.ok) {
-          const [data] = await Promise.all([
-            response.json(),
-            whenMessagesCanRender(),
-          ]);
-          // A slow read lacks what a later one has seen, such as the next turn.
-          const later =
-            latestReadRef.current === read ? null : await latestReadRef.current;
-          if (later) return later;
-          setChatData(data);
-          return convertToUIMessages(data.messages);
+    const startRead = () => {
+      const read: Promise<ChatUIMessage[] | null> = load();
+      latestReadRef.current = read;
+      return read;
+
+      async function load() {
+        try {
+          const response = await fetch(`${apiBase}/chats/${chatId}`);
+          if (response.ok) {
+            const [data] = await Promise.all([
+              response.json(),
+              whenMessagesCanRender(),
+            ]);
+            // A slow read lacks what a later one has seen, such as the next
+            // turn. When the later one failed, only a new read can tell.
+            if (latestReadRef.current !== read) {
+              return (await latestReadRef.current) ?? startRead();
+            }
+            setChatData(data);
+            return convertToUIMessages(data.messages);
+          }
+        } catch (err) {
+          reportClientError(err, { source: "chat.refresh_data" });
         }
-      } catch (err) {
-        reportClientError(err, { source: "chat.refresh_data" });
+        return null;
       }
-      return null;
     };
-    const read: Promise<ChatUIMessage[] | null> = load();
-    latestReadRef.current = read;
-    return read;
+    return startRead();
   }, [apiBase, chatId]);
 
   async function loadMoreMessages() {
@@ -1657,10 +1662,12 @@ export function ChatConversationClient({
       setMessages(() => streamingMessages);
       setChatData(chatData);
     };
-    setMessages((current) => {
-      const index = current.findIndex(({ id }) => id === messageId);
-      return index === -1 ? current : current.slice(0, index);
-    });
+    const removeFromScreen = () =>
+      setMessages((current) => {
+        const index = current.findIndex(({ id }) => id === messageId);
+        return index === -1 ? current : current.slice(0, index);
+      });
+    removeFromScreen();
 
     setDeletingMessageId(messageId);
 
@@ -1682,6 +1689,8 @@ export function ChatConversationClient({
         reportClientError(err, { source: "chat.delete_message" });
       }
       if (deleted) {
+        // A read before the deletion can have brought the messages back.
+        removeFromScreen();
         await refreshChatData();
         try {
           await refreshActiveRoutine();

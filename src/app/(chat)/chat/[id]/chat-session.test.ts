@@ -606,6 +606,26 @@ describe("ChatSession: Stop on an answer of a signed-in person", () => {
     expect(session.state.shownMessages.map(({ id }) => id)).toEqual(["db-0"]);
   });
 
+  it("ends the turn on the server while a deletion hides its question", async () => {
+    const turn = await startAnswer();
+    const { session } = turn;
+    session.setMessages(() => []);
+    turn.answer.say(", altre parole");
+    await vi.waitFor(() =>
+      expect(turn.shownText()).toBe("Ciao atleta, altre parole"),
+    );
+
+    const stopping = session.stop();
+    turn.answerStop(stopped(true));
+    await stopping;
+
+    // No length: the server keeps what it sent, for when the person undoes it.
+    expect(
+      turn.stopCalls().map(([, init]) => JSON.parse(String(init?.body))),
+    ).toEqual([{ clientMessageId: "web-1" }]);
+    expect(turn.answer.connectionClosed()).toBe(true);
+  });
+
   it("tells the server after a lost connection and holds the next message until then", async () => {
     const turn = await startAnswer();
     const { session } = turn;

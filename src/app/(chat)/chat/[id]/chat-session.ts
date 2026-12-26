@@ -27,10 +27,11 @@ const STOP_REQUEST_TIMEOUT_MS = 6000;
 
 /**
  * Tells the server that the person pressed Stop on the answer to a message.
- * The server keeps `shownChars` of its own text, saves it and frees the chat.
- * Without that the turn ends by itself, so a failed request changes nothing.
+ * The server keeps `shownChars` of its own text, or all it has sent, saves it
+ * and frees the chat. Without that the turn ends by itself, so a failed request
+ * changes nothing.
  */
-async function requestAnswerStop(clientMessageId: string, shownChars: number) {
+async function requestAnswerStop(clientMessageId: string, shownChars?: number) {
   const timeout = new AbortController();
   const timer = setTimeout(() => timeout.abort(), STOP_REQUEST_TIMEOUT_MS);
   try {
@@ -213,6 +214,8 @@ export class ChatSession {
   #cancelWaiting: (() => void) | null = null;
   /** Set while the server is ending a turn the person stopped. */
   #stopping: Promise<void> | null = null;
+  /** The message sent last. A deletion can take it off the screen. */
+  #lastSentId: string | undefined;
   /** The message whose stopped answer the server has not shown as saved yet. */
   #unsavedAnswerTo: string | null = null;
 
@@ -239,6 +242,7 @@ export class ChatSession {
     if (this.#stopping) await this.#waitForStoppedTurn(this.#stopping);
     this.state.keepHeldMessages();
     this.#unsavedAnswerTo = null;
+    this.#lastSentId = message.id;
     const loaded = this.engineModule.peek();
     if (loaded) return this.#start(loaded).sendMessage(message);
 
@@ -348,8 +352,7 @@ export class ChatSession {
     const answer = messages.at(-1);
     const shownText =
       answer?.role === "assistant" ? extractTextFromParts(answer.parts) : "";
-    const sent = findLastSent(messages);
-    const clientMessageId = sent && getSentId(sent);
+    const clientMessageId = this.#lastSentId;
     // After a lost connection the turn still runs although the status is an
     // error; nothing is in progress in any other state.
     const running = isInProgress(status);
@@ -365,7 +368,14 @@ export class ChatSession {
       state.hold();
       if (shownText.trim()) this.#unsavedAnswerTo = clientMessageId;
     }
-    const stopped = requestAnswerStop(clientMessageId, shownText.length);
+    // Without the question on screen the last answer can be an earlier one.
+    const isQuestionShown = messages.some(
+      (message) => getSentId(message) === clientMessageId,
+    );
+    const stopped = requestAnswerStop(
+      clientMessageId,
+      isQuestionShown ? shownText.length : undefined,
+    );
     const stopping = stopped.then(async () => {
       if (!running) return;
       const hadEnded = !isInProgress(state.status);

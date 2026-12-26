@@ -1152,14 +1152,20 @@ describe("ChatConversationClient pagination and recovery", () => {
     expect(lastShownIds()).toEqual(["first", "second"]);
   });
 
-  it("uses its own messages when a later read fails", async () => {
-    const firstRead = deferredResponse();
+  it("reads again when a later read fails, because the next turn may be missing", async () => {
+    const slowRead = deferredResponse();
+    const chatWith = (id: string) =>
+      Response.json({
+        ...initialChatData,
+        messages: [{ ...initialChatData.messages[0], id }],
+      });
     vi.stubGlobal(
       "fetch",
       vi
         .fn()
-        .mockReturnValueOnce(firstRead.promise)
-        .mockResolvedValue(new Response(null, { status: 503 })),
+        .mockReturnValueOnce(slowRead.promise)
+        .mockResolvedValueOnce(new Response(null, { status: 503 }))
+        .mockResolvedValue(chatWith("with-the-next-turn")),
     );
     renderConversation();
     const { onFinish } = mocks.captureChatOptions.mock.calls.at(-1)?.[0] as {
@@ -1168,9 +1174,12 @@ describe("ChatConversationClient pagination and recovery", () => {
 
     act(() => onFinish());
     act(() => onFinish());
-    firstRead.resolve(Response.json(initialChatData));
+    slowRead.resolve(chatWith("before-the-next-turn"));
 
     await waitFor(() => expect(mocks.setMessages).toHaveBeenCalledOnce());
+    expect(mocks.setMessages).toHaveBeenCalledWith([
+      expect.objectContaining({ id: "with-the-next-turn" }),
+    ]);
   });
 
   it("keeps retry disabled until a failed submission promise unwinds", async () => {
@@ -2139,6 +2148,26 @@ describe("ChatConversationClient pagination and recovery", () => {
       expect.objectContaining({ id: "user-new" }),
       expect.objectContaining({ id: "assistant-new" }),
     ]);
+  });
+
+  it("takes the messages off again when a read brought them back before the deletion", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ ...initialChatData, messages: [] })),
+    );
+    renderConversation();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    fireEvent.click(screen.getByRole("button", { name: "Elimina" }));
+    await act(() => vi.advanceTimersByTimeAsync(4_999));
+    mocks.setMessages.mockClear();
+    await act(() => vi.advanceTimersByTimeAsync(1));
+
+    const remove = mocks.setMessages.mock.calls.at(-1)?.[0];
+    expect(remove).toBeTypeOf("function");
+    expect(
+      remove(["older", "user-new", "assistant-new"].map((id) => ({ id }))),
+    ).toEqual([{ id: "older" }]);
   });
 
   it("does not delete a message after an undo", async () => {
