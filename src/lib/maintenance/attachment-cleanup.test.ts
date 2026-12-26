@@ -764,6 +764,8 @@ describe("maintenance/attachment-cleanup equivalence", () => {
 
     it("applies the shorter retention of an owner whose plan ends while an earlier owner's files are deleted", async () => {
       const { aFile, cFile, aUrl } = seedTwoOwners();
+      // All three accounts in one step: reading plans once per step fails here.
+      setBatchSizes({ users: 3 });
       const owner = mustFind(db.users, (user) => user.id === "c_owner");
       owner.retentionDays = RETENTION.PRO;
       duringDeletionOf(aUrl, () => {
