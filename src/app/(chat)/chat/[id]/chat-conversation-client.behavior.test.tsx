@@ -2447,6 +2447,52 @@ describe("ChatConversationClient pagination and recovery", () => {
     expect(mocks.toastError).not.toHaveBeenCalled();
   });
 
+  it("keeps an edited prompt on screen while the voice of its old answer is checked", async () => {
+    mocks.isGuest = false;
+    mocks.useRealSession = true;
+    const withPendingVoice = {
+      ...initialChatData,
+      messages: [
+        initialChatData.messages[0],
+        {
+          ...initialChatData.messages[1],
+          voice: { status: "PENDING", isExplicitRequest: false },
+        },
+      ],
+    } as ChatData;
+    const reads: string[] = [];
+    let isAnswerRequested = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === "PATCH")
+          return new Response(null, { status: 204 });
+        if (init?.method === "POST") {
+          // The replacement is still on its way when the voice check reads.
+          isAnswerRequested = true;
+          return new Promise<Response>(() => {});
+        }
+        reads.push(String(url));
+        // The server has deleted the old turn and not stored the new one yet.
+        return Response.json({ ...initialChatData, messages: [] });
+      }),
+    );
+    const user = userEvent.setup();
+    renderConversation(withPendingVoice);
+
+    await user.click(screen.getByRole("button", { name: "Modifica" }));
+    await user.click(screen.getByRole("button", { name: "Salva modifica" }));
+    await waitFor(() => expect(isAnswerRequested).toBe(true));
+    expect(reads).toEqual([]);
+    // The voice check reads 750 ms after the chat opens.
+    await waitFor(() => expect(reads).toEqual(["/api/chats/chat-1"]), {
+      timeout: 3_000,
+    });
+    await act(async () => {});
+
+    expect(messageOrder()).toEqual(["Domanda nuova"]);
+  });
+
   it("keeps the old answer when a regeneration is stopped while its code loads", async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
