@@ -1,9 +1,10 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   unstableCache: vi.fn(),
   chatFindMany: vi.fn(),
   chatFindFirst: vi.fn(),
+  chatFindUnique: vi.fn(),
   messageFindMany: vi.fn(),
   preferencesFindUnique: vi.fn(),
   attachmentFindMany: vi.fn(),
@@ -33,6 +34,7 @@ vi.mock("@/lib/db", () => ({
     chat: {
       findMany: mocks.chatFindMany,
       findFirst: mocks.chatFindFirst,
+      findUnique: mocks.chatFindUnique,
     },
     message: {
       findMany: mocks.messageFindMany,
@@ -132,6 +134,7 @@ describe("lib/chat", () => {
     mocks.unstableCache.mockReset();
     mocks.chatFindMany.mockReset();
     mocks.chatFindFirst.mockReset();
+    mocks.chatFindUnique.mockReset().mockResolvedValue(null);
     mocks.messageFindMany.mockReset();
     mocks.routineFindMany.mockReset();
     mocks.routineFindMany.mockResolvedValue([]);
@@ -342,6 +345,94 @@ describe("lib/chat", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  describe("a chat this person cannot see", () => {
+    const now = new Date("2026-08-09T10:00:00.000Z");
+    // Prisma cuid() version 1: "c", creation time in base 36, then 16 chars.
+    const cuidAt = (date: Date) =>
+      `c${date.getTime().toString(36)}0000abcd12345678`;
+    const oldId = cuidAt(new Date("2026-08-01T10:00:00.000Z"));
+    const newId = cuidAt(new Date(now.getTime() - 2_000));
+    const chatRow = (id: string) => ({
+      id,
+      title: null,
+      icon: null,
+      visibility: "PRIVATE",
+      userId: "user-1",
+      createdAt: now,
+      updatedAt: now,
+      routineContextMode: null,
+      routineContextRoutineId: null,
+    });
+
+    beforeEach(() => {
+      vi.useFakeTimers({ now });
+      mocks.chatFindFirst.mockResolvedValue(null);
+      mockViewerReads(mocks, null);
+    });
+    afterEach(() => vi.useRealTimers());
+
+    it.each([
+      ["a private chat of someone else", oldId, { userId: "owner-2" }],
+      [
+        "a private chat of someone else, made just now",
+        newId,
+        { userId: "owner-2" },
+      ],
+      ["a deleted or unknown chat with an old id", oldId, null],
+    ])("answers 404 at once for %s", async (_case, id, row) => {
+      mocks.chatFindUnique.mockResolvedValue(
+        row && { ...row, visibility: "PRIVATE" },
+      );
+
+      await expect(getSharedChatWithRetry(id, "user-1")).resolves.toBeNull();
+
+      expect(mocks.chatFindFirst).toHaveBeenCalledTimes(1);
+      expect(mocks.chatFindUnique).toHaveBeenCalledWith({
+        where: { id },
+        select: { userId: true, visibility: true },
+      });
+    });
+
+    it("keeps waiting for a missing chat whose id was made just now", async () => {
+      mocks.chatFindFirst
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(chatRow(newId));
+
+      const result = getSharedChatWithRetry(newId, "user-1");
+      await vi.advanceTimersByTimeAsync(400);
+
+      expect((await result)?.id).toBe(newId);
+      expect(mocks.chatFindFirst).toHaveBeenCalledTimes(3);
+    });
+
+    it("keeps waiting for an older chat of this person that the first read missed", async () => {
+      mocks.chatFindUnique.mockResolvedValue({
+        userId: "user-1",
+        visibility: "PRIVATE",
+      });
+      mocks.chatFindFirst
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(chatRow(oldId));
+
+      const result = getSharedChatWithRetry(oldId, "user-1");
+      await vi.advanceTimersByTimeAsync(100);
+
+      expect((await result)?.id).toBe(oldId);
+    });
+
+    it("never probes for an anonymous viewer or a later page", async () => {
+      await expect(
+        getSharedChatWithRetry(newId, "anonymous"),
+      ).resolves.toBeNull();
+      await expect(
+        getSharedChatWithRetry(newId, "user-1", "cursor-1"),
+      ).resolves.toBeNull();
+
+      expect(mocks.chatFindUnique).not.toHaveBeenCalled();
+    });
   });
 
   it("getSharedChat maps messages, usage, pagination, and entitlement-driven voice config", async () => {
