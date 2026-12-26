@@ -20,14 +20,6 @@ class BrowserGatewayError extends Error {
 
 export const createGateway = serverOnly;
 export const createGatewayProvider = serverOnly;
-export const gateway = new Proxy(serverOnly, {
-  get(target, key, receiver) {
-    // Let inspection (console, promise checks) read the function itself.
-    if (typeof key === "symbol" || key === "then") {
-      return Reflect.get(target, key, receiver);
-    }
-    return serverOnly();
-  },
-}) as typeof serverOnly & Record<string, typeof serverOnly>;
+export const gateway = serverOnly;
 export const GatewayError = BrowserGatewayError;
 export const GatewayAuthenticationError = BrowserGatewayError;

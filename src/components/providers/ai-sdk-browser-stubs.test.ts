@@ -73,6 +73,20 @@ describe("browser stubs for the AI SDK", () => {
     },
   );
 
+  // `next dev` runs this check on every export of a loaded module. An export
+  // that throws while it is inspected stops the chat engine from loading.
+  it("survive the inspection of the development server", () => {
+    const { isLikelyComponentType } =
+      require("next/dist/compiled/react-refresh/runtime") as {
+        isLikelyComponentType: (value: unknown) => boolean;
+      };
+    for (const stub of Object.values(STUBBED)) {
+      for (const [name, value] of Object.entries(stub)) {
+        expect(() => isLikelyComponentType(value), name).not.toThrow();
+      }
+    }
+  });
+
   it("keeps the real Zod 3 type kinds", async () => {
     const real = await vi.importActual<typeof import("zod/v3")>("zod/v3");
     expect(zodV3Stub.ZodFirstPartyTypeKind).toEqual({
@@ -87,7 +101,7 @@ describe("browser stubs for the AI SDK", () => {
       false,
     );
     expect(() => gatewayStub.createGateway()).toThrow(/server/);
-    expect(() => gatewayStub.gateway.languageModel("x")).toThrow(/server/);
+    expect(() => gatewayStub.gateway()).toThrow(/server/);
   });
 });
 
