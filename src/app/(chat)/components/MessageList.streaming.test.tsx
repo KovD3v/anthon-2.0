@@ -24,9 +24,9 @@ import type { RoutineCardData } from "@/lib/coaching/routine";
 import { messageActionsMenu, whenMessagesCanRender } from "./deferred-modules";
 import { MessageList } from "./MessageList";
 
-// While an answer streams, rows that did not change keep their element. These
-// tests change one input of a row that is not streaming and check that the row
-// shows it, with chunks arriving before and after.
+// While an answer streams, React skips the rows whose props did not change.
+// These tests change one input of a row that is not streaming and check that
+// the row shows it, with chunks arriving before and after.
 
 const mocks = vi.hoisted(() => ({
   copy: vi.fn(),
@@ -687,6 +687,21 @@ describe("MessageList while an answer streams", () => {
     expect(row("user:user-1").getByRole("img").getAttribute("data-src")).toBe(
       "https://images.example.com/new-picture.jpg",
     );
+  });
+
+  it("shows a profile picture changed on the same user object", () => {
+    const view = renderStreaming();
+    expectTargetReused(view);
+
+    mocks.user.imageUrl = "https://images.example.com/changed-in-place.jpg";
+    mocks.user.fullName = "Nuovo Nome";
+    view.chunk();
+
+    const avatar = row("user:user-1").getByRole("img");
+    expect(avatar.getAttribute("data-src")).toBe(
+      "https://images.example.com/changed-in-place.jpg",
+    );
+    expect(avatar.getAttribute("aria-label")).toBe("Nuovo Nome");
   });
 
   it("shows the copied state and copies with the latest text", async () => {
