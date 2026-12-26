@@ -1,3 +1,5 @@
+import { summarizeTraceFileData } from "@/lib/ai/trace-file-summary";
+
 export type SafeToolCall = {
   name: string;
   status: "completed" | "failed";
@@ -75,8 +77,10 @@ export function redactTraceMetadata(metadata: unknown): unknown {
 }
 
 export function redactTracePayload(payload: unknown): unknown {
-  const record = asRecord(payload);
-  if (!record) return payload;
+  if (!asRecord(payload)) return payload;
+  // Copy with every file payload reduced to type, size and hash, so neither a
+  // new trace nor a legacy one read back can carry file bytes.
+  const record = summarizeTraceFileData(payload) as Record<string, unknown>;
   const safeRecord = removeMemoryDeleteTarget(record) ?? {};
 
   return {
