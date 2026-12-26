@@ -14,6 +14,7 @@ import userEvent from "@testing-library/user-event";
 import { act, Suspense, use, useEffect, useState } from "react";
 import { hydrateRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
+import { toast } from "sonner";
 import {
   afterEach,
   beforeEach,
@@ -663,6 +664,91 @@ describe("persistent active routine context", () => {
     expect(mocks.routerPush).toHaveBeenLastCalledWith(
       "/chat?checkInRoutineId=routine-source",
       { scroll: false },
+    );
+  });
+
+  it("leaves the deleted chat at once while the routine read never answers", async () => {
+    mocks.fetchActiveRoutineForReturn.mockReturnValue(new Promise(() => {}));
+    const user = userEvent.setup();
+    renderLayout(sourceRoutine);
+
+    await user.click(
+      screen.getByRole("button", { name: "Elimina chat sorgente" }),
+    );
+
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith("Conversazione eliminata"),
+    );
+    expect(mocks.routerPush).toHaveBeenCalledWith("/chat");
+    expect(screen.getByTestId("active-routine").textContent).toBe(
+      "routine-source:orphan",
+    );
+    await user.click(screen.getByRole("button", { name: "Apri check-in" }));
+    expect(mocks.routerPush).toHaveBeenLastCalledWith(
+      "/chat?checkInRoutineId=routine-source",
+      { scroll: false },
+    );
+    // One DELETE; the list was already updated, so no second download.
+    const chatRequests = vi
+      .mocked(fetch)
+      .mock.calls.map(([input]) => String(input))
+      .filter((url) => url.startsWith("/api/chats"));
+    expect(chatRequests).toEqual(["/api/chats/source-chat"]);
+  });
+
+  it("reloads server data when the routine read fails after a delete", async () => {
+    mocks.fetchActiveRoutineForReturn.mockRejectedValue(new Error("offline"));
+    const user = userEvent.setup();
+    renderLayout(sourceRoutine);
+
+    await user.click(
+      screen.getByRole("button", { name: "Elimina chat sorgente" }),
+    );
+
+    await waitFor(() => expect(mocks.routerRefresh).toHaveBeenCalledTimes(1));
+    expect(mocks.routerPush).toHaveBeenCalledWith("/chat");
+    expect(toast.success).toHaveBeenCalledWith("Conversazione eliminata");
+  });
+
+  it("stays on the open chat and keeps its routine when deleting another chat", async () => {
+    mocks.pathname = "/chat/open-chat";
+    mocks.fetchActiveRoutineForReturn.mockReturnValue(new Promise(() => {}));
+    const otherRoutine = { ...sourceRoutine, sourceChatId: "open-chat" };
+    const user = userEvent.setup();
+    renderLayout(otherRoutine);
+
+    await user.click(
+      screen.getByRole("button", { name: "Elimina chat sorgente" }),
+    );
+
+    await waitFor(() => expect(toast.success).toHaveBeenCalled());
+    expect(mocks.routerPush).not.toHaveBeenCalled();
+    expect(screen.getByTestId("active-routine").textContent).toBe(
+      "routine-source:open-chat",
+    );
+  });
+
+  it("keeps the chat and its routine link when the delete fails", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(null, { status: 500 })),
+    );
+    const user = userEvent.setup();
+    renderLayout(sourceRoutine);
+
+    await user.click(
+      screen.getByRole("button", { name: "Elimina chat sorgente" }),
+    );
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "Eliminazione conversazione fallita",
+      ),
+    );
+    expect(mocks.routerPush).not.toHaveBeenCalled();
+    expect(mocks.fetchActiveRoutineForReturn).not.toHaveBeenCalled();
+    expect(screen.getByTestId("active-routine").textContent).toBe(
+      "routine-source:source-chat",
     );
   });
 

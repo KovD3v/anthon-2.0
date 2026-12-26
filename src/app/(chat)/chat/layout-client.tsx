@@ -1123,12 +1123,18 @@ export function LayoutClient({
         // Optimistically remove the chat from local state immediately
         setChats((prev) => prev.filter((c) => c.id !== id));
         chatCacheRef.current.delete(id);
-
-        try {
-          await refreshActiveRoutine();
-        } catch {
-          router.refresh();
-        }
+        // The server keeps routines and clears their link to the deleted
+        // chat; do the same here so no check-in points at the deleted chat
+        // while the authoritative routine read below is in flight.
+        const unlinkDeletedChat = (routine: RoutineCardData) =>
+          routine.sourceChatId === id
+            ? { ...routine, sourceChatId: null, sourceAssistantMessageId: null }
+            : routine;
+        setActiveRoutine((current) => current && unlinkDeletedChat(current));
+        applyRoutineCollection((current) => ({
+          ...current,
+          routines: current.routines.map(unlinkDeletedChat),
+        }));
 
         // Navigate away if we just deleted the current chat
         if (currentChatId === id) {
@@ -1137,8 +1143,10 @@ export function LayoutClient({
 
         toast.success("Conversazione eliminata");
 
-        // Refresh chat list in the background (non-blocking)
-        refreshChats().catch(() => {});
+        // The list has no pages and the deleted row is already gone, so a
+        // full list download adds nothing; it could even restore the chat
+        // from a read that has not seen the delete yet.
+        refreshActiveRoutine().catch(() => router.refresh());
 
         isDeleted = true;
       } else {
