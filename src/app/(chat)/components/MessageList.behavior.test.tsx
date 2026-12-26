@@ -595,6 +595,115 @@ describe("MessageList rendered interactions", () => {
     );
   });
 
+  it("shows a streamed proposal at once and keeps it through the save", () => {
+    const onSaveRoutine = vi.fn();
+    const streamedMessage: ChatUIMessage = {
+      id: "streamed-1",
+      role: "assistant",
+      parts: [
+        { type: "step-start" },
+        {
+          type: "tool-proposeRoutine",
+          toolCallId: "safe-tool-1",
+          state: "output-available",
+          input: {},
+          output: { status: "completed" },
+        } as ChatUIMessage["parts"][number],
+        { ...routinePart, id: "routine-proposal" },
+        { type: "step-start" },
+        { type: "text", text: "Prova questa routine." },
+      ],
+    };
+    const { rerender, props } = renderMessageList({
+      messages: [userMessage, streamedMessage],
+      status: "streaming",
+      isLoading: true,
+      feedbackMessageIds: new Set(["user-1"]),
+      onSaveRoutine,
+    });
+
+    const card = screen.getByRole("heading", { name: routineProposal.title });
+    expect(
+      screen.getByText("Prova questa routine.").parentElement?.className,
+    ).toContain("hidden");
+    expect(screen.getByText("Sto completando la risposta…")).toBeTruthy();
+    const save = screen.getByRole("button", { name: "Salva routine" });
+    expect(save.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(save);
+    expect(onSaveRoutine).not.toHaveBeenCalled();
+
+    rerender(
+      <MessageList
+        {...props}
+        status="ready"
+        isLoading={false}
+        feedbackMessageIds={new Set(["user-1", "assistant-1"])}
+        messages={[
+          userMessage,
+          {
+            ...assistantMessage,
+            parts: [
+              { type: "text", text: "Prova questa routine." },
+              routinePart,
+            ],
+          },
+        ]}
+      />,
+    );
+
+    expect(screen.getByRole("heading", { name: routineProposal.title })).toBe(
+      card,
+    );
+    expect(screen.queryByText("Sto completando la risposta…")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Salva routine" }));
+    expect(onSaveRoutine).toHaveBeenCalledWith("assistant-1");
+  });
+
+  it("keeps an older saved proposal usable when a refresh returns only the latest 50 messages", () => {
+    const messages: ChatUIMessage[] = Array.from({ length: 56 }, (_, index) =>
+      index === 1
+        ? {
+            ...assistantMessage,
+            parts: [
+              { type: "text", text: "Prova questa routine." },
+              routinePart,
+            ],
+          }
+        : {
+            id: `message-${index + 1}`,
+            role: index % 2 === 0 ? "user" : "assistant",
+            parts: [{ type: "text", text: `Messaggio ${index + 1}` }],
+          },
+    );
+    messages[0] = { ...messages[0], id: "user-1" };
+    const onSaveRoutine = vi.fn();
+    const { rerender, props } = renderMessageList({
+      messages,
+      feedbackMessageIds: new Set(messages.map(({ id }) => id)),
+      onSaveRoutine,
+    });
+    expect(
+      screen
+        .getByRole("button", { name: "Salva routine" })
+        .hasAttribute("disabled"),
+    ).toBe(false);
+
+    // The last turn is deleted; the refresh reads the latest 50 rows only.
+    const remaining = messages.slice(0, 54);
+    rerender(
+      <MessageList
+        {...props}
+        messages={remaining}
+        feedbackMessageIds={new Set(remaining.slice(-50).map(({ id }) => id))}
+      />,
+    );
+
+    const save = screen.getByRole("button", { name: "Salva routine" });
+    expect(save.hasAttribute("disabled")).toBe(false);
+    fireEvent.click(save);
+    expect(onSaveRoutine).toHaveBeenCalledWith("assistant-1");
+  });
+
   it("keeps a routine card renderable when the assistant has no prose part", () => {
     renderMessageList({
       messages: [

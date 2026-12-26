@@ -56,7 +56,8 @@ export interface ChatSessionOptions {
     clientMessageId: string,
   ) => ClientTraceCollector | undefined;
   onData: ChatOnDataCallback<ChatUIMessage>;
-  onFinish: () => void;
+  /** The answer that ended, when the AI SDK reports one. */
+  onFinish: (endedAnswer?: ChatUIMessage) => void;
   onError: (error: Error) => void;
   /**
    * A Stop on a turn whose connection was already lost has settled: the server

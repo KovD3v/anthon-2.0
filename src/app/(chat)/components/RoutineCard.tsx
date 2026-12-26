@@ -37,6 +37,11 @@ interface RoutineCardProps {
   onAdapt: () => void;
   /** True when this card invokes an existing routine from the collection. */
   isReused?: boolean;
+  /**
+   * True while the card belongs to a streamed answer that is not saved yet.
+   * Its actions need the saved message, so they wait for it.
+   */
+  isAwaitingSave?: boolean;
   openCheckIn?: boolean;
 }
 
@@ -55,6 +60,7 @@ export function RoutineCard({
   onTryNow,
   onAdapt,
   isReused = false,
+  isAwaitingSave = false,
   openCheckIn = false,
 }: RoutineCardProps) {
   const [pendingAction, setPendingAction] = useState<PendingAction>(null);
@@ -111,7 +117,7 @@ export function RoutineCard({
   }, [routineAttemptKey]);
 
   useEffect(() => {
-    if (isReused) return;
+    if (isReused || isAwaitingSave) return;
     if (proposedRoutineRef.current === sourceAssistantMessageId) return;
     const storageKey = `routine-proposed:${sourceAssistantMessageId}`;
     if (window.sessionStorage.getItem(storageKey)) return;
@@ -124,7 +130,12 @@ export function RoutineCard({
       widgetKind: "routine_card",
       technicalState: "success",
     });
-  }, [isReused, normalizedSnapshot.formatVersion, sourceAssistantMessageId]);
+  }, [
+    isAwaitingSave,
+    isReused,
+    normalizedSnapshot.formatVersion,
+    sourceAssistantMessageId,
+  ]);
 
   async function runAction(
     action: Exclude<PendingAction, null>,
@@ -151,7 +162,7 @@ export function RoutineCard({
   }
 
   async function startProposedRoutine() {
-    if (isGuest || pendingAction) return;
+    if (isGuest || isAwaitingSave || pendingAction) return;
 
     const savedRoutine = await runAction(
       "start",
@@ -328,7 +339,7 @@ export function RoutineCard({
           {!isArchived && !isRunnerOpen && (
             <div className="mt-5 flex flex-wrap items-center gap-2">
               {!isActive &&
-                (isGuest ? (
+                (isGuest && !isAwaitingSave ? (
                   <Button
                     asChild
                     size="sm"
@@ -341,7 +352,7 @@ export function RoutineCard({
                     type="button"
                     size="sm"
                     className="min-h-11 rounded-full px-4"
-                    disabled={pendingAction !== null}
+                    disabled={pendingAction !== null || isAwaitingSave}
                     onClick={() =>
                       void (async () => {
                         const savedRoutine = await runAction(
@@ -382,7 +393,7 @@ export function RoutineCard({
                   </Button>
                 )}
 
-              {!isActive && isGuest ? (
+              {!isActive && isGuest && !isAwaitingSave ? (
                 <Button
                   asChild
                   size="sm"
@@ -398,14 +409,18 @@ export function RoutineCard({
                     size="sm"
                     variant={hasPendingAttempt ? "default" : "outline"}
                     className="min-h-11 rounded-full px-4"
-                    disabled={pendingAction !== null}
+                    disabled={pendingAction !== null || isAwaitingSave}
                     onClick={
                       isActive
                         ? () => setIsCheckInOpen(true)
                         : () => void startProposedRoutine()
                     }
                   >
-                    {isActive ? "Com'è andata?" : "La provo ora"}
+                    {isActive
+                      ? "Com'è andata?"
+                      : isGuest
+                        ? "Registrati per provarla"
+                        : "La provo ora"}
                   </Button>
                 )
               )}
@@ -447,6 +462,18 @@ export function RoutineCard({
             </div>
           )}
 
+          {isAwaitingSave && !pendingAction && (
+            <output
+              className="mt-3 flex items-center gap-2 text-xs text-muted-foreground"
+              aria-live="polite"
+            >
+              <Loader2
+                className="h-3.5 w-3.5 animate-spin"
+                aria-hidden="true"
+              />
+              Sto completando la risposta…
+            </output>
+          )}
           {(pendingAction === "save" || pendingAction === "start") && (
             <output
               className="mt-3 block text-xs text-muted-foreground"

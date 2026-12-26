@@ -20,6 +20,11 @@ import { loadThreadHistory, type ThreadHistory } from "@/lib/ai/thread-context";
 import { createToolStreamRedactor } from "@/lib/ai/tool-privacy";
 import { freezeTurnDecision, type TurnDecision } from "@/lib/ai/turn-decision";
 import { serializeSafeTurnDecision } from "@/lib/ai/turn-decision-metadata";
+import { LIVE_ROUTINE_PART_ID } from "@/lib/coaching/live-routine-part";
+import {
+  type StoredRoutineProposal,
+  storedRoutineProposalSchema,
+} from "@/lib/coaching/routine";
 import { createLogger } from "@/lib/logger";
 import {
   type AiUsageStopRequest,
@@ -42,6 +47,50 @@ export class AssistantPersistenceError extends Error {
     super("Assistant response persistence failed", { cause: persistenceCause });
     this.name = "AssistantPersistenceError";
   }
+}
+
+/**
+ * Finds the routine proposal in the raw UI stream with the rule persistence
+ * uses for the saved part: the first `proposeRoutine` result that carries a
+ * proposal, validated with the stored schema. Returns it once.
+ */
+function createRoutineProposalStreamPicker() {
+  const routineToolCallIds = new Set<string>();
+  let picked = false;
+
+  return (chunk: unknown): StoredRoutineProposal | null => {
+    if (picked || typeof chunk !== "object" || chunk === null) return null;
+    const record = chunk as {
+      type?: unknown;
+      toolCallId?: unknown;
+      toolName?: unknown;
+      output?: unknown;
+    };
+    if (typeof record.toolCallId !== "string") return null;
+    if (
+      (record.type === "tool-input-start" ||
+        record.type === "tool-input-available") &&
+      record.toolName === "proposeRoutine"
+    ) {
+      routineToolCallIds.add(record.toolCallId);
+      return null;
+    }
+    if (
+      record.type !== "tool-output-available" ||
+      !routineToolCallIds.has(record.toolCallId)
+    ) {
+      return null;
+    }
+    const proposal =
+      typeof record.output === "object" && record.output !== null
+        ? (record.output as { proposal?: unknown }).proposal
+        : undefined;
+    if (proposal == null) return null;
+
+    picked = true;
+    const parsed = storedRoutineProposalSchema.safeParse(proposal);
+    return parsed.success ? parsed.data : null;
+  };
 }
 
 function normalizeParts(parts: ChannelMessagePart[]) {
@@ -1149,6 +1198,13 @@ export async function runChannelFlow(
             | ReadableStreamDefaultReader<UIMessageChunk>
             | undefined;
           const redactToolStreamChunk = createToolStreamRedactor();
+          // Only a response that will be saved, for a viewer who receives the
+          // saved part, shows the routine before the answer is complete.
+          const pickRoutineProposal =
+            ctx.execution?.streamRoutineProposal === true &&
+            ctx.persistence?.saveAssistantMessage === true
+              ? createRoutineProposalStreamPicker()
+              : null;
           const durableStream = createUIMessageStream<UIMessage>({
             async execute({ writer }) {
               let sourceErrored = false;
@@ -1249,6 +1305,14 @@ export async function runChannelFlow(
                       const safeChunk = redactToolStreamChunk(value);
                       if (safeChunk) {
                         writer.write(safeChunk as UIMessageChunk);
+                      }
+                      const routineProposal = pickRoutineProposal?.(value);
+                      if (routineProposal) {
+                        writer.write({
+                          type: "data-coachingRoutine",
+                          id: LIVE_ROUTINE_PART_ID,
+                          data: routineProposal,
+                        });
                       }
                     }
                   } finally {

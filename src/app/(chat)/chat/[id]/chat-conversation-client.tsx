@@ -23,6 +23,10 @@ import {
   isVoiceGenerationPending,
 } from "@/lib/chat-client";
 import { reportClientError } from "@/lib/client-error-reporting";
+import {
+  hasLiveRoutinePart,
+  withoutLiveRoutinePart,
+} from "@/lib/coaching/live-routine-part";
 import type { RoutineCardData } from "@/lib/coaching/routine";
 import { trackRoutineAnalytics } from "@/lib/coaching/routine-analytics-client";
 import {
@@ -77,6 +81,8 @@ import { MessageNotSentError } from "./chat-session";
 import { useChatSession } from "./use-chat-session";
 
 const DELETE_UNDO_MS = 5_000;
+/** How long a streamed routine proposal waits for the read after its answer. */
+const LIVE_ROUTINE_READ_WAIT_MS = 10_000;
 
 function createWebClientMessageId() {
   return `web-${crypto.randomUUID()}`;
@@ -505,7 +511,7 @@ export function ChatConversationClient({
         },
       }));
     },
-    onFinish: () => {
+    onFinish: (endedAnswer) => {
       // The AI SDK calls this once a turn ends: finished, stopped or failed.
       // It also runs after this page is left, so the meter still updates.
       refreshUsage();
@@ -525,7 +531,36 @@ export function ChatConversationClient({
       // The streamed response is already visible. Reconcile persisted chat
       // data in the background so a slow refresh does not extend the loading
       // state or block the next interaction.
+      // A routine proposal streamed in this answer belongs to no saved
+      // message. The read below replaces the answer with the saved one when
+      // the server has it. Otherwise, or when the read takes too long, the
+      // proposal goes; only a later read with the saved card brings it back.
+      const liveRoutineAnswerId =
+        endedAnswer && hasLiveRoutinePart(endedAnswer) ? endedAnswer.id : null;
+      const dropLiveRoutine = () => {
+        clearTimeout(liveRoutineTimer);
+        if (liveRoutineAnswerId === null) return;
+        setMessages((current) =>
+          current.map((message) =>
+            message.id === liveRoutineAnswerId
+              ? withoutLiveRoutinePart(message)
+              : message,
+          ),
+        );
+      };
+      const liveRoutineTimer =
+        liveRoutineAnswerId === null
+          ? undefined
+          : setTimeout(dropLiveRoutine, LIVE_ROUTINE_READ_WAIT_MS);
       void refreshChatData().then((newMessages) => {
+        try {
+          reconcile(newMessages);
+        } finally {
+          dropLiveRoutine();
+        }
+      });
+
+      function reconcile(newMessages: ChatUIMessage[] | null) {
         if (!newMessages) {
           if (completedClientMessageId) {
             releaseClientTrace(completedClientMessageId, { abandon: true });
@@ -586,7 +621,7 @@ export function ChatConversationClient({
               }
             : null;
         }
-      });
+      }
     },
     // The usage read at the lost connection came before the server saved it.
     onLostTurnStopped: refreshUsage,
@@ -1675,7 +1710,8 @@ export function ChatConversationClient({
     }
 
     const restore = () => {
-      setMessages(() => streamingMessages);
+      // A routine proposal's wait may have ended in the meantime.
+      setMessages(() => streamingMessages.map(withoutLiveRoutinePart));
       setChatData(chatData);
     };
     const removeFromScreen = () =>
@@ -1758,10 +1794,13 @@ export function ChatConversationClient({
     const orStopped = createStoppableWait();
     const newContent = editContent.trim();
     const editedMessageId = editingMessageId;
-    const previousMessages = streamingMessages.slice(
-      0,
-      streamingMessages.findIndex(({ id }) => id === editedMessageId),
-    );
+    // A routine proposal's wait can end while the edit is being saved.
+    const previousMessages = streamingMessages
+      .slice(
+        0,
+        streamingMessages.findIndex(({ id }) => id === editedMessageId),
+      )
+      .map(withoutLiveRoutinePart);
 
     let isOldMessageDeleted = false;
 

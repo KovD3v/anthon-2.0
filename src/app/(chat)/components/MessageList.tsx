@@ -39,6 +39,7 @@ import {
   type ChatUIMessage,
   normalizeFilePartForPreview,
 } from "@/lib/chat-client";
+import { hasLiveRoutinePart } from "@/lib/coaching/live-routine-part";
 import type { RoutineCardData, RoutineProposal } from "@/lib/coaching/routine";
 import type {
   ModelComparisonData,
@@ -800,6 +801,9 @@ const MessageRow = memo(function MessageRow({
                 onAdaptRoutine(routine.id, routine.proposal.title);
               }}
               isReused={isReusedRoutineMessage}
+              isAwaitingSave={
+                !isReusedRoutineMessage && hasLiveRoutinePart(message)
+              }
               openCheckIn={openCheckInRoutineId === routine?.id}
             />
           )}

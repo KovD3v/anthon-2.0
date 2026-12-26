@@ -1395,6 +1395,255 @@ describe("channel-flow/run", () => {
     expect(body).not.toContain("approval-1");
   });
 
+  describe("live routine proposal", () => {
+    const proposal = {
+      formatVersion: 2 as const,
+      title: "Reset prima della gara",
+      trigger: "Quando senti la tensione salire prima del via",
+      durationLabel: "2 minuti",
+      completionCue: "Senti il respiro più lento e le spalle sciolte",
+      steps: [
+        {
+          id: "breath",
+          kind: "instruction" as const,
+          text: "Fai tre respiri lenti contando fino a quattro",
+        },
+        {
+          id: "cue",
+          kind: "instruction" as const,
+          text: "Ripeti la tua parola chiave prima di partire",
+        },
+      ],
+    };
+
+    function readChunks(body: string) {
+      return body
+        .split("\n")
+        .filter((line) => line.startsWith("data: ") && line !== "data: [DONE]")
+        .map((line) => JSON.parse(line.slice(6)) as Record<string, unknown>);
+    }
+
+    function streamRoutineTurn(
+      extraChunks: Record<string, unknown>[] = [],
+      metricsOverrides: Record<string, unknown> = {},
+    ) {
+      mocks.streamChat.mockImplementation(async ({ onFinish }) => ({
+        textStream: (async function* () {
+          yield "Ecco una routine.";
+        })(),
+        toUIMessageStream: () =>
+          new ReadableStream({
+            async start(controller) {
+              for (const chunk of [
+                { type: "start", messageId: "provider-message" },
+                { type: "start-step" },
+                {
+                  type: "tool-input-start",
+                  toolCallId: "call-routine",
+                  toolName: "proposeRoutine",
+                },
+                {
+                  type: "tool-input-available",
+                  toolCallId: "call-routine",
+                  toolName: "proposeRoutine",
+                  input: proposal,
+                },
+                {
+                  type: "tool-output-available",
+                  toolCallId: "call-routine",
+                  output: { proposal },
+                },
+                ...extraChunks,
+                { type: "finish-step" },
+                { type: "start-step" },
+                { type: "text-start", id: "text-1" },
+                {
+                  type: "text-delta",
+                  id: "text-1",
+                  delta: "Ecco una routine.",
+                },
+                { type: "text-end", id: "text-1" },
+                { type: "finish-step" },
+              ]) {
+                controller.enqueue(chunk);
+              }
+              await onFinish?.({
+                text: "Ecco una routine.",
+                metrics: {
+                  model: "test-model",
+                  inputTokens: 1,
+                  outputTokens: 1,
+                  reasoningTokens: null,
+                  reasoningContent: null,
+                  toolCalls: [{ name: "proposeRoutine", status: "completed" }],
+                  routineProposal: proposal,
+                  ragUsed: false,
+                  ragChunksCount: 0,
+                  costUsd: 0,
+                  generationTimeMs: 1,
+                  reasoningTimeMs: null,
+                  ...metricsOverrides,
+                },
+              });
+              controller.close();
+            },
+          }),
+      }));
+    }
+
+    async function runRoutineTurn(
+      execution: { streamRoutineProposal?: boolean } = {
+        streamRoutineProposal: true,
+      },
+      saveAssistantMessage = true,
+    ) {
+      const result = await runChannelFlow({
+        channel: "WEB",
+        userId: "user-1",
+        chatId: "chat-1",
+        userMessageText: "dammi una routine",
+        parts: [{ type: "text", text: "dammi una routine" }],
+        rateLimit: { allowed: true },
+        options: {
+          allowAttachments: true,
+          allowMemoryExtraction: true,
+          allowVoiceOutput: false,
+        },
+        execution: { mode: "stream", ...execution },
+        persistence: { channel: "WEB", saveAssistantMessage },
+      });
+      const body = await result.streamResult
+        ?.toUIMessageStreamResponse()
+        .text();
+      return readChunks(body ?? "");
+    }
+
+    it("sends the validated proposal right after the tool result, before the prose", async () => {
+      streamRoutineTurn();
+
+      const chunks = await runRoutineTurn();
+      const types = chunks.map((chunk) => chunk.type);
+      const routineIndex = types.indexOf("data-coachingRoutine");
+
+      expect(routineIndex).toBe(types.indexOf("tool-output-available") + 1);
+      expect(routineIndex).toBeLessThan(types.indexOf("text-delta"));
+      expect(chunks[routineIndex]).toEqual({
+        type: "data-coachingRoutine",
+        id: "routine-proposal",
+        data: proposal,
+      });
+      // The tool output itself stays redacted.
+      expect(chunks[routineIndex - 1]).toEqual({
+        type: "tool-output-available",
+        toolCallId: "safe-tool-1",
+        output: { status: "completed" },
+      });
+      // Generation and the saved row are unchanged.
+      expect(mocks.streamChat).toHaveBeenCalledTimes(1);
+      expect(mocks.persistAssistantOutput).toHaveBeenCalledTimes(1);
+      expect(mocks.persistAssistantOutput).toHaveBeenCalledWith(
+        expect.objectContaining({
+          text: "Ecco una routine.",
+          metrics: expect.objectContaining({ routineProposal: proposal }),
+        }),
+      );
+    });
+
+    it("sends one part when the model calls the tool again", async () => {
+      streamRoutineTurn([
+        {
+          type: "tool-input-available",
+          toolCallId: "call-routine-2",
+          toolName: "proposeRoutine",
+          input: proposal,
+        },
+        {
+          type: "tool-output-available",
+          toolCallId: "call-routine-2",
+          output: { proposal: null },
+        },
+        {
+          type: "tool-input-available",
+          toolCallId: "call-routine-3",
+          toolName: "proposeRoutine",
+          input: proposal,
+        },
+        {
+          type: "tool-output-available",
+          toolCallId: "call-routine-3",
+          output: { proposal: { ...proposal, title: "Un'altra routine" } },
+        },
+      ]);
+
+      const chunks = await runRoutineTurn();
+      const routineParts = chunks.filter(
+        (chunk) => chunk.type === "data-coachingRoutine",
+      );
+
+      expect(routineParts).toEqual([
+        {
+          type: "data-coachingRoutine",
+          id: "routine-proposal",
+          data: proposal,
+        },
+      ]);
+    });
+
+    it("ignores other tools and a proposal that fails validation", async () => {
+      mocks.streamChat.mockImplementation(async () => ({
+        textStream: (async function* () {})(),
+        toUIMessageStream: () =>
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue({
+                type: "tool-input-available",
+                toolCallId: "call-memory",
+                toolName: "saveMemory",
+                input: {},
+              });
+              controller.enqueue({
+                type: "tool-output-available",
+                toolCallId: "call-memory",
+                output: { proposal },
+              });
+              controller.enqueue({
+                type: "tool-input-available",
+                toolCallId: "call-routine",
+                toolName: "proposeRoutine",
+                input: {},
+              });
+              controller.enqueue({
+                type: "tool-output-available",
+                toolCallId: "call-routine",
+                output: { proposal: { title: "x" } },
+              });
+              controller.close();
+            },
+          }),
+      }));
+
+      const chunks = await runRoutineTurn();
+
+      expect(
+        chunks.some((chunk) => chunk.type === "data-coachingRoutine"),
+      ).toBe(false);
+    });
+
+    it.each([
+      ["a viewer who does not receive the saved part", {}, true],
+      ["a response that is not saved", { streamRoutineProposal: true }, false],
+    ])("never sends it to %s", async (_name, execution, save) => {
+      streamRoutineTurn();
+
+      const chunks = await runRoutineTurn(execution, save);
+
+      expect(
+        chunks.some((chunk) => chunk.type === "data-coachingRoutine"),
+      ).toBe(false);
+      expect(JSON.stringify(chunks)).not.toContain(proposal.title);
+    });
+  });
+
   it("drops reasoning and provider metadata while preserving streamed text", async () => {
     const toUIMessageStream = vi.fn(
       () =>
