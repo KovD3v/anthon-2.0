@@ -2219,6 +2219,234 @@ describe("/api/webhooks/whatsapp", () => {
     );
   });
 
+  describe("stored media parts", () => {
+    const imageBytes = Buffer.from("image-data");
+    const pdfBytes = Buffer.from("%PDF-1.7 report");
+
+    function stubMediaFetch() {
+      const fetchMock = vi.fn(async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url === "https://graph.facebook.com/v21.0/image_1") {
+          return Response.json({
+            url: "https://example.com/image.jpg",
+            mime_type: "image/jpeg",
+          });
+        }
+        if (url === "https://graph.facebook.com/v21.0/document_1") {
+          return Response.json({
+            url: "https://example.com/report.pdf",
+            mime_type: "application/pdf",
+          });
+        }
+        if (url === "https://example.com/image.jpg") {
+          return new Response(imageBytes);
+        }
+        if (url === "https://example.com/report.pdf") {
+          return new Response(pdfBytes);
+        }
+        return new Response("{}");
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      return fetchMock;
+    }
+
+    function arrangeAcceptedTurn() {
+      process.env.WHATSAPP_SYNC_WEBHOOK = "true";
+      process.env.WHATSAPP_ACCESS_TOKEN = "wa-token";
+      process.env.WHATSAPP_DISABLE_SEND = "true";
+      mocks.prismaMessageFindFirst.mockResolvedValue(null);
+      mocks.prismaChannelIdentityFindUnique.mockResolvedValue({
+        user: { id: "user_1", role: "USER", isGuest: true, subscription: null },
+      });
+      mocks.checkRateLimit.mockResolvedValue({
+        allowed: true,
+        effectiveEntitlements: { modelTier: "STANDARD" },
+      });
+      mocks.prismaMessageCreate
+        .mockResolvedValueOnce({ id: "wa_in_1" })
+        .mockResolvedValueOnce({ id: "wa_out_1" });
+      mocks.incrementUsage.mockResolvedValue(undefined);
+      mocks.extractAndSaveMemories.mockResolvedValue(undefined);
+      mocks.isElevenLabsConfigured.mockReturnValue(false);
+      mocks.streamChat.mockImplementation(async ({ onFinish }) => {
+        await onFinish?.({ text: "risposta", metrics: {} });
+        return {
+          textStream: (async function* () {
+            yield "risposta";
+          })(),
+        };
+      });
+    }
+
+    function storedParts() {
+      const call = mocks.prismaMessageUpdateMany.mock.calls.find(
+        ([args]) => args.data?.parts !== undefined,
+      );
+      return call?.[0].data.parts;
+    }
+
+    function post(payload: unknown) {
+      return POST(
+        new Request("http://localhost/api/webhooks/whatsapp", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        }),
+      );
+    }
+
+    it("stores the caption and a file description while the model receives the image bytes", async () => {
+      arrangeAcceptedTurn();
+      stubMediaFetch();
+
+      await post(buildImagePayload("valuta questa posizione"));
+
+      expect(storedParts()).toEqual([
+        { type: "text", text: "valuta questa posizione" },
+        { type: "file", mimeType: "image/jpeg", size: imageBytes.length },
+      ]);
+      expect(JSON.stringify(storedParts())).not.toContain(
+        imageBytes.toString("base64"),
+      );
+      expect(mocks.streamChat).toHaveBeenCalledWith(
+        expect.objectContaining({
+          messageParts: [
+            { type: "text", text: "valuta questa posizione" },
+            {
+              type: "file",
+              mimeType: "image/jpeg",
+              data: imageBytes.toString("base64"),
+            },
+          ],
+        }),
+      );
+    });
+
+    it("stores a document's name and size without its bytes", async () => {
+      arrangeAcceptedTurn();
+      stubMediaFetch();
+      const payload = buildDocumentPayload("");
+      delete (
+        payload.entry[0].changes[0].value.messages[0].document as {
+          caption?: string;
+        }
+      ).caption;
+
+      await post(payload);
+
+      expect(storedParts()).toEqual([
+        { type: "text", text: "L'utente ha inviato il file: report.pdf" },
+        {
+          type: "file",
+          mimeType: "application/pdf",
+          name: "report.pdf",
+          size: pdfBytes.length,
+        },
+      ]);
+      expect(mocks.streamChat).toHaveBeenCalledWith(
+        expect.objectContaining({
+          messageParts: [
+            { type: "text", text: "L'utente ha inviato il file: report.pdf" },
+            {
+              type: "file",
+              mimeType: "application/pdf",
+              data: pdfBytes.toString("base64"),
+              name: "report.pdf",
+            },
+          ],
+        }),
+      );
+    });
+
+    it("stores a document without a name as its type and size", async () => {
+      arrangeAcceptedTurn();
+      stubMediaFetch();
+      const payload = buildDocumentPayload("leggi questo");
+      delete (
+        payload.entry[0].changes[0].value.messages[0].document as {
+          filename?: string;
+        }
+      ).filename;
+
+      await post(payload);
+
+      expect(storedParts()).toEqual([
+        { type: "text", text: "leggi questo" },
+        { type: "file", mimeType: "application/pdf", size: pdfBytes.length },
+      ]);
+    });
+
+    it("downloads the image again when a failed turn is retried", async () => {
+      arrangeAcceptedTurn();
+      delete process.env.WHATSAPP_DISABLE_SEND;
+      delete process.env.WHATSAPP_PHONE_NUMBER_ID;
+      const fetchMock = stubMediaFetch();
+      const lifecycleUser = {
+        id: "user_1",
+        role: "USER",
+        isGuest: true,
+        subscription: null,
+      };
+      let state: InboundLifecycleState | null = null;
+      mocks.prismaMessageFindFirst.mockImplementation(async () => state);
+      mocks.prismaMessageCreate.mockReset();
+      mocks.prismaMessageCreate.mockImplementation(async ({ data }) => {
+        if (data.direction === "INBOUND") {
+          state = {
+            id: "wa_in_1",
+            externalInboundStatus: data.externalInboundStatus,
+            externalInboundClaimToken: data.externalInboundClaimToken,
+            externalInboundLeaseExpiresAt: data.externalInboundLeaseExpiresAt,
+            user: lifecycleUser,
+            conversationThread: { id: "thread-whatsapp-1" },
+          };
+          return { id: state.id };
+        }
+        return { id: "wa_out_1" };
+      });
+      mocks.prismaMessageUpdateMany.mockImplementation(async ({ data }) => {
+        if (!state) return { count: 0 };
+        if (data.externalInboundAttempts) {
+          if (state.externalInboundStatus !== "FAILED") return { count: 0 };
+          state.externalInboundStatus = "PROCESSING";
+          state.externalInboundClaimToken = data.externalInboundClaimToken;
+          return { count: 1 };
+        }
+        if (data.externalInboundStatus) {
+          state.externalInboundStatus = data.externalInboundStatus;
+          state.externalInboundClaimToken = null;
+        }
+        return { count: 1 };
+      });
+      // The first answer fails and its fallback cannot be sent.
+      mocks.streamChat.mockRejectedValueOnce(new Error("provider down"));
+
+      await post(buildImagePayload("valuta questa posizione"));
+      expect(state).toMatchObject({ externalInboundStatus: "FAILED" });
+
+      process.env.WHATSAPP_DISABLE_SEND = "true";
+      await post(buildImagePayload("valuta questa posizione"));
+
+      expect(state).toMatchObject({ externalInboundStatus: "COMPLETED" });
+      const imageDownloads = fetchMock.mock.calls.filter(
+        ([input]) => String(input) === "https://example.com/image.jpg",
+      );
+      expect(imageDownloads).toHaveLength(2);
+      expect(mocks.streamChat).toHaveBeenCalledTimes(2);
+      for (const [args] of mocks.streamChat.mock.calls) {
+        expect(args.messageParts).toContainEqual({
+          type: "file",
+          mimeType: "image/jpeg",
+          data: imageBytes.toString("base64"),
+        });
+      }
+      for (const [args] of mocks.prismaMessageUpdateMany.mock.calls) {
+        expect(JSON.stringify(args.data.parts ?? null)).not.toContain(
+          imageBytes.toString("base64"),
+        );
+      }
+    });
+  });
+
   it("sync image message records inbound metadata when media download fails", async () => {
     process.env.WHATSAPP_SYNC_WEBHOOK = "true";
     process.env.WHATSAPP_ACCESS_TOKEN = "wa-token";

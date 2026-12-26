@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { buildExternalChannelInbound } from "./inbound";
+import {
+  buildExternalChannelInbound,
+  toStoredExternalChannelParts,
+} from "./inbound";
 
 describe("channel-flow/inbound", () => {
   it("builds the same text-first AI input for transcribed voice messages", () => {
@@ -135,5 +138,31 @@ describe("channel-flow/inbound", () => {
       { type: "text", text: "L'utente ha inviato il file: scheda.pdf" },
       { type: "file", mimeType: "application/pdf", data: "pdf-base64" },
     ]);
+  });
+
+  it("stores every file as its description and leaves the model input intact", () => {
+    const photo = Buffer.alloc(2048, 1).toString("base64");
+    const parts = [
+      { type: "text" as const, text: "due file" },
+      { type: "file" as const, mimeType: "image/jpeg", data: photo },
+      {
+        type: "file" as const,
+        mimeType: "application/pdf",
+        data: Buffer.from("pdf").toString("base64"),
+        name: "piano.pdf",
+      },
+      { type: "file" as const, mimeType: "image/png", data: "" },
+      { type: "file" as const, data: "not base64!" },
+    ];
+    const before = structuredClone(parts);
+
+    expect(toStoredExternalChannelParts(parts)).toEqual([
+      { type: "text", text: "due file" },
+      { type: "file", mimeType: "image/jpeg", size: 2048 },
+      { type: "file", mimeType: "application/pdf", name: "piano.pdf", size: 3 },
+      { type: "file", mimeType: "image/png", size: 0 },
+      { type: "file", size: Buffer.byteLength("not base64!", "base64") },
+    ]);
+    expect(parts).toEqual(before);
   });
 });
