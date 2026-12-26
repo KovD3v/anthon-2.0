@@ -66,7 +66,7 @@ function getCompletedToolNames(toolCalls: unknown[] | undefined) {
  * Calculate cost for a single AI call.
  * Returns the total cost in USD.
  */
-function calculateCost(
+export function calculateCost(
   modelId: string,
   inputTokens: number,
   outputTokens: number,

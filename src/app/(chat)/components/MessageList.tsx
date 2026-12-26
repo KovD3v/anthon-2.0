@@ -20,6 +20,7 @@ import {
 import Image from "next/image";
 import Link from "next/link";
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -296,7 +297,7 @@ async function submitFeedback(
   }
 }
 
-export function MessageList({
+function MessageListContent({
   messages,
   status,
   isLoading,
@@ -1502,6 +1503,12 @@ export function MessageList({
     </div>
   );
 }
+
+/**
+ * Skips drawing every row again when the page renders for a reason the list
+ * does not show, such as a key press in the composer.
+ */
+export const MessageList = memo(MessageListContent);
 
 export function EmptyChatWelcome({ className }: { className?: string }) {
   return (

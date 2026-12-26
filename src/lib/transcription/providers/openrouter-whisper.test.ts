@@ -80,6 +80,25 @@ describe("transcribeWithOpenRouterWhisper", () => {
     );
   });
 
+  it.each([
+    ["audio/mp4", "m4a"],
+    ["audio/x-m4a", "m4a"],
+    ["audio/webm;codecs=opus", "webm"],
+    ["audio/ogg", "ogg"],
+    ["audio/mpeg", "mp3"],
+  ])("names %s audio as the %s format", async (mimeType, format) => {
+    await transcribeWithOpenRouterWhisper({
+      base64: "AAAAGGZ0eXA=",
+      mimeType,
+      source: "WEB",
+    });
+
+    const body = JSON.parse(
+      String(vi.mocked(fetch).mock.calls[0]?.[1]?.body),
+    ) as { input_audio: { format: string } };
+    expect(body.input_audio.format).toBe(format);
+  });
+
   it("throws when OpenRouter returns an empty transcription", async () => {
     vi.mocked(fetch).mockResolvedValueOnce({
       ok: true,
