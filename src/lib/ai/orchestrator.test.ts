@@ -422,6 +422,9 @@ describe("ai/orchestrator", () => {
     expect(streamInput.instructions).not.toMatch(
       /updatePreferences[^\n]*SAVE[^\n]*language/i,
     );
+    expect(streamInput.instructions).toContain(
+      "- When the user explicitly asks you to remember something, call `saveMemory`.",
+    );
   });
 
   it.each([

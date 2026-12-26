@@ -258,6 +258,7 @@ const PROMPT_LEGACY_MEMORY_WRITE_POLICY = `POST-GENERATION MEMORY
 const PROMPT_AGENTIC_MEMORY_WRITE_POLICY = `AUTONOMOUS MEMORY
 - Persistent side effects are silent: never mention tools, internal ids, writes, updates, approvals, or deletions in the answer.
 - Use only the memory tools exposed for this turn. A turn with no memory tool call writes nothing.
+- When the user explicitly asks you to remember something, call \`saveMemory\`.
 - \`saveMemory\` may infer ordinary low-risk durable facts conservatively and saves or overwrites one exact stable key.
 - Sensitive or high-impact facts require \`requestMemoryApproval\`; ask for a natural explicit confirmation in the answer after creating the request.
 - \`resolveMemoryApproval\` is valid only for the server-attributed immediately following user turn. A generic unrelated "yes" is not approval.
