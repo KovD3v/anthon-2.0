@@ -1836,6 +1836,8 @@ describe("/api/webhooks/whatsapp", () => {
 
     const fetchMock = vi
       .fn()
+      // Read receipt + typing indicator, sent before the media download.
+      .mockResolvedValueOnce(new Response("{}"))
       .mockResolvedValueOnce(new Response("download-failed", { status: 500 }))
       .mockResolvedValueOnce(new Response("{}"));
     vi.stubGlobal("fetch", fetchMock);
@@ -1865,6 +1867,14 @@ describe("/api/webhooks/whatsapp", () => {
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ ok: true });
+    // The read receipt and typing indicator go out before the media download.
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      "https://graph.facebook.com/v21.0/phone_1/messages",
+      expect.objectContaining({
+        body: expect.stringContaining('"typing_indicator":{"type":"text"}'),
+      }),
+    );
     expect(mocks.streamChat).not.toHaveBeenCalled();
     expect(mocks.prismaMessageUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -1901,6 +1911,8 @@ describe("/api/webhooks/whatsapp", () => {
 
     const fetchMock = vi
       .fn()
+      // Read receipt + typing indicator, sent before the media download.
+      .mockResolvedValueOnce(new Response("{}"))
       .mockResolvedValueOnce(
         new Response(
           JSON.stringify({
@@ -1981,6 +1993,8 @@ describe("/api/webhooks/whatsapp", () => {
 
     const fetchMock = vi
       .fn()
+      // Read receipt + typing indicator, sent before the media download.
+      .mockResolvedValueOnce(new Response("{}"))
       .mockResolvedValueOnce(
         new Response(
           JSON.stringify({
@@ -2226,6 +2240,8 @@ describe("/api/webhooks/whatsapp", () => {
 
     const fetchMock = vi
       .fn()
+      // Read receipt + typing indicator, sent before the media download.
+      .mockResolvedValueOnce(new Response("{}"))
       .mockResolvedValueOnce(new Response("download-failed", { status: 500 }))
       .mockResolvedValueOnce(new Response("{}"));
     vi.stubGlobal("fetch", fetchMock);
@@ -2255,6 +2271,14 @@ describe("/api/webhooks/whatsapp", () => {
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ ok: true });
+    // The read receipt and typing indicator go out before the media download.
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      "https://graph.facebook.com/v21.0/phone_1/messages",
+      expect.objectContaining({
+        body: expect.stringContaining('"typing_indicator":{"type":"text"}'),
+      }),
+    );
     expect(mocks.streamChat).not.toHaveBeenCalled();
     expect(mocks.prismaMessageUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -2290,6 +2314,8 @@ describe("/api/webhooks/whatsapp", () => {
 
     const fetchMock = vi
       .fn()
+      // Read receipt + typing indicator, sent before the media download.
+      .mockResolvedValueOnce(new Response("{}"))
       .mockResolvedValueOnce(new Response("download-failed", { status: 500 }))
       .mockResolvedValueOnce(new Response("{}"));
     vi.stubGlobal("fetch", fetchMock);

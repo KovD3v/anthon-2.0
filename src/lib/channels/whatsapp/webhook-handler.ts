@@ -614,6 +614,16 @@ async function handleMessage(
       return;
     }
 
+    // An answer always follows from here (the model's or a fallback), so mark
+    // the message read and show "typing" before the media download and the
+    // transcription. Meta dismisses it at the reply or after 25 s; its docs do
+    // not say that resending for the same message renews it, so it is sent once.
+    const typingIndicatorStartedAt = performance.now();
+    const typingIndicator = sendWhatsAppTypingIndicator(messageId).then(() => {
+      latency.typingIndicatorMs = elapsedMs(typingIndicatorStartedAt);
+    });
+    safeWaitUntil(typingIndicator);
+
     const routineProposalAllowed = isRoutineFeatureEnabled({
       distinctId: user.id,
       role: user.role,
@@ -818,11 +828,6 @@ async function handleMessage(
     let assistantText = "";
     let assistantMessageId: string | undefined;
     const voiceSystemLoad = startVoiceSystemLoad(user);
-    const typingIndicatorStartedAt = performance.now();
-    const typingIndicator = sendWhatsAppTypingIndicator(messageId).then(() => {
-      latency.typingIndicatorMs = elapsedMs(typingIndicatorStartedAt);
-    });
-    safeWaitUntil(typingIndicator);
     try {
       const aiFlowStartedAt = performance.now();
       const flowResult = await runChannelFlow({
