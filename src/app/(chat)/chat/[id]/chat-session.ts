@@ -58,6 +58,11 @@ export interface ChatSessionOptions {
   onData: ChatOnDataCallback<ChatUIMessage>;
   onFinish: () => void;
   onError: (error: Error) => void;
+  /**
+   * The server has answered a Stop on a turn whose connection was already
+   * lost. The turn ended earlier, so `onFinish` does not run again.
+   */
+  onLostTurnStopped: () => void;
 }
 
 /** What the AI SDK writes and the screen reads. Independent of the SDK code. */
@@ -377,7 +382,10 @@ export class ChatSession {
       isQuestionShown ? shownText.length : undefined,
     );
     const stopping = stopped.then(async () => {
-      if (!running) return;
+      if (!running) {
+        this.getOptions().onLostTurnStopped();
+        return;
+      }
       const hadEnded = !isInProgress(state.status);
       await engine.stop();
       // The turn the person stopped may also have failed; that is no news.

@@ -20,6 +20,7 @@ import {
   extractTextFromParts,
   hasPendingVoiceGeneration,
   hasPersistedAssistantResponseForClientMessage,
+  isVoiceGenerationPending,
 } from "@/lib/chat-client";
 import { reportClientError } from "@/lib/client-error-reporting";
 import type { RoutineCardData } from "@/lib/coaching/routine";
@@ -576,6 +577,8 @@ export function ChatConversationClient({
         }
       });
     },
+    // The usage read after that turn came before the server saved it.
+    onLostTurnStopped: refreshUsage,
     onError: (error) => {
       if (resentMessageRef.current) resentMessageRef.current.error = error;
       setIsAssistantReasoning(false);
@@ -1155,18 +1158,20 @@ export function ChatConversationClient({
     };
   }, [hasUnresolvedVoiceGeneration, refreshChatData, setMessages]);
 
-  // A voice job adds its cost to usage when it ends.
-  const pendingVoiceCount = chatData.messages.filter(
-    ({ voice }) =>
-      voice?.status === "PENDING" || voice?.status === "PROCESSING",
-  ).length;
-  const previousPendingVoiceCountRef = useRef(pendingVoiceCount);
+  // A voice job adds its cost to usage when it ends. Another job can begin in
+  // the same read, so compare the messages, not their number.
+  const pendingVoiceIds = chatData.messages
+    .filter(isVoiceGenerationPending)
+    .map(({ id }) => id)
+    .join(",");
+  const previousPendingVoiceIdsRef = useRef(pendingVoiceIds);
   useEffect(() => {
-    const voiceSettled =
-      pendingVoiceCount < previousPendingVoiceCountRef.current;
-    previousPendingVoiceCountRef.current = pendingVoiceCount;
-    if (voiceSettled) refreshUsage();
-  }, [pendingVoiceCount, refreshUsage]);
+    const previous = previousPendingVoiceIdsRef.current;
+    previousPendingVoiceIdsRef.current = pendingVoiceIds;
+    if (!previous) return;
+    const pending = new Set(pendingVoiceIds.split(","));
+    if (previous.split(",").some((id) => !pending.has(id))) refreshUsage();
+  }, [pendingVoiceIds, refreshUsage]);
 
   useEffect(() => () => inputWarmup.dispose(), [inputWarmup]);
 

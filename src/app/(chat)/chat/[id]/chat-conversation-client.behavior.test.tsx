@@ -1282,6 +1282,8 @@ describe("ChatConversationClient pagination and recovery", () => {
     renderConversation(failedTurn);
 
     await waitFor(() => expect(mocks.clearError).toHaveBeenCalledOnce());
+    // The saved answer has its usage counted now.
+    expect(mocks.refreshUsage).toHaveBeenCalledOnce();
 
     expect(fetchMock).toHaveBeenCalledWith("/api/guest/chats/chat-1");
     expect(mocks.setMessages).toHaveBeenCalledWith(
@@ -1660,7 +1662,8 @@ describe("ChatConversationClient pagination and recovery", () => {
       );
     });
 
-    it("refreshes usage once for each answer that ends, finished, stopped or failed", async () => {
+    // A stopped answer: chat-session.test.ts, where Stop runs for real.
+    it("refreshes usage once for each answer that ends, finished or failed", async () => {
       const view = renderConversation();
       const showStatus = (status: typeof mocks.chatState.status) => {
         mocks.chatState.status = status;
@@ -1675,8 +1678,8 @@ describe("ChatConversationClient pagination and recovery", () => {
       showStatus("submitted");
       showStatus("streaming");
       expect(mocks.refreshUsage).not.toHaveBeenCalled();
-      // The AI SDK ends a finished, a stopped and a failed answer the same way:
-      // a final status, then onFinish.
+      // The AI SDK ends a finished and a failed answer the same way: a final
+      // status, then onFinish.
       showStatus("ready");
       await finishAnswer();
       expect(mocks.refreshUsage).toHaveBeenCalledTimes(1);
@@ -1718,6 +1721,38 @@ describe("ChatConversationClient pagination and recovery", () => {
 
       // The read after the answer sees one voice job done: one refresh for the
       // answer, one for the voice job.
+      await finishAnswer();
+      await waitFor(() => expect(mocks.refreshUsage).toHaveBeenCalledTimes(2));
+    });
+
+    it("refreshes usage when a voice job ends in the read where another begins", async () => {
+      const voiceAnswer = (id: string, status: "PENDING" | "READY") => ({
+        id,
+        role: "assistant" as const,
+        content: "Risposta",
+        parts: [{ type: "text", text: "Risposta" }],
+        createdAt: "2026-07-15T12:00:03.000Z",
+        voice: { status },
+      });
+      const firstPending: ChatData = {
+        ...initialChatData,
+        messages: [voiceAnswer("a1", "PENDING")],
+      };
+      const firstReadySecondPending: ChatData = {
+        ...initialChatData,
+        messages: [voiceAnswer("a1", "READY"), voiceAnswer("a2", "PENDING")],
+      };
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          async () =>
+            new Response(JSON.stringify(firstReadySecondPending), {
+              status: 200,
+            }),
+        ),
+      );
+      renderConversation(firstPending);
+
       await finishAnswer();
       await waitFor(() => expect(mocks.refreshUsage).toHaveBeenCalledTimes(2));
     });

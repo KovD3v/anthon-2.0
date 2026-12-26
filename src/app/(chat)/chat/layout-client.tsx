@@ -802,8 +802,10 @@ export function LayoutClient({
 
   useEffect(() => {
     // Focus and visibilitychange arrive together when a tab comes back: one
-    // request per return. The first load counts as one.
-    let hasRefreshedSinceReturn = document.visibilityState !== "hidden";
+    // request per return. The first load counts as one when the window has
+    // focus; otherwise its first focus is the return.
+    let hasRefreshedSinceReturn =
+      document.visibilityState !== "hidden" && document.hasFocus();
     const refreshOnReturn = () => {
       if (document.visibilityState !== "visible") {
         hasRefreshedSinceReturn = false;

@@ -554,6 +554,7 @@ describe("usage meter refresh", () => {
   });
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
     Reflect.deleteProperty(document, "visibilityState");
   });
 
@@ -641,6 +642,18 @@ describe("usage meter refresh", () => {
     await setVisibility("hidden");
     await tick(1_000);
     await setVisibility("visible");
+    expect(usageCalls).toHaveLength(2);
+  });
+
+  it("refreshes on the first focus of a window that opened without it", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    renderGuest();
+    await tick(0);
+    expect(usageCalls).toHaveLength(1);
+
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
     expect(usageCalls).toHaveLength(2);
   });
 
