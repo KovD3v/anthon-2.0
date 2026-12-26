@@ -1110,6 +1110,10 @@ describe("ChatConversationClient pagination and recovery", () => {
       });
 
       expect(fetchMock).toHaveBeenCalledTimes(downloads);
+      // Each download reaches the screen.
+      await waitFor(() =>
+        expect(mocks.setMessages).toHaveBeenCalledTimes(downloads),
+      );
     },
   );
 
@@ -2494,6 +2498,70 @@ describe("ChatConversationClient pagination and recovery", () => {
 
     expect(messageOrder()).toEqual(["Domanda nuova"]);
   });
+
+  it.each([
+    ["while the new answer is written", false, ["Domanda nuova"]],
+    ["after Stop kept the edit unsent", true, []],
+  ])(
+    "does not bring an edited message back from a read older than the edit, %s",
+    async (_when, isStopped, shown) => {
+      mocks.isGuest = false;
+      mocks.useRealSession = true;
+      const [question, answer] = initialChatData.messages;
+      const beforeEdit = {
+        ...initialChatData,
+        messages: [
+          { ...question, clientMessageId: "sent-earlier" },
+          {
+            ...answer,
+            voice: { status: "PENDING", isExplicitRequest: false },
+          },
+        ],
+      } as ChatData;
+      const oldRead = deferredResponse();
+      const patch = deferredResponse();
+      const requests: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+          const method = init?.method ?? "GET";
+          requests.push(method);
+          if (method === "PATCH") return patch.promise;
+          if (requests.length === 1) return oldRead.promise;
+          return new Promise<Response>(() => {});
+        }),
+      );
+      const user = userEvent.setup();
+      renderConversation(beforeEdit);
+      // The voice check reads 750 ms after the chat opens.
+      await waitFor(() => expect(requests).toEqual(["GET"]), {
+        timeout: 3_000,
+      });
+
+      await user.click(screen.getByRole("button", { name: "Modifica" }));
+      await user.click(screen.getByRole("button", { name: "Salva modifica" }));
+      await waitFor(() => expect(requests).toEqual(["GET", "PATCH"]));
+      if (isStopped)
+        await user.click(screen.getByRole("button", { name: "Ferma test" }));
+      await act(async () => patch.resolve(new Response(null, { status: 204 })));
+      await waitFor(() =>
+        expect(
+          screen.queryAllByRole("listitem").map((item) => item.textContent),
+        ).toEqual(shown),
+      );
+      expect(requests.includes("POST")).toBe(!isStopped);
+
+      await act(async () => oldRead.resolve(Response.json(beforeEdit)));
+      // The check reads again only after it has shown what it got.
+      await waitFor(() => expect(requests.at(-1)).toBe("GET"), {
+        timeout: 3_000,
+      });
+
+      expect(
+        screen.queryAllByRole("listitem").map((item) => item.textContent),
+      ).toEqual(shown);
+    },
+  );
 
   it("keeps the old answer when a regeneration is stopped while its code loads", async () => {
     const fetchMock = vi.fn();

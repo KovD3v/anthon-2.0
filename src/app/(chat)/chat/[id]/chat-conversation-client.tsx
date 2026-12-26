@@ -1784,6 +1784,8 @@ export function ChatConversationClient({
         // The request carries only the new message, and the answer's own
         // download brings the chat as the server keeps it.
         setMessages(() => previousMessages);
+        // A read that began before the edit would bring the old message back.
+        latestReadRef.current = Promise.resolve(previousMessages);
         // Stop pressed while the server stored the edit.
         await orStopped(Promise.resolve());
         beginClientTrace(editedMessageId);
