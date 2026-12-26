@@ -1293,6 +1293,15 @@ export function ChatConversationClient({
         if (paywallCard) {
           return paywallCard;
         }
+        if (
+          parsed.retryable === true &&
+          parsed.error === "Generation already in progress"
+        ) {
+          return {
+            title: "Sto ancora finendo la risposta precedente",
+            message: "Riprova tra qualche secondo.",
+          };
+        }
         return { message: parsed.error || chatError.message };
       }
     } catch {
@@ -2049,8 +2058,10 @@ export function ChatConversationClient({
         isLoading={isLoading}
         onStop={() => {
           stopWaitingRef.current?.();
-          stopAwaitingLostAnswerRef.current?.();
+          // Before the wait for a lost answer ends: its state tells the
+          // session that the turn still runs on the server.
           stop();
+          stopAwaitingLostAnswerRef.current?.();
           setIsResponseSettling(false);
         }}
         disableAttachments={isGuest}

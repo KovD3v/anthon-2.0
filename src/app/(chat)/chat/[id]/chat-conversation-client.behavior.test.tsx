@@ -1595,6 +1595,12 @@ describe("ChatConversationClient pagination and recovery", () => {
     );
 
     await waitFor(() => expect(mocks.captureException).not.toHaveBeenCalled());
+    // The person reads Italian, not the server's English reason.
+    expect(
+      screen.getByText("Sto ancora finendo la risposta precedente"),
+    ).toBeTruthy();
+    expect(screen.getByText("Riprova tra qualche secondo.")).toBeTruthy();
+    expect(screen.queryByText(/Generation already in progress/)).toBeNull();
 
     mocks.chatState.error = new Error(
       JSON.stringify({

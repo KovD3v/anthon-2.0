@@ -17,11 +17,14 @@ export type {
   AiUsagePersistedAssistant,
   AiUsageRecovery,
   AiUsageReservationResult,
+  AiUsageStopRequest,
 } from "./reservations";
 export {
+  readAiUsageStopRequest,
   reconcileAiUsageForRecovery,
   reconcileAiUsageInTransaction,
   releaseAiUsageReservation,
+  requestAiUsageStop,
   reserveAiUsage,
 } from "./reservations";
 // Types

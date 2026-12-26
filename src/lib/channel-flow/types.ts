@@ -58,6 +58,11 @@ export interface InboundContext {
   };
   execution?: {
     mode?: "stream" | "text";
+    /**
+     * The person can stop this streamed turn from the browser. The turn then
+     * keeps the text they saw as the answer and is charged as one message.
+     */
+    stoppable?: boolean;
     /** Controls diagnostic metadata in UI stream/recovery/replay responses. */
     includeTechnicalMetrics?: boolean;
     /** Enables expanded profiler collection for an authorized private owner. */

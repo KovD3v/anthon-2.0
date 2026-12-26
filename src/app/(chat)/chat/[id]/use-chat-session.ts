@@ -68,9 +68,9 @@ export function useChatSession(options: UseChatSessionOptions) {
     },
     [state],
   );
-  const getMessages = () => state.messages;
-  const getStatus = () => state.status;
-  const getError = () => state.error;
+  const getMessages = () => state.shownMessages;
+  const getStatus = () => state.shownStatus;
+  const getError = () => state.shownError;
 
   return {
     messages: useSyncExternalStore(

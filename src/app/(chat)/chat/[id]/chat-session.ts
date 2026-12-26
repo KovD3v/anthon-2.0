@@ -1,5 +1,5 @@
 import type { ChatOnDataCallback, ChatState, ChatStatus } from "ai";
-import type { ChatUIMessage } from "@/lib/chat-client";
+import { type ChatUIMessage, extractTextFromParts } from "@/lib/chat-client";
 import type { ClientTraceCollector } from "@/lib/response-profiler/client-trace";
 import type { DeferredModule } from "../../lib/deferred-module";
 
@@ -17,6 +17,37 @@ type Listener = () => void;
 
 /** The visitor pressed stop before the message left the browser. */
 export class MessageNotSentError extends Error {}
+
+/** The server answers a Stop within three seconds; a slow network adds more. */
+const STOP_REQUEST_TIMEOUT_MS = 6000;
+
+/**
+ * Tells the server that the person pressed Stop on the answer to a message.
+ * The server keeps `shownChars` of its own text, saves it and frees the chat.
+ * Resolves to whether that happened; a failed request resolves to `false`.
+ */
+async function requestAnswerStop(clientMessageId: string, shownChars: number) {
+  const timeout = new AbortController();
+  const timer = setTimeout(() => timeout.abort(), STOP_REQUEST_TIMEOUT_MS);
+  try {
+    const response = await fetch("/api/chat", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ clientMessageId, shownChars }),
+      // The request must also arrive when the page is left right after Stop.
+      keepalive: true,
+      signal: timeout.signal,
+    });
+    const result = (await response.json().catch(() => null)) as {
+      stopped?: unknown;
+    } | null;
+    return response.status === 200 && result?.stopped === true;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export interface ChatSessionOptions {
   isGuest: boolean;
@@ -38,13 +69,52 @@ class ChatSessionState implements ChatState<ChatUIMessage> {
   #messages: ChatUIMessage[];
   #status: ChatStatus = "ready";
   #error: Error | undefined;
+  /** What the screen keeps showing while the engine goes on underneath. */
+  #heldMessages: ChatUIMessage[] | null = null;
+  #heldStatus: { status: ChatStatus; error: Error | undefined } | null = null;
 
   constructor(messages: ChatUIMessage[]) {
     this.#messages = messages;
   }
 
   #notify(topic: keyof ChatSessionState["listeners"]) {
+    if (topic === "messages" ? this.#heldMessages : this.#heldStatus) return;
     for (const listener of this.listeners[topic]) listener();
+  }
+
+  get shownMessages() {
+    return this.#heldMessages ?? this.#messages;
+  }
+  get shownStatus() {
+    return this.#heldStatus ? this.#heldStatus.status : this.#status;
+  }
+  get shownError() {
+    return this.#heldStatus ? this.#heldStatus.error : this.#error;
+  }
+
+  /** Freezes the screen as it is now; the engine keeps its own state. */
+  hold() {
+    this.#heldMessages = null;
+    this.#notify("messages");
+    this.#heldMessages = this.#messages;
+    this.#heldStatus = { status: this.#status, error: this.#error };
+  }
+  releaseStatus() {
+    if (!this.#heldStatus) return;
+    this.#heldStatus = null;
+    this.#notify("status");
+    this.#notify("error");
+  }
+  releaseMessages() {
+    if (!this.#heldMessages) return;
+    this.#heldMessages = null;
+    this.#notify("messages");
+  }
+  /** The text at the press stays; words that arrived after it are dropped. */
+  keepHeldMessages() {
+    if (!this.#heldMessages) return;
+    this.#messages = this.#heldMessages;
+    this.releaseMessages();
   }
 
   get messages() {
@@ -95,6 +165,8 @@ export class ChatSession {
   #engine: ChatEngine | null = null;
   /** Set while a message on screen waits for the engine. */
   #cancelWaiting: (() => void) | null = null;
+  /** Set while the server is ending a turn the person stopped. */
+  #stopping: Promise<void> | null = null;
 
   constructor(
     readonly id: string,
@@ -115,6 +187,9 @@ export class ChatSession {
   }
 
   sendMessage = async (message: OutgoingMessage): Promise<void> => {
+    // A message sent while a stopped turn is still ending would be refused.
+    if (this.#stopping) await this.#stopping;
+    this.state.keepHeldMessages();
     const loaded = this.engineModule.peek();
     if (loaded) return this.#start(loaded).sendMessage(message);
 
@@ -161,16 +236,67 @@ export class ChatSession {
   ) => {
     this.state.messages =
       typeof update === "function" ? update(this.state.messages) : update;
+    // The caller's messages are the server's: show them.
+    this.state.releaseMessages();
   };
 
   stop = async () => {
-    if (!this.#cancelWaiting) return this.#engine?.stop();
+    if (!this.#cancelWaiting) return this.#stopAnswer();
     // Nothing was sent yet, so there is no response to finish. The pending
     // `sendMessage` rejects, so its caller can give the message back.
     this.#cancelWaiting();
     this.#cancelWaiting = null;
     this.state.status = "ready";
   };
+
+  /**
+   * Stop on an answer of a signed-in person. Closing the connection does not
+   * end the turn on the server, so the server is asked to end it and to keep
+   * the text on screen. The screen stays as it was at the press until the
+   * server has answered, and then shows what the server saved.
+   */
+  #stopAnswer() {
+    const engine = this.#engine;
+    if (!engine || this.#stopping) return this.#stopping ?? undefined;
+    const { state } = this;
+    const { status, messages } = state;
+    const answer = messages.at(-1);
+    const sent = [...messages].reverse().find(({ role }) => role === "user");
+    const clientMessageId = sent?.clientMessageId ?? sent?.id;
+    // After a lost connection the turn still runs although the status is an
+    // error; nothing is in progress in any other state.
+    const running = status === "submitted" || status === "streaming";
+    if (
+      this.getOptions().isGuest ||
+      !clientMessageId ||
+      !(running || status === "error")
+    ) {
+      return engine.stop();
+    }
+
+    if (running) state.hold();
+    const stopped = requestAnswerStop(
+      clientMessageId,
+      answer?.role === "assistant"
+        ? extractTextFromParts(answer.parts).length
+        : 0,
+    );
+    const stopping = stopped.then(async () => {
+      if (!running) return;
+      await engine.stop();
+      // The turn the person stopped may also have failed; that is no news.
+      if (state.status === "error") {
+        state.error = undefined;
+        state.status = "ready";
+      }
+      state.releaseStatus();
+    });
+    this.#stopping = stopping;
+    void stopping.finally(() => {
+      if (this.#stopping === stopping) this.#stopping = null;
+    });
+    return running ? stopping : undefined;
+  }
 
   clearError = () => {
     if (this.state.status !== "error") return;

@@ -649,6 +649,9 @@ export async function handleWebChatPost(request: Request) {
           },
           execution: {
             mode: "stream",
+            // Photos and audio go to the model on a path that cannot say
+            // what a stopped call used, so those turns end as before.
+            stoppable: !hasImages && !aiHasAudio,
             abortSignal: request.signal,
             includeTechnicalMetrics,
             includeTechnicalDiagnostics,

@@ -22,6 +22,8 @@ import { freezeTurnDecision, type TurnDecision } from "@/lib/ai/turn-decision";
 import { serializeSafeTurnDecision } from "@/lib/ai/turn-decision-metadata";
 import { createLogger } from "@/lib/logger";
 import {
+  type AiUsageStopRequest,
+  readAiUsageStopRequest,
   reconcileAiUsageForRecovery,
   releaseAiUsageReservation,
   reserveAiUsage,
@@ -97,6 +99,20 @@ function finishMetadata(
       metrics.capabilitiesUsed,
     ),
   };
+}
+
+/** How often a stoppable turn reads its Stop mark. */
+const STOP_CHECK_INTERVAL_MS = 1000;
+/** The longest turn is shorter: the checks end even if the turn never does. */
+const STOP_CHECK_LIMIT = 90;
+
+/** The part of the sent text that the person had on screen. */
+function cutAtShownLength(text: string, shownChars: number | undefined) {
+  if (shownChars === undefined || shownChars >= text.length) return text;
+  const lastUnit = text.charCodeAt(shownChars - 1);
+  // Never keep the first half of a character that takes two units.
+  const splitsPair = lastUnit >= 0xd800 && lastUnit <= 0xdbff;
+  return text.slice(0, splitsPair ? shownChars - 1 : shownChars);
 }
 
 function stripHistoricalExecutionRoute<T extends object>(metrics: T) {
@@ -798,6 +814,115 @@ export async function runChannelFlow(
   const detachRequestAbort = () =>
     requestAbortSignal?.removeEventListener("abort", forwardRequestAbort);
 
+  // Stop pressed in the browser can reach another server instance, so it is
+  // written on this turn's reservation row and read here: one small read a
+  // second, from now until the turn is paid, released or over.
+  let stopRequest: AiUsageStopRequest | undefined;
+  let stoppedMetrics: RunChannelFlowResult["metrics"];
+  let sentText = "";
+  let stopWatchOpen =
+    ctx.execution?.stoppable === true &&
+    mode === "stream" &&
+    ctx.persistence?.saveAssistantMessage !== false;
+  let stopChecks = 0;
+  let stopCheck: ReturnType<typeof setTimeout> | undefined;
+  const endStopWatch = () => {
+    stopWatchOpen = false;
+    clearTimeout(stopCheck);
+  };
+  const watchForStop = () => {
+    if (
+      !stopWatchOpen ||
+      !usageReservationId ||
+      !usageReservationClaimToken ||
+      usageReservationState !== "reserved" ||
+      stopChecks >= STOP_CHECK_LIMIT
+    ) {
+      return;
+    }
+    stopChecks += 1;
+    const reservationId = usageReservationId;
+    const claimToken = usageReservationClaimToken;
+    stopCheck = setTimeout(async () => {
+      let request: AiUsageStopRequest | null = null;
+      try {
+        request = await readAiUsageStopRequest({
+          reservationId,
+          claimToken,
+          userId: ctx.userId,
+        });
+      } catch {
+        // A failed read only delays Stop until the next one.
+      }
+      if (!request || !stopWatchOpen || usageReservationState !== "reserved") {
+        watchForStop();
+        return;
+      }
+      stopRequest = request;
+      // A stopped turn is charged, so the abort below must not release it.
+      usageReservationState = "settling";
+      ctx.execution?.traceCollector?.markCancelled();
+      generationAbortController.abort(
+        new DOMException("The person stopped the answer", "AbortError"),
+      );
+    }, STOP_CHECK_INTERVAL_MS);
+  };
+  let stoppedTurnSettlement: Promise<void> | undefined;
+  /** Saves what the person saw and charges the turn as one message, once. */
+  const settleStoppedTurn = () => {
+    stoppedTurnSettlement ??= (async () => {
+      if (!stopRequest || !usageReservationId || !usageReservationClaimToken) {
+        return;
+      }
+      const text = cutAtShownLength(sentText, stopRequest.shownChars);
+      // No model call ran, or it ended as Stop arrived: its own numbers hold.
+      const metrics = stoppedMetrics ??
+        finalMetrics ?? {
+          model: "unknown",
+          inputTokens: 0,
+          outputTokens: 0,
+          reasoningTokens: null,
+          toolCalls: null,
+          ragUsed: false,
+          ragChunksCount: 0,
+          costUsd: 0,
+          generationTimeMs: 0,
+          reasoningTimeMs: null,
+        };
+      if (text.trim()) {
+        await persistGeneratedOutput({
+          text,
+          metrics,
+          allowMemoryExtraction: memoryEnabled && capabilityMetadataValid,
+        });
+        return;
+      }
+      // Stopped before the first word: nothing to keep, still one message.
+      try {
+        await reconcileAiUsageForRecovery({
+          reservationId: usageReservationId,
+          claimToken: usageReservationClaimToken,
+          userId: ctx.userId,
+          text,
+          metrics,
+          capabilityPlannerMode: capabilityMetadataValid
+            ? capabilityPlannerMode
+            : undefined,
+          capabilityDecision: capabilityMetadataValid
+            ? capabilityDecision
+            : undefined,
+          memoryRecallDecision,
+        });
+        markUsageReservationSettled();
+      } catch (error) {
+        resetUsageReservationSettlement();
+        throw error;
+      }
+    })();
+    return stoppedTurnSettlement;
+  };
+  watchForStop();
+
   const memoryAvailable = !isGuest && memoryEnabled;
   const loadMemoryTargets = () =>
     Promise.all([
@@ -865,6 +990,9 @@ export async function runChannelFlow(
       includeTechnicalDiagnostics: ctx.execution?.includeTechnicalDiagnostics,
       waitUntil: ctx.execution?.waitUntil ?? ctx.persistence?.waitUntil,
       abortSignal: generationAbortController.signal,
+      onAbort: ({ metrics }) => {
+        stoppedMetrics = stripHistoricalExecutionRoute(metrics);
+      },
       onFinish: async ({
         text,
         metrics,
@@ -944,6 +1072,17 @@ export async function runChannelFlow(
     streamResult = await startStreamChat();
   } catch (error) {
     detachRequestAbort();
+    endStopWatch();
+    if (stopRequest) {
+      // Stop arrived before the answer began: the aborted start is expected.
+      await settleStoppedTurn().catch((settlementError) => {
+        runLogger.error(
+          "usage.stopped_turn_settlement_failed",
+          "Failed settling a stopped turn",
+          { error: settlementError, userId: ctx.userId },
+        );
+      });
+    }
     await releaseUsageReservationOnce();
     throw error;
   }
@@ -1026,6 +1165,9 @@ export async function runChannelFlow(
                     while (true) {
                       const { done, value } = await reader.read();
                       if (done) break;
+                      // After Stop nothing more reaches the browser.
+                      if (stopRequest) continue;
+                      if (value.type === "text-delta") sentText += value.delta;
                       if (value.type === "reasoning-start") {
                         if (!reasoningActive) {
                           reasoningActive = true;
@@ -1109,6 +1251,10 @@ export async function runChannelFlow(
                   streamable = requireStreamable(await startStreamChat());
                 }
 
+                if (stopRequest) {
+                  await settleStoppedTurn();
+                  return;
+                }
                 if (sourceErrored || !finalMetrics) {
                   await releaseUsageReservationOnce();
                   return;
@@ -1124,10 +1270,23 @@ export async function runChannelFlow(
                     : {}),
                 });
               } catch (error) {
+                // A stopped turn can end in an aborted start or a refused
+                // save of the full answer; it is settled all the same. Only
+                // when that fails is it released, so the chat stays usable.
+                let failure = error;
+                if (stopRequest) {
+                  try {
+                    await settleStoppedTurn();
+                    return;
+                  } catch (settlementError) {
+                    failure = settlementError;
+                  }
+                }
                 await releaseUsageReservationOnce();
-                throw error;
+                throw failure;
               } finally {
                 detachRequestAbort();
+                endStopWatch();
               }
             },
             onError: () =>
