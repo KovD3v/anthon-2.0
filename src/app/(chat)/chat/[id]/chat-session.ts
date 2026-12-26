@@ -164,6 +164,9 @@ class ChatSessionState implements ChatState<ChatUIMessage> {
   snapshot = <T>(value: T): T => structuredClone(value);
 }
 
+const isInProgress = (status: ChatStatus) =>
+  status === "submitted" || status === "streaming";
+
 /**
  * The server's messages with the turn in progress at the end. The read may
  * have begun before that turn, or see only its question.
@@ -274,13 +277,16 @@ export class ChatSession {
     if (this.#cancelWaiting === cancel) this.#cancelWaiting = null;
   }
 
-  /** A list is the server's; a function changes what is on screen. */
+  /**
+   * A list is the server's; a function changes what is on screen. The server
+   * may not have saved the turn in progress, or the one being stopped, yet.
+   */
   setMessages = (
     update: ChatUIMessage[] | ((current: ChatUIMessage[]) => ChatUIMessage[]),
   ) => {
     const { state } = this;
     if (typeof update === "function") return state.update(update);
-    if (state.status === "submitted" || state.status === "streaming") {
+    if (isInProgress(state.shownStatus)) {
       return state.update((current) => withTurnInProgress(update, current));
     }
     state.messages = update;
@@ -311,7 +317,7 @@ export class ChatSession {
     const clientMessageId = sent?.clientMessageId ?? sent?.id;
     // After a lost connection the turn still runs although the status is an
     // error; nothing is in progress in any other state.
-    const running = status === "submitted" || status === "streaming";
+    const running = isInProgress(status);
     if (
       this.getOptions().isGuest ||
       !clientMessageId ||
@@ -329,6 +335,7 @@ export class ChatSession {
     );
     const stopping = stopped.then(async () => {
       if (!running) return;
+      const hadEnded = !isInProgress(state.status);
       await engine.stop();
       // The turn the person stopped may also have failed; that is no news.
       if (state.status === "error") {
@@ -336,6 +343,9 @@ export class ChatSession {
         state.status = "ready";
       }
       state.releaseStatus();
+      // The read that followed that end may have come before the server saved
+      // the turn; the connection closed here is followed by its own.
+      if (hadEnded) this.getOptions().onFinish();
     });
     this.#stopping = stopping;
     void stopping.finally(() => {

@@ -306,21 +306,29 @@ export function ChatConversationClient({
     [chatData.messages],
   );
 
-  const refreshChatData = useCallback(async () => {
-    try {
-      const response = await fetch(`${apiBase}/chats/${chatId}`);
-      if (response.ok) {
-        const [data] = await Promise.all([
-          response.json(),
-          whenMessagesCanRender(),
-        ]);
-        setChatData(data);
-        return convertToUIMessages(data.messages);
+  const latestReadRef = useRef<Promise<ChatUIMessage[] | null> | null>(null);
+  const refreshChatData = useCallback(() => {
+    const load = async () => {
+      try {
+        const response = await fetch(`${apiBase}/chats/${chatId}`);
+        if (response.ok) {
+          const [data] = await Promise.all([
+            response.json(),
+            whenMessagesCanRender(),
+          ]);
+          // A slow read lacks what a later one has seen, such as the next turn.
+          if (latestReadRef.current !== read) return latestReadRef.current;
+          setChatData(data);
+          return convertToUIMessages(data.messages);
+        }
+      } catch (err) {
+        reportClientError(err, { source: "chat.refresh_data" });
       }
-    } catch (err) {
-      reportClientError(err, { source: "chat.refresh_data" });
-    }
-    return null;
+      return null;
+    };
+    const read: Promise<ChatUIMessage[] | null> = load();
+    latestReadRef.current = read;
+    return read;
   }, [apiBase, chatId]);
 
   async function loadMoreMessages() {
@@ -1645,10 +1653,10 @@ export function ChatConversationClient({
       setMessages(streamingMessages);
       setChatData(chatData);
     };
-    const msgIndex = streamingMessages.findIndex((m) => m.id === messageId);
-    if (msgIndex !== -1) {
-      setMessages(streamingMessages.slice(0, msgIndex));
-    }
+    setMessages((current) => {
+      const index = current.findIndex(({ id }) => id === messageId);
+      return index === -1 ? current : current.slice(0, index);
+    });
 
     setDeletingMessageId(messageId);
 

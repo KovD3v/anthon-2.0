@@ -1101,6 +1101,47 @@ describe("ChatConversationClient pagination and recovery", () => {
     expect(screen.getByTestId("feedback-enabled").textContent).toBe("true");
   });
 
+  it("does not let a slow read replace the messages of a later one", async () => {
+    const slowRefresh = deferredResponse();
+    const chatWith = (ids: string[]) =>
+      new Response(
+        JSON.stringify({
+          ...initialChatData,
+          messages: ids.map((id) => ({
+            ...initialChatData.messages[0],
+            id,
+            content: id,
+          })),
+        }),
+        { status: 200 },
+      );
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockReturnValueOnce(slowRefresh.promise)
+        .mockResolvedValue(chatWith(["first", "second"])),
+    );
+    renderConversation();
+    const { onFinish } = mocks.captureChatOptions.mock.calls.at(-1)?.[0] as {
+      onFinish: () => void;
+    };
+    const lastShownIds = () =>
+      mocks.setMessages.mock.calls
+        .at(-1)?.[0]
+        .map(({ id }: { id: string }) => id);
+
+    act(() => onFinish());
+    act(() => onFinish());
+    await waitFor(() => expect(lastShownIds()).toEqual(["first", "second"]));
+    await act(async () => {
+      slowRefresh.resolve(chatWith(["first"]));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    expect(lastShownIds()).toEqual(["first", "second"]);
+  });
+
   it("keeps retry disabled until a failed submission promise unwinds", async () => {
     let resolveSend: () => void = () => {};
     mocks.sendMessage.mockReturnValueOnce(
@@ -2042,6 +2083,22 @@ describe("ChatConversationClient pagination and recovery", () => {
       { method: "DELETE" },
     );
     expect(mocks.toastDismiss).toHaveBeenCalledWith("toast-1");
+  });
+
+  it("takes the message and what follows off the screen, also during an answer", async () => {
+    renderConversation();
+    fireEvent.click(screen.getByRole("button", { name: "Elimina" }));
+
+    // A list would count as the server's, which keeps the turn in progress.
+    await waitFor(() =>
+      expect(mocks.setMessages).toHaveBeenCalledWith(expect.any(Function)),
+    );
+    const remove = mocks.setMessages.mock.calls.at(-1)?.[0];
+    const messages = ["older", "user-new", "assistant-new", "web-2"].map(
+      (id) => ({ id }),
+    );
+    expect(remove(messages)).toEqual([{ id: "older" }]);
+    expect(remove([{ id: "older" }])).toEqual([{ id: "older" }]);
   });
 
   it("does not delete a message after an undo", async () => {

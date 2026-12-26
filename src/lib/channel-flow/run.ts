@@ -884,10 +884,11 @@ export async function runChannelFlow(
         return;
       }
       const text = cutAtShownLength(sentText, stopRequest.shownChars);
-      // The numbers of a model call that ended by itself are exact, those of an
-      // interrupted one are an estimate, and without a call there are none.
-      const metrics = finalMetrics ??
-        stoppedMetrics ?? {
+      // After an abort `finalMetrics` counts only the finished steps, and
+      // `stoppedMetrics` adds an estimate of the interrupted one. A model call
+      // that ended by itself reports no abort; without a call there is neither.
+      const metrics = stoppedMetrics ??
+        finalMetrics ?? {
           model: "unknown",
           inputTokens: 0,
           outputTokens: 0,

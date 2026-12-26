@@ -85,14 +85,17 @@ function startModel({
     },
     /** The provider finished: the flow gets the whole answer to save. */
     async finish(text: string) {
+      // The SDK calls this once its stream has closed: an abort that comes
+      // during the call is no longer reported.
+      const wasEnded = model.ended;
+      model.ended = true;
       let failure: unknown;
       await model.options
         ?.onFinish?.({ text, metrics: FULL_METRICS })
         .catch((error: unknown) => {
           failure = error;
         });
-      if (model.ended) return;
-      model.ended = true;
+      if (wasEnded) return;
       if (failure) controller.enqueue({ type: "error", errorText: "failed" });
       controller.close();
     },
@@ -436,6 +439,28 @@ describe("a stopped web turn", () => {
     );
     expect(sent).not.toContain('"type":"error"');
     expect(mocks.releaseAiUsageReservation).not.toHaveBeenCalled();
+  });
+
+  it("counts the interrupted call too when Stop comes after a finished tool step", async () => {
+    const { model, body } = await startTurn();
+    // The SDK reports the abort, and then the end with the finished steps only.
+    const { options } = model;
+    if (!options) throw new Error("no model call");
+    const { onAbort, onFinish } = options;
+    options.onAbort = async (result) => {
+      await onAbort?.(result);
+      await onFinish?.({ text: "", metrics: metrics(1) });
+    };
+    model.write("uno due tre");
+    await vi.advanceTimersByTimeAsync(0);
+    mocks.readAiUsageStopRequest.mockResolvedValue({ shownChars: 4 });
+    await second();
+    await body;
+
+    expect(savedTexts()).toEqual(["uno "]);
+    expect(mocks.persistAssistantOutput.mock.calls[0][0].metrics).toEqual(
+      STOPPED_METRICS,
+    );
   });
 
   it("stops at the next read when one read of the mark fails", async () => {

@@ -525,6 +525,39 @@ describe("ChatSession: Stop on an answer of a signed-in person", () => {
     expect(turn.shownText()).toBe("Ciao atleta");
   });
 
+  it("keeps the shown text when the connection drops during Stop, then asks for the saved messages again", async () => {
+    const turn = await startAnswer();
+    const { session } = turn;
+    const question = userMessage("web-1", "Domanda");
+
+    const stopping = session.stop();
+    turn.answer.drop();
+    await turn.sent;
+    expect(turn.options.onFinish).toHaveBeenCalledOnce();
+    // This read ends before the server has saved the stopped turn.
+    session.setMessages([question]);
+    expect(turn.shownText()).toBe("Ciao atleta");
+
+    turn.answerStop(stopped(true));
+    await stopping;
+
+    expect(turn.shownText()).toBe("Ciao atleta");
+    expect(session.state.shownStatus).toBe("ready");
+    expect(turn.options.onFinish).toHaveBeenCalledTimes(2);
+    session.setMessages([
+      question,
+      {
+        id: "saved-1",
+        role: "assistant",
+        parts: [{ type: "text", text: "Ciao atleta" }],
+      },
+    ]);
+    expect(session.state.shownMessages.map(({ id }) => id)).toEqual([
+      "web-1",
+      "saved-1",
+    ]);
+  });
+
   it("tells the server after a lost connection and holds the next message until then", async () => {
     const turn = await startAnswer();
     const { session } = turn;
