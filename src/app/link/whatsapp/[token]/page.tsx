@@ -85,6 +85,10 @@ function hashLinkToken(token: string) {
     .digest("hex");
 }
 
+// The confirmation is a courtesy sent after the response; never let a slow
+// WhatsApp API keep the function busy past this.
+const CONFIRMATION_SEND_TIMEOUT_MS = 5_000;
+
 async function sendWhatsAppMessage(to: string, text: string) {
   const token = process.env.WHATSAPP_ACCESS_TOKEN;
   const phoneId = process.env.WHATSAPP_PHONE_NUMBER_ID;
@@ -104,6 +108,7 @@ async function sendWhatsAppMessage(to: string, text: string) {
         type: "text",
         text: { body: text },
       }),
+      signal: AbortSignal.timeout(CONFIRMATION_SEND_TIMEOUT_MS),
     });
   } catch (e) {
     whatsappLinkLogger.error(
@@ -283,9 +288,13 @@ export default async function WhatsAppLinkTokenPage({
         }
       });
     }
-    await sendWhatsAppMessage(
-      outcome.phone,
-      "✅ Account collegato con successo! Ora puoi chattare direttamente da qui.",
+    const phone = outcome.phone;
+    // The link is saved: render now and send the confirmation afterwards.
+    after(() =>
+      sendWhatsAppMessage(
+        phone,
+        "✅ Account collegato con successo! Ora puoi chattare direttamente da qui.",
+      ),
     );
   }
 
