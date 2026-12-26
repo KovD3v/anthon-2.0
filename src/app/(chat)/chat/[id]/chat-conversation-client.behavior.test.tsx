@@ -1419,6 +1419,14 @@ describe("ChatConversationClient pagination and recovery", () => {
       await act(async () => {});
       expect(server.fetchMock).toHaveBeenCalledOnce();
       expect(mocks.setMessages).not.toHaveBeenCalled();
+
+      // The session calls this once the Stop has settled.
+      expect(mocks.refreshUsage).not.toHaveBeenCalled();
+      const { onLostTurnStopped } = mocks.captureChatOptions.mock.calls.at(
+        -1,
+      )?.[0] as { onLostTurnStopped: () => void };
+      act(() => onLostTurnStopped());
+      expect(mocks.refreshUsage).toHaveBeenCalledOnce();
     });
 
     it("shows the error at once, without a read, for a message sent while offline", async () => {

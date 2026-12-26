@@ -59,8 +59,9 @@ export interface ChatSessionOptions {
   onFinish: () => void;
   onError: (error: Error) => void;
   /**
-   * The server has answered a Stop on a turn whose connection was already
-   * lost. The turn ended earlier, so `onFinish` does not run again.
+   * A Stop on a turn whose connection was already lost has settled: the server
+   * answered it, or could not be reached. `onFinish` ran when the connection
+   * was lost and does not run again.
    */
   onLostTurnStopped: () => void;
 }

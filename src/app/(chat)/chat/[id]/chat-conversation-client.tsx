@@ -577,7 +577,7 @@ export function ChatConversationClient({
         }
       });
     },
-    // The usage read after that turn came before the server saved it.
+    // The usage read at the lost connection came before the server saved it.
     onLostTurnStopped: refreshUsage,
     onError: (error) => {
       if (resentMessageRef.current) resentMessageRef.current.error = error;
