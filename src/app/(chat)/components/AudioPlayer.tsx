@@ -22,12 +22,14 @@ export function AudioPlayer({
 }: AudioPlayerProps) {
   const audioRef = useRef<HTMLAudioElement>(null);
   const progressTrackRef = useRef<HTMLDivElement>(null);
+  const playerRef = useRef<HTMLDivElement>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [isLoaded, setIsLoaded] = useState(false);
   const [hasError, setHasError] = useState(false);
   const [progressTrackWidth, setProgressTrackWidth] = useState(0);
+  const [isNearView, setIsNearView] = useState(false);
 
   useEffect(() => {
     const track = progressTrackRef.current;
@@ -60,6 +62,36 @@ export function AudioPlayer({
     const type = mimeType?.split(";")[0] || "audio/wav";
     return `data:${type};base64,${src}`;
   })();
+
+  // A file behind a request loads its details only when the player is within
+  // about one screen of the visible part of the chat; local files load at once.
+  const needsRequest = audioSrc.startsWith("http") || audioSrc.startsWith("/");
+  const loadsDetails = !needsRequest || isNearView;
+
+  useEffect(() => {
+    const player = playerRef.current;
+    if (!needsRequest || isNearView || !player) return;
+    if (typeof IntersectionObserver === "undefined") {
+      setIsNearView(true);
+      return;
+    }
+
+    // The chat scrolls inside its own element; rootMargin applies only when
+    // that element is the root.
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setIsNearView(true);
+        }
+      },
+      {
+        root: player.closest("[data-chat-scroll]"),
+        rootMargin: "100% 0px",
+      },
+    );
+    observer.observe(player);
+    return () => observer.disconnect();
+  }, [needsRequest, isNearView]);
 
   useEffect(() => {
     const audio = audioRef.current;
@@ -176,6 +208,7 @@ export function AudioPlayer({
 
   return (
     <div
+      ref={playerRef}
       className={cn(
         "group relative flex items-center overflow-hidden transition-[background-color,border-color,box-shadow] duration-200",
         isComposer
@@ -185,7 +218,11 @@ export function AudioPlayer({
       )}
     >
       {/* biome-ignore lint/a11y/useMediaCaption: User generated audio */}
-      <audio ref={audioRef} src={audioSrc} preload="metadata" />
+      <audio
+        ref={audioRef}
+        src={audioSrc}
+        preload={loadsDetails ? "metadata" : "none"}
+      />
 
       {/* Play/Pause Button */}
       <Button
