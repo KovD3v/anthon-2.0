@@ -20,6 +20,7 @@ import {
   extractTextFromParts,
   hasPendingVoiceGeneration,
   hasPersistedAssistantResponseForClientMessage,
+  isVoiceGenerationPending,
 } from "@/lib/chat-client";
 import { reportClientError } from "@/lib/client-error-reporting";
 import type { RoutineCardData } from "@/lib/coaching/routine";
@@ -133,6 +134,7 @@ export function ChatConversationClient({
     refreshActiveRoutine,
     openSidebar,
     guestConversationNotice,
+    refreshUsage,
   } = useChatContext();
   const apiBase = isGuest ? "/api/guest" : "/api";
 
@@ -502,6 +504,9 @@ export function ChatConversationClient({
       }));
     },
     onFinish: () => {
+      // The AI SDK calls this once a turn ends: finished, stopped or failed.
+      // It also runs after this page is left, so the meter still updates.
+      refreshUsage();
       inputWarmup.markActive();
       setIsAssistantReasoning(false);
       const completedClientMessageId = activeClientTraceIdRef.current;
@@ -572,6 +577,8 @@ export function ChatConversationClient({
         }
       });
     },
+    // The usage read at the lost connection came before the server saved it.
+    onLostTurnStopped: refreshUsage,
     onError: (error) => {
       if (resentMessageRef.current) resentMessageRef.current.error = error;
       setIsAssistantReasoning(false);
@@ -1151,6 +1158,21 @@ export function ChatConversationClient({
     };
   }, [hasUnresolvedVoiceGeneration, refreshChatData, setMessages]);
 
+  // A voice job adds its cost to usage when it ends. Another job can begin in
+  // the same read, so compare the messages, not their number.
+  const pendingVoiceKey = chatData.messages
+    .filter(isVoiceGenerationPending)
+    .map(({ id }) => id)
+    .join(",");
+  const previousPendingVoiceKeyRef = useRef(pendingVoiceKey);
+  useEffect(() => {
+    const previous = previousPendingVoiceKeyRef.current;
+    previousPendingVoiceKeyRef.current = pendingVoiceKey;
+    if (!previous) return;
+    const pending = new Set(pendingVoiceKey.split(","));
+    if (previous.split(",").some((id) => !pending.has(id))) refreshUsage();
+  }, [pendingVoiceKey, refreshUsage]);
+
   useEffect(() => () => inputWarmup.dispose(), [inputWarmup]);
 
   useEffect(() => {
@@ -1379,6 +1401,7 @@ export function ChatConversationClient({
       setMessages(saved);
       clearError();
       setIsResponseSettling(false);
+      refreshUsage();
     });
     return () => {
       waiting.abort();
@@ -1390,6 +1413,7 @@ export function ChatConversationClient({
     isAwaitingLostAnswer,
     refreshChatData,
     setMessages,
+    refreshUsage,
   ]);
 
   // A page reloaded during an answer: the server still finishes and saves it.
@@ -1416,6 +1440,7 @@ export function ChatConversationClient({
       setMessages((current) =>
         current.at(-1)?.id === last.id ? saved : current,
       );
+      refreshUsage();
     });
     return () => waiting.abort();
   }, [chatId]);
@@ -1467,6 +1492,7 @@ export function ChatConversationClient({
         setMessages(recoveredMessages);
         clearError();
         setIsResponseSettling(false);
+        refreshUsage();
       }
 
       setIsRecoveringChatError(false);
@@ -1483,6 +1509,7 @@ export function ChatConversationClient({
     refreshChatData,
     setMessages,
     failedClientMessageId,
+    refreshUsage,
   ]);
 
   useEffect(() => {
