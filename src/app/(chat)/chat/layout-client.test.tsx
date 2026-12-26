@@ -492,6 +492,140 @@ const usageBelowThreshold: UsageData = {
   subscriptionStatus: "ACTIVE",
 };
 
+describe("usage meter refresh", () => {
+  let visibility: DocumentVisibilityState = "visible";
+  let usageCalls: Array<(response: Response) => void> = [];
+  let refreshUsage: (() => void) | null = null;
+
+  function UsageProbe() {
+    const context = useChatContext();
+    refreshUsage = context.refreshUsage;
+    return <GuestNoticeProbe />;
+  }
+
+  const usageWithCount = (requestCount: number): UsageData => ({
+    ...usageBelowThreshold,
+    tier: "GUEST",
+    usage: { ...usageBelowThreshold.usage, requestCount },
+  });
+  const remaining = () =>
+    screen.getByTestId("guest-conversation-notice").textContent?.split(":")[1];
+  const tick = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+  const setVisibility = async (next: DocumentVisibilityState) => {
+    visibility = next;
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      if (next === "visible") window.dispatchEvent(new Event("focus"));
+    });
+  };
+  const answer = async (index: number, response: Response) => {
+    await act(async () => usageCalls[index](response));
+    await tick(0);
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers({ now: new Date("2026-12-25T10:00:00.000Z") });
+    visibility = "visible";
+    usageCalls = [];
+    refreshUsage = null;
+    mocks.pathname = "/chat/chat-1";
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => visibility,
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        (input: RequestInfo | URL) =>
+          new Promise<Response>((resolve) => {
+            if (String(input).startsWith("/api/guest/usage?t=")) {
+              usageCalls.push(resolve);
+            } else {
+              resolve(new Response(null, { status: 404 }));
+            }
+          }),
+      ),
+    );
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    Reflect.deleteProperty(document, "visibilityState");
+  });
+
+  const renderGuest = () =>
+    renderLanding({
+      isGuest: true,
+      usageData: usageWithCount(1),
+      children: <UsageProbe />,
+    });
+
+  it("sends nothing from an idle or hidden tab", async () => {
+    renderGuest();
+    await tick(0);
+    expect(usageCalls).toHaveLength(1);
+
+    await tick(60 * 60 * 1000);
+    expect(usageCalls).toHaveLength(1);
+
+    await setVisibility("hidden");
+    await tick(60 * 60 * 1000);
+    expect(usageCalls).toHaveLength(1);
+  });
+
+  it("sends one request when a tab comes back with focus", async () => {
+    renderGuest();
+    await tick(0);
+    await setVisibility("hidden");
+    await tick(10 * 60 * 1000);
+
+    await setVisibility("visible");
+    expect(usageCalls).toHaveLength(2);
+    await answer(1, Response.json(usageWithCount(4)));
+    expect(remaining()).toBe("6");
+  });
+
+  it("refreshes after a settled reply and keeps the newest answer", async () => {
+    renderGuest();
+    await tick(0);
+    act(() => {
+      refreshUsage?.();
+    });
+    expect(usageCalls).toHaveLength(2);
+
+    await answer(1, Response.json(usageWithCount(3)));
+    await answer(0, Response.json(usageWithCount(1)));
+    expect(remaining()).toBe("7");
+  });
+
+  it("keeps the last value after a server error and retries when back online", async () => {
+    renderGuest();
+    await tick(0);
+    await answer(0, new Response(null, { status: 500 }));
+    expect(remaining()).toBe("9");
+
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+    });
+    expect(usageCalls).toHaveLength(2);
+    await answer(1, Response.json(usageWithCount(2)));
+    expect(remaining()).toBe("8");
+  });
+
+  it("reloads after midnight UTC only while the tab is visible", async () => {
+    vi.setSystemTime(new Date("2026-12-25T23:59:00.000Z"));
+    renderGuest();
+    await tick(0);
+    await tick(2 * 60 * 1000);
+    expect(usageCalls).toHaveLength(2);
+    await answer(1, Response.json(usageWithCount(0)));
+    expect(remaining()).toBe("10");
+
+    await setVisibility("hidden");
+    await tick(24 * 60 * 60 * 1000);
+    expect(usageCalls).toHaveLength(2);
+  });
+});
+
 function deferredRoutine() {
   let resolve: (routine: RoutineCardData | null) => void = () => undefined;
   const promise = new Promise<RoutineCardData | null>((resolver) => {
