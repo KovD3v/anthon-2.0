@@ -13,6 +13,11 @@ import { AudioRecorder } from "./AudioRecorder";
 
 const mocks = vi.hoisted(() => ({
   toastError: vi.fn(),
+  reportClientError: vi.fn(),
+}));
+
+vi.mock("@/lib/client-error-reporting", () => ({
+  reportClientError: mocks.reportClientError,
 }));
 
 vi.mock("sonner", () => ({
@@ -25,17 +30,23 @@ vi.mock("sonner", () => ({
 
 class TestMediaRecorder {
   static latest: TestMediaRecorder | null = null;
+  static supported: string[] = [];
 
-  static isTypeSupported() {
-    return false;
+  static isTypeSupported(type: string) {
+    return TestMediaRecorder.supported.includes(type);
   }
+
+  options: MediaRecorderOptions | undefined;
+  mimeType: string;
 
   state: "inactive" | "recording" = "inactive";
   ondataavailable: ((event: BlobEvent) => void) | null = null;
   onstop: (() => void) | null = null;
   onerror: ((event: Event) => void) | null = null;
 
-  constructor() {
+  constructor(_stream: MediaStream, options?: MediaRecorderOptions) {
+    this.options = options;
+    this.mimeType = options?.mimeType ?? "";
     TestMediaRecorder.latest = this;
   }
 
@@ -62,6 +73,7 @@ describe("AudioRecorder", () => {
     });
     mocks.toastError.mockReset();
     TestMediaRecorder.latest = null;
+    TestMediaRecorder.supported = [];
   });
 
   afterEach(() => {
@@ -120,7 +132,7 @@ describe("AudioRecorder", () => {
   it("shows the pricing action when audio upload requires paid access", async () => {
     vi.useRealTimers();
     vi.stubGlobal(
-      "AudioContext",
+      "OfflineAudioContext",
       class {
         async decodeAudioData() {
           return {
@@ -130,8 +142,6 @@ describe("AudioRecorder", () => {
             getChannelData: () => new Float32Array([0]),
           };
         }
-
-        async close() {}
       },
     );
     vi.spyOn(Blob.prototype, "arrayBuffer").mockResolvedValue(
@@ -173,4 +183,115 @@ describe("AudioRecorder", () => {
       ),
     );
   });
+  it("uploads an MP4 recording as recorded and hands back only the stored reference", async () => {
+    vi.useRealTimers();
+    TestMediaRecorder.supported = [
+      "audio/mp4;codecs=mp4a.40.2",
+      "audio/webm;codecs=opus",
+    ];
+    const stored = {
+      id: "att-1",
+      name: "recording_1766700000000.m4a",
+      contentType: "audio/mp4",
+      size: 3,
+      url: "https://store.public.blob.vercel-storage.com/recording.m4a",
+    };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(Response.json(stored, { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const onRecordingComplete = vi.fn();
+    render(<AudioRecorder onRecordingComplete={onRecordingComplete} />);
+
+    await startRecording();
+    expect(TestMediaRecorder.latest?.options).toEqual({
+      mimeType: "audio/mp4;codecs=mp4a.40.2",
+      audioBitsPerSecond: 32_000,
+    });
+    TestMediaRecorder.latest?.ondataavailable?.({
+      data: new Blob(["aac"]),
+    } as BlobEvent);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Ferma registrazione" }),
+    );
+
+    await waitFor(() =>
+      expect(onRecordingComplete).toHaveBeenCalledWith(stored),
+    );
+    const file = (fetchMock.mock.calls[0]?.[1]?.body as FormData).get(
+      "file",
+    ) as File;
+    expect(file.name).toMatch(/^recording_\d+\.m4a$/);
+    expect(file.type).toBe("audio/mp4");
+    expect(await file.text()).toBe("aac");
+  });
+
+  it("does not let the two-minute limit of an earlier recording stop the next one", async () => {
+    render(<AudioRecorder onRecordingComplete={vi.fn()} />);
+
+    await startRecording();
+    // An empty recording fails fast and returns the button to idle.
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("button", { name: "Ferma registrazione" }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+
+    await startRecording();
+    const second = TestMediaRecorder.latest;
+    act(() => {
+      vi.advanceTimersByTime(61_000);
+    });
+    expect(second?.state).toBe("recording");
+
+    act(() => {
+      vi.advanceTimersByTime(59_000);
+    });
+    expect(second?.state).toBe("inactive");
+  });
+
+  // Keep last: the fallback lasts for the page, as it does in the browser.
+  it("records Opus after an MP4 recording comes back empty", async () => {
+    TestMediaRecorder.supported = [
+      "audio/mp4;codecs=mp4a.40.2",
+      "audio/webm;codecs=opus",
+    ];
+    render(<AudioRecorder onRecordingComplete={vi.fn()} />);
+
+    await startRecording();
+    expect(TestMediaRecorder.latest?.options?.mimeType).toBe(
+      "audio/mp4;codecs=mp4a.40.2",
+    );
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("button", { name: "Ferma registrazione" }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mocks.toastError).toHaveBeenCalledWith("Registrazione non riuscita");
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+
+    await startRecording();
+    expect(TestMediaRecorder.latest?.options?.mimeType).toBe(
+      "audio/webm;codecs=opus",
+    );
+  });
 });
+
+async function startRecording() {
+  await act(async () => {
+    fireEvent.click(
+      screen.getByRole("button", { name: "Registra messaggio vocale" }),
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}

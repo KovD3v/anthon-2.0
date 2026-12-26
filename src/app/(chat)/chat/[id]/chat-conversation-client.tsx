@@ -1126,13 +1126,9 @@ export function ChatConversationClient({
       parts.push({ type: "text", text: pendingInitialMessage });
     }
     pendingInitialAttachments.forEach((attachment) => {
-      const isAudio = attachment.contentType.startsWith("audio/");
       parts.push({
         type: "file",
-        data:
-          isAudio && attachment.base64Data
-            ? attachment.base64Data
-            : attachment.url,
+        data: attachment.url,
         mimeType: attachment.contentType,
         name: attachment.name,
         size: attachment.size,
@@ -1417,10 +1413,9 @@ export function ChatConversationClient({
       }
       if (attachments) {
         attachments.forEach((att: AttachmentData) => {
-          const isAudio = att.contentType.startsWith("audio/");
           parts.push({
             type: "file",
-            data: isAudio && att.base64Data ? att.base64Data : att.url,
+            data: att.url,
             mimeType: att.contentType,
             name: att.name,
             size: att.size,
