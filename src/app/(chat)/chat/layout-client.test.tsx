@@ -496,10 +496,14 @@ describe("usage meter refresh", () => {
   let visibility: DocumentVisibilityState = "visible";
   let usageCalls: Array<(response: Response) => void> = [];
   let refreshUsage: (() => void) | null = null;
+  let hydrateSidebarData:
+    | ReturnType<typeof useChatContext>["hydrateSidebarData"]
+    | null = null;
 
   function UsageProbe() {
     const context = useChatContext();
     refreshUsage = context.refreshUsage;
+    hydrateSidebarData = context.hydrateSidebarData;
     return <GuestNoticeProbe />;
   }
 
@@ -528,6 +532,7 @@ describe("usage meter refresh", () => {
     visibility = "visible";
     usageCalls = [];
     refreshUsage = null;
+    hydrateSidebarData = null;
     mocks.pathname = "/chat/chat-1";
     Object.defineProperty(document, "visibilityState", {
       configurable: true,
@@ -595,6 +600,61 @@ describe("usage meter refresh", () => {
     await answer(1, Response.json(usageWithCount(3)));
     await answer(0, Response.json(usageWithCount(1)));
     expect(remaining()).toBe("7");
+  });
+
+  it("keeps refreshed usage when older sidebar data arrives later", async () => {
+    renderGuest();
+    await tick(0);
+    await answer(0, Response.json(usageWithCount(4)));
+    expect(remaining()).toBe("6");
+
+    act(() => {
+      hydrateSidebarData?.({
+        chats: [],
+        usageData: usageWithCount(1),
+        coachingGoal: null,
+        activeRoutine: null,
+        routinesEnabled: false,
+        isGuest: true,
+        guestConversionPending: false,
+      });
+    });
+    await tick(0);
+    expect(remaining()).toBe("6");
+  });
+
+  it("keeps an older success when a newer refresh fails", async () => {
+    renderGuest();
+    await tick(0);
+    act(() => {
+      refreshUsage?.();
+    });
+    await answer(1, new Response(null, { status: 500 }));
+    await answer(0, Response.json(usageWithCount(4)));
+    expect(remaining()).toBe("6");
+  });
+
+  it("refreshes on a quick return even right after the first load", async () => {
+    renderGuest();
+    await tick(0);
+    await tick(500);
+    await setVisibility("hidden");
+    await tick(1_000);
+    await setVisibility("visible");
+    expect(usageCalls).toHaveLength(2);
+  });
+
+  it("waits for a hidden tab to come back before it asks", async () => {
+    visibility = "hidden";
+    renderGuest();
+    await tick(0);
+    act(() => {
+      refreshUsage?.();
+    });
+    expect(usageCalls).toHaveLength(0);
+
+    await setVisibility("visible");
+    expect(usageCalls).toHaveLength(1);
   });
 
   it("keeps the last value after a server error and retries when back online", async () => {

@@ -1388,6 +1388,8 @@ describe("ChatConversationClient pagination and recovery", () => {
             expect.objectContaining({ id: "persisted-assistant" }),
           ]),
         );
+        // The saved answer has its usage counted now.
+        expect(mocks.refreshUsage).toHaveBeenCalledOnce();
         expect(mocks.sendMessage).not.toHaveBeenCalled();
         // Only reads of the chat: nothing was sent again.
         expect(server.fetchMock.mock.calls.map(([url]) => url)).toEqual([
@@ -1495,6 +1497,8 @@ describe("ChatConversationClient pagination and recovery", () => {
       ]);
       const newer = [{ id: "client-turn-1" }, { id: "client-turn-2" }];
       expect(update(newer)).toBe(newer);
+      // The saved answer has its usage counted now.
+      expect(mocks.refreshUsage).toHaveBeenCalledOnce();
     });
 
     it("does not wait after a reload for a turn older than the server's time limit", async () => {
@@ -1637,33 +1641,95 @@ describe("ChatConversationClient pagination and recovery", () => {
     expect(input.value).toBe("Bozza durante la risposta");
   });
 
-  it("refreshes usage once each time a reply settles, finished, stopped or failed", () => {
-    const view = renderConversation();
-    const showStatus = (status: typeof mocks.chatState.status) => {
-      mocks.chatState.status = status;
-      view.rerender(
-        <ChatConversationClient
-          chatId="chat-1"
-          initialChatData={initialChatData}
-        />,
-      );
+  describe("usage meter", () => {
+    const finishAnswer = async () => {
+      const options = mocks.captureChatOptions.mock.calls.at(-1)?.[0] as {
+        onFinish: () => void;
+      };
+      await act(async () => {
+        options.onFinish();
+      });
     };
-    expect(mocks.refreshUsage).not.toHaveBeenCalled();
+    beforeEach(() => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          async () =>
+            new Response(JSON.stringify(initialChatData), { status: 200 }),
+        ),
+      );
+    });
 
-    showStatus("submitted");
-    showStatus("streaming");
-    expect(mocks.refreshUsage).not.toHaveBeenCalled();
-    // The AI SDK reports a finished and a stopped reply as "ready".
-    showStatus("ready");
-    expect(mocks.refreshUsage).toHaveBeenCalledTimes(1);
+    it("refreshes usage once for each answer that ends, finished, stopped or failed", async () => {
+      const view = renderConversation();
+      const showStatus = (status: typeof mocks.chatState.status) => {
+        mocks.chatState.status = status;
+        view.rerender(
+          <ChatConversationClient
+            chatId="chat-1"
+            initialChatData={initialChatData}
+          />,
+        );
+      };
 
-    showStatus("submitted");
-    showStatus("error");
-    expect(mocks.refreshUsage).toHaveBeenCalledTimes(2);
+      showStatus("submitted");
+      showStatus("streaming");
+      expect(mocks.refreshUsage).not.toHaveBeenCalled();
+      // The AI SDK ends a finished, a stopped and a failed answer the same way:
+      // a final status, then onFinish.
+      showStatus("ready");
+      await finishAnswer();
+      expect(mocks.refreshUsage).toHaveBeenCalledTimes(1);
 
-    // Clearing the error before a retry is not a new reply.
-    showStatus("ready");
-    expect(mocks.refreshUsage).toHaveBeenCalledTimes(2);
+      showStatus("submitted");
+      showStatus("error");
+      await finishAnswer();
+      expect(mocks.refreshUsage).toHaveBeenCalledTimes(2);
+
+      // Clearing the error before a retry is not a new answer.
+      showStatus("ready");
+      expect(mocks.refreshUsage).toHaveBeenCalledTimes(2);
+    });
+
+    it("refreshes usage when one of two voice jobs ends", async () => {
+      const voiceAnswer = (id: string, status: "PENDING" | "READY") => ({
+        id,
+        role: "assistant" as const,
+        content: "Risposta",
+        parts: [{ type: "text", text: "Risposta" }],
+        createdAt: "2026-07-15T12:00:03.000Z",
+        voice: { status },
+      });
+      const twoPending: ChatData = {
+        ...initialChatData,
+        messages: [voiceAnswer("a1", "PENDING"), voiceAnswer("a2", "PENDING")],
+      };
+      const oneReady: ChatData = {
+        ...twoPending,
+        messages: [voiceAnswer("a1", "READY"), voiceAnswer("a2", "PENDING")],
+      };
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          async () => new Response(JSON.stringify(oneReady), { status: 200 }),
+        ),
+      );
+      renderConversation(twoPending);
+
+      // The read after the answer sees one voice job done: one refresh for the
+      // answer, one for the voice job.
+      await finishAnswer();
+      await waitFor(() => expect(mocks.refreshUsage).toHaveBeenCalledTimes(2));
+    });
+
+    it("refreshes usage when an answer ends after the person left its conversation", async () => {
+      mocks.chatState.status = "streaming";
+      const view = renderConversation();
+      view.unmount();
+
+      await finishAnswer();
+      expect(mocks.refreshUsage).toHaveBeenCalledOnce();
+    });
   });
 
   it("does not log or toast an expected rate-limit rejection", async () => {

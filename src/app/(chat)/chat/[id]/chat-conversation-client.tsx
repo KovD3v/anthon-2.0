@@ -503,6 +503,9 @@ export function ChatConversationClient({
       }));
     },
     onFinish: () => {
+      // The AI SDK calls this once a turn ends: finished, stopped or failed.
+      // It also runs after this page is left, so the meter still updates.
+      refreshUsage();
       inputWarmup.markActive();
       setIsAssistantReasoning(false);
       const completedClientMessageId = activeClientTraceIdRef.current;
@@ -1152,21 +1155,18 @@ export function ChatConversationClient({
     };
   }, [hasUnresolvedVoiceGeneration, refreshChatData, setMessages]);
 
-  // The usage meter changes after a reply ends, whether it finished, was
-  // stopped or failed, and after a voice job adds its cost.
-  const previousStatusRef = useRef(status);
-  const hadUnresolvedVoiceRef = useRef(hasUnresolvedVoiceGeneration);
+  // A voice job adds its cost to usage when it ends.
+  const pendingVoiceCount = chatData.messages.filter(
+    ({ voice }) =>
+      voice?.status === "PENDING" || voice?.status === "PROCESSING",
+  ).length;
+  const previousPendingVoiceCountRef = useRef(pendingVoiceCount);
   useEffect(() => {
-    const wasResponding =
-      previousStatusRef.current === "submitted" ||
-      previousStatusRef.current === "streaming";
-    const isResponding = status === "submitted" || status === "streaming";
     const voiceSettled =
-      hadUnresolvedVoiceRef.current && !hasUnresolvedVoiceGeneration;
-    previousStatusRef.current = status;
-    hadUnresolvedVoiceRef.current = hasUnresolvedVoiceGeneration;
-    if ((wasResponding && !isResponding) || voiceSettled) refreshUsage();
-  }, [hasUnresolvedVoiceGeneration, refreshUsage, status]);
+      pendingVoiceCount < previousPendingVoiceCountRef.current;
+    previousPendingVoiceCountRef.current = pendingVoiceCount;
+    if (voiceSettled) refreshUsage();
+  }, [pendingVoiceCount, refreshUsage]);
 
   useEffect(() => () => inputWarmup.dispose(), [inputWarmup]);
 
@@ -1396,6 +1396,7 @@ export function ChatConversationClient({
       setMessages(saved);
       clearError();
       setIsResponseSettling(false);
+      refreshUsage();
     });
     return () => {
       waiting.abort();
@@ -1407,6 +1408,7 @@ export function ChatConversationClient({
     isAwaitingLostAnswer,
     refreshChatData,
     setMessages,
+    refreshUsage,
   ]);
 
   // A page reloaded during an answer: the server still finishes and saves it.
@@ -1433,6 +1435,7 @@ export function ChatConversationClient({
       setMessages((current) =>
         current.at(-1)?.id === last.id ? saved : current,
       );
+      refreshUsage();
     });
     return () => waiting.abort();
   }, [chatId]);
@@ -1484,6 +1487,7 @@ export function ChatConversationClient({
         setMessages(recoveredMessages);
         clearError();
         setIsResponseSettling(false);
+        refreshUsage();
       }
 
       setIsRecoveringChatError(false);
@@ -1500,6 +1504,7 @@ export function ChatConversationClient({
     refreshChatData,
     setMessages,
     failedClientMessageId,
+    refreshUsage,
   ]);
 
   useEffect(() => {

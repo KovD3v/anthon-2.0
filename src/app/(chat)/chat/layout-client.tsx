@@ -67,8 +67,6 @@ interface GuestConversationNotice {
 }
 
 const MOBILE_SIDEBAR_MEDIA_QUERY = "(max-width: 767px)";
-/** Focus and visibilitychange within this gap share one usage request. */
-const USAGE_RETURN_REFRESH_GAP_MS = 2_000;
 /** Waits past midnight UTC so the server counts the new day. */
 const USAGE_RESET_REFRESH_DELAY_MS = 5_000;
 
@@ -521,6 +519,9 @@ export function LayoutClient({
 
   // Usage tracking state
   const [usageData, setUsageData] = useState(initialUsageData);
+  const usageRequestIdRef = useRef(0);
+  const appliedUsageRequestIdRef = useRef(0);
+  const hasRefreshedUsageRef = useRef(false);
   const isConversationRoute =
     pathname !== "/chat/routines" && /^\/chat\/[^/?#\\]+$/.test(pathname ?? "");
   const safeChatContinuation =
@@ -583,7 +584,8 @@ export function LayoutClient({
     startTransition(() => {
       setHasSidebarData(true);
       setChats(withKnownIcons(data.chats));
-      setUsageData(data.usageData);
+      // Sidebar data can arrive after a refresh that is newer than it.
+      if (!hasRefreshedUsageRef.current) setUsageData(data.usageData);
       setCoachingGoal(data.coachingGoal);
       setActiveRoutine(data.activeRoutine);
       setRoutinesEnabled(data.routinesEnabled);
@@ -774,22 +776,23 @@ export function LayoutClient({
   // each settled response, and a tab that comes back to view reloads once to
   // pick up use from another tab, channel or device. An idle or hidden tab
   // sends nothing.
-  const usageRequestIdRef = useRef(0);
-  const lastUsageRequestAtRef = useRef(Number.NEGATIVE_INFINITY);
   const usageEndpoint = isGuest ? "/api/guest/usage" : "/api/usage";
 
   const refreshUsage = useCallback(async () => {
+    // A hidden tab asks once it is shown again.
+    if (document.visibilityState === "hidden") return;
     const requestId = usageRequestIdRef.current + 1;
     usageRequestIdRef.current = requestId;
-    lastUsageRequestAtRef.current = Date.now();
     try {
       const res = await fetch(`${usageEndpoint}?t=${Date.now()}`, {
         cache: "no-store",
       });
       if (!res.ok) return;
       const data = (await res.json()) as UsageData;
-      // A slower, older response must not replace a newer one.
-      if (usageRequestIdRef.current === requestId) {
+      // A slower, older answer must not replace a newer one.
+      if (requestId > appliedUsageRequestIdRef.current) {
+        appliedUsageRequestIdRef.current = requestId;
+        hasRefreshedUsageRef.current = true;
         startTransition(() => setUsageData(data));
       }
     } catch (error) {
@@ -798,16 +801,20 @@ export function LayoutClient({
   }, [usageEndpoint]);
 
   useEffect(() => {
-    // Focus and visibilitychange arrive together when a tab comes back.
+    // Focus and visibilitychange arrive together when a tab comes back: one
+    // request per return. The first load counts as one.
+    let hasRefreshedSinceReturn = document.visibilityState !== "hidden";
     const refreshOnReturn = () => {
-      if (document.visibilityState !== "visible") return;
-      if (
-        Date.now() - lastUsageRequestAtRef.current <
-        USAGE_RETURN_REFRESH_GAP_MS
-      ) {
+      if (document.visibilityState !== "visible") {
+        hasRefreshedSinceReturn = false;
         return;
       }
+      if (hasRefreshedSinceReturn) return;
+      hasRefreshedSinceReturn = true;
       void refreshUsage();
+    };
+    const markLeft = () => {
+      hasRefreshedSinceReturn = false;
     };
 
     // A refresh that failed offline is retried once the connection returns.
@@ -837,15 +844,20 @@ export function LayoutClient({
     const initialRefreshId = window.setTimeout(refreshUsage, 0);
     scheduleDailyResetRefresh();
     window.addEventListener("focus", refreshOnReturn);
+    window.addEventListener("blur", markLeft);
     window.addEventListener("online", refreshIfVisible);
     document.addEventListener("visibilitychange", refreshOnReturn);
 
     return () => {
-      // Drop the answer of a request made for the previous identity.
+      // Drop the answer of a request made for the previous identity, and take
+      // the sidebar data of the next one.
       usageRequestIdRef.current += 1;
+      appliedUsageRequestIdRef.current = usageRequestIdRef.current;
+      hasRefreshedUsageRef.current = false;
       window.clearTimeout(initialRefreshId);
       window.clearTimeout(resetTimeoutId);
       window.removeEventListener("focus", refreshOnReturn);
+      window.removeEventListener("blur", markLeft);
       window.removeEventListener("online", refreshIfVisible);
       document.removeEventListener("visibilitychange", refreshOnReturn);
     };
