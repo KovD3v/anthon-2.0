@@ -1,5 +1,9 @@
 import type { ChatOnDataCallback, ChatState, ChatStatus } from "ai";
-import { type ChatUIMessage, extractTextFromParts } from "@/lib/chat-client";
+import {
+  type ChatUIMessage,
+  extractTextFromParts,
+  hasPersistedAssistantResponseForClientMessage,
+} from "@/lib/chat-client";
 import type { ClientTraceCollector } from "@/lib/response-profiler/client-trace";
 import type { DeferredModule } from "../../lib/deferred-module";
 
@@ -167,23 +171,33 @@ class ChatSessionState implements ChatState<ChatUIMessage> {
 const isInProgress = (status: ChatStatus) =>
   status === "submitted" || status === "streaming";
 
+/** The id the browser gave to a message, also once the server has saved it. */
+const getSentId = ({ id, clientMessageId }: ChatUIMessage) =>
+  clientMessageId ?? id;
+
+const findLastSent = (messages: ChatUIMessage[]) =>
+  messages.findLast(({ role }) => role === "user");
+
 /**
- * The server's messages with the turn in progress at the end. The read may
+ * The server's messages with the last turn on screen at the end. The read may
  * have begun before that turn, or see only its question.
  */
-function withTurnInProgress(
+function withLastTurn(
   saved: ChatUIMessage[],
   current: ChatUIMessage[],
+  { useSavedQuestion }: { useSavedQuestion: boolean },
 ): ChatUIMessage[] {
-  const start = current.findLastIndex(({ role }) => role === "user");
-  if (start === -1) return saved;
-  const sentId = current[start].clientMessageId ?? current[start].id;
+  const sent = findLastSent(current);
+  if (!sent) return saved;
+  const start = current.indexOf(sent);
   const savedStart = saved.findIndex(
-    ({ id, clientMessageId }) => (clientMessageId ?? id) === sentId,
+    (message) => getSentId(message) === getSentId(sent),
   );
+  if (savedStart === -1) return [...saved, ...current.slice(start)];
+  const skipped = useSavedQuestion ? 1 : 0;
   return [
-    ...(savedStart === -1 ? saved : saved.slice(0, savedStart)),
-    ...current.slice(start),
+    ...saved.slice(0, savedStart + skipped),
+    ...current.slice(start + skipped),
   ];
 }
 
@@ -199,6 +213,8 @@ export class ChatSession {
   #cancelWaiting: (() => void) | null = null;
   /** Set while the server is ending a turn the person stopped. */
   #stopping: Promise<void> | null = null;
+  /** The message whose stopped answer the server has not shown as saved yet. */
+  #unsavedAnswerTo: string | null = null;
 
   constructor(
     readonly id: string,
@@ -222,6 +238,7 @@ export class ChatSession {
     // A message sent while a stopped turn is still ending would be refused.
     if (this.#stopping) await this.#waitForStoppedTurn(this.#stopping);
     this.state.keepHeldMessages();
+    this.#unsavedAnswerTo = null;
     const loaded = this.engineModule.peek();
     if (loaded) return this.#start(loaded).sendMessage(message);
 
@@ -279,19 +296,35 @@ export class ChatSession {
 
   /**
    * A list is the server's; a function changes what is on screen. The server
-   * may not have saved the turn in progress, or the one being stopped, yet.
+   * may not have saved the turn in progress, or the one just stopped, yet.
    */
   setMessages = (
     update: ChatUIMessage[] | ((current: ChatUIMessage[]) => ChatUIMessage[]),
   ) => {
     const { state } = this;
     if (typeof update === "function") return state.update(update);
-    if (isInProgress(state.shownStatus)) {
-      return state.update((current) => withTurnInProgress(update, current));
+    const inProgress = isInProgress(state.shownStatus);
+    if (inProgress || this.#lacksStoppedAnswer(update)) {
+      return state.update((current) =>
+        withLastTurn(update, current, { useSavedQuestion: !inProgress }),
+      );
     }
+    this.#unsavedAnswerTo = null;
     state.messages = update;
     state.releaseMessages();
   };
+
+  /** Whether the server's messages would take the text kept by Stop away. */
+  #lacksStoppedAnswer(saved: ChatUIMessage[]) {
+    const stoppedId = this.#unsavedAnswerTo;
+    const sent = findLastSent(this.state.shownMessages);
+    return (
+      stoppedId !== null &&
+      sent !== undefined &&
+      getSentId(sent) === stoppedId &&
+      !hasPersistedAssistantResponseForClientMessage(saved, stoppedId)
+    );
+  }
 
   stop = async () => {
     if (!this.#cancelWaiting) return this.#stopAnswer();
@@ -313,8 +346,10 @@ export class ChatSession {
     const { state } = this;
     const { status, messages } = state;
     const answer = messages.at(-1);
-    const sent = [...messages].reverse().find(({ role }) => role === "user");
-    const clientMessageId = sent?.clientMessageId ?? sent?.id;
+    const shownText =
+      answer?.role === "assistant" ? extractTextFromParts(answer.parts) : "";
+    const sent = findLastSent(messages);
+    const clientMessageId = sent && getSentId(sent);
     // After a lost connection the turn still runs although the status is an
     // error; nothing is in progress in any other state.
     const running = isInProgress(status);
@@ -326,13 +361,11 @@ export class ChatSession {
       return engine.stop();
     }
 
-    if (running) state.hold();
-    const stopped = requestAnswerStop(
-      clientMessageId,
-      answer?.role === "assistant"
-        ? extractTextFromParts(answer.parts).length
-        : 0,
-    );
+    if (running) {
+      state.hold();
+      if (shownText.trim()) this.#unsavedAnswerTo = clientMessageId;
+    }
+    const stopped = requestAnswerStop(clientMessageId, shownText.length);
     const stopping = stopped.then(async () => {
       if (!running) return;
       const hadEnded = !isInProgress(state.status);

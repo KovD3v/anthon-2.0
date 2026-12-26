@@ -317,7 +317,9 @@ export function ChatConversationClient({
             whenMessagesCanRender(),
           ]);
           // A slow read lacks what a later one has seen, such as the next turn.
-          if (latestReadRef.current !== read) return latestReadRef.current;
+          const later =
+            latestReadRef.current === read ? null : await latestReadRef.current;
+          if (later) return later;
           setChatData(data);
           return convertToUIMessages(data.messages);
         }
@@ -544,16 +546,18 @@ export function ChatConversationClient({
           }
         }
         if (submittedAdaptation) {
-          const sourceMessage = [...newMessages]
-            .reverse()
-            .find(
-              (message) =>
-                message.role === "assistant" &&
-                !submittedAdaptation.assistantMessageIds.has(message.id) &&
-                message.parts.some(
-                  (part) => part.type === "data-coachingRoutine",
-                ),
-            );
+          const sourceMessage = [...newMessages].reverse().find(
+            (message) =>
+              message.role === "assistant" &&
+              !submittedAdaptation.assistantMessageIds.has(message.id) &&
+              // The read can also hold the answer to a later message.
+              (!completedClientMessageId ||
+                !message.sourceClientMessageId ||
+                message.sourceClientMessageId === completedClientMessageId) &&
+              message.parts.some(
+                (part) => part.type === "data-coachingRoutine",
+              ),
+          );
           pendingRoutineAdaptationRef.current = sourceMessage
             ? {
                 routineId: submittedAdaptation.routineId,
@@ -1650,7 +1654,7 @@ export function ChatConversationClient({
     }
 
     const restore = () => {
-      setMessages(streamingMessages);
+      setMessages(() => streamingMessages);
       setChatData(chatData);
     };
     setMessages((current) => {
@@ -1754,7 +1758,7 @@ export function ChatConversationClient({
         isOldMessageDeleted = true;
         setEditingMessageId(null);
         setEditContent("");
-        setMessages(previousMessages);
+        setMessages(() => previousMessages);
         const refreshedMessages = await orStopped(refreshChatData());
         if (refreshedMessages) setMessages(refreshedMessages);
         beginClientTrace(editedMessageId);
@@ -1833,7 +1837,7 @@ export function ChatConversationClient({
     // Keep the original prompt in place, but remove the old answer before the
     // delete request finishes. sendMessage(messageId) will replace this user
     // message instead of appending a second one when the request starts.
-    setMessages(streamingMessages.slice(0, userMessageIndex + 1));
+    setMessages(() => streamingMessages.slice(0, userMessageIndex + 1));
 
     try {
       // The delete is final, so first make sure the prompt can be sent again.
@@ -1861,7 +1865,7 @@ export function ChatConversationClient({
     } catch (err) {
       releaseClientTrace(userMessage.id, { abandon: true });
       if (!deleteSucceeded) {
-        setMessages(previousMessages);
+        setMessages(() => previousMessages);
       } else {
         resentMessageRef.current = null;
         returnToComposer(userText, undefined);

@@ -413,6 +413,7 @@ describe("ChatSession: Stop on an answer of a signed-in person", () => {
       {
         id: "saved-1",
         role: "assistant",
+        sourceClientMessageId: "web-1",
         parts: [{ type: "text", text: "Ciao atleta" }],
       },
     ]);
@@ -549,6 +550,7 @@ describe("ChatSession: Stop on an answer of a signed-in person", () => {
       {
         id: "saved-1",
         role: "assistant",
+        sourceClientMessageId: "web-1",
         parts: [{ type: "text", text: "Ciao atleta" }],
       },
     ]);
@@ -556,6 +558,52 @@ describe("ChatSession: Stop on an answer of a signed-in person", () => {
       "web-1",
       "saved-1",
     ]);
+  });
+
+  it("keeps the shown text until the server has saved the stopped answer", async () => {
+    const turn = await startAnswer();
+    const { session } = turn;
+    const question = {
+      ...userMessage("db-1", "Domanda"),
+      clientMessageId: "web-1",
+    };
+    const saved: ChatUIMessage = {
+      id: "saved-1",
+      role: "assistant",
+      sourceClientMessageId: "web-1",
+      parts: [{ type: "text", text: "Ciao atleta" }],
+    };
+
+    // The server is still ending the turn when it stops waiting for it.
+    const stopping = session.stop();
+    turn.answerStop(stopped(false));
+    await stopping;
+    await turn.sent;
+    session.setMessages([question]);
+
+    // The question is the server's, so it can be edited or deleted.
+    const shownIds = () => session.state.shownMessages.map(({ id }) => id);
+    expect(shownIds()).toEqual(["db-1", "assistant-new"]);
+    expect(turn.shownText()).toBe("Ciao atleta");
+
+    session.setMessages([question, saved]);
+    expect(shownIds()).toEqual(["db-1", "saved-1"]);
+    session.setMessages([question]);
+    expect(shownIds()).toEqual(["db-1"]);
+  });
+
+  it("lets go of the unsaved answer once its question leaves the screen", async () => {
+    const turn = await startAnswer();
+    const { session } = turn;
+    const stopping = session.stop();
+    turn.answerStop(stopped(false));
+    await stopping;
+    await turn.sent;
+
+    session.setMessages(() => [userMessage("older", "Prima")]);
+    session.setMessages([userMessage("db-0", "Prima, dal server")]);
+
+    expect(session.state.shownMessages.map(({ id }) => id)).toEqual(["db-0"]);
   });
 
   it("tells the server after a lost connection and holds the next message until then", async () => {
@@ -695,6 +743,7 @@ describe("ChatSession: Stop on an answer of a signed-in person", () => {
       {
         id: "saved-1",
         role: "assistant",
+        sourceClientMessageId: "web-1",
         parts: [{ type: "text", text: "Ciao atleta" }],
       },
     ]);
