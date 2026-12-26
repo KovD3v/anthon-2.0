@@ -1442,6 +1442,122 @@ describe("/api/webhooks/telegram", () => {
     );
   });
 
+  describe("answers over the 4,096-character limit", () => {
+    const longAnswer = Array.from(
+      { length: 3 },
+      (_, index) =>
+        `Parte ${index + 1}. ${"Va bene così. ".repeat(250).trim()}`,
+    ).join("\n\n");
+
+    function arrangeLongAnswer(responses: Response[]) {
+      process.env.TELEGRAM_SYNC_WEBHOOK = "true";
+      process.env.OPENROUTER_API_KEY = "sk-test";
+      process.env.TELEGRAM_BOT_TOKEN = "bot-token";
+      // Only sendMessage carries the answer; any other call just succeeds.
+      const sendMessage = vi.fn(
+        async (_url: string, _init: RequestInit) =>
+          responses.shift() ?? new Response("{}"),
+      );
+      vi.stubGlobal("fetch", async (url: string, init: RequestInit) =>
+        url.endsWith("/sendMessage")
+          ? sendMessage(url, init)
+          : new Response("{}"),
+      );
+      mocks.incrementUsage.mockResolvedValue(undefined);
+      mocks.extractAndSaveMemories.mockResolvedValue(undefined);
+      mocks.prismaMessageFindFirst.mockResolvedValue(null);
+      mocks.prismaChannelIdentityFindUnique.mockResolvedValue({
+        id: "ci_1",
+        userId: "user_1",
+        user: {
+          id: "user_1",
+          role: "USER",
+          isGuest: false,
+          subscription: { status: "ACTIVE", planId: "my-basic-plan" },
+        },
+      });
+      mocks.checkRateLimit.mockResolvedValue({
+        allowed: true,
+        effectiveEntitlements: { modelTier: "STANDARD" },
+      });
+      mocks.prismaMessageCreate
+        .mockResolvedValueOnce({ id: "msg_in_1" })
+        .mockResolvedValueOnce({ id: "msg_out_1" });
+      mocks.prismaMessageUpdateMany.mockResolvedValue({ count: 1 });
+      mocks.isElevenLabsConfigured.mockReturnValue(false);
+      mocks.streamChat.mockImplementation(async ({ onFinish }) => {
+        await onFinish?.({
+          text: longAnswer,
+          metrics: {
+            model: "test-model",
+            inputTokens: 10,
+            outputTokens: 20,
+            reasoningTokens: 0,
+            reasoningContent: null,
+            toolCalls: [],
+            ragUsed: false,
+            ragChunksCount: 0,
+            costUsd: 0.001,
+            generationTimeMs: 42,
+            reasoningTimeMs: 0,
+          },
+        });
+        return {
+          textStream: (async function* () {
+            yield longAnswer;
+          })(),
+        };
+      });
+      return sendMessage;
+    }
+
+    const post = () =>
+      POST(
+        new Request("http://localhost/api/webhooks/telegram", {
+          method: "POST",
+          body: JSON.stringify(buildTextUpdate("spiegami tutto")),
+          headers: { "x-telegram-bot-api-secret-token": "tg-secret" },
+        }),
+      );
+    const sentTexts = (sendMessage: ReturnType<typeof arrangeLongAnswer>) =>
+      sendMessage.mock.calls.map(
+        ([, init]) => JSON.parse(init.body as string).text,
+      );
+    const inboundStatusWrites = () =>
+      mocks.prismaMessageUpdateMany.mock.calls
+        .map(([args]) => args.data)
+        .filter((data) => data.externalInboundStatus);
+
+    it("delivers every part in order and completes the inbound", async () => {
+      const sendMessage = arrangeLongAnswer([]);
+
+      await post();
+
+      const texts = sentTexts(sendMessage);
+      expect(texts).toHaveLength(3);
+      for (const text of texts) expect(text.length).toBeLessThanOrEqual(4096);
+      expect(texts.join("\n\n")).toBe(longAnswer);
+      expect(inboundStatusWrites().at(-1)).toMatchObject({
+        externalInboundStatus: "COMPLETED",
+      });
+    });
+
+    it("stops at the first failed part and marks the inbound failed", async () => {
+      const sendMessage = arrangeLongAnswer([
+        new Response("{}"),
+        new Response('{"ok":false,"error_code":500}', { status: 500 }),
+      ]);
+
+      await post();
+
+      expect(sendMessage).toHaveBeenCalledTimes(2);
+      expect(inboundStatusWrites().at(-1)).toMatchObject({
+        externalInboundStatus: "FAILED",
+        externalInboundLastError: "outbound_send_failed",
+      });
+    });
+  });
+
   it("sync text message sends fallback when assistant persistence fails", async () => {
     process.env.TELEGRAM_SYNC_WEBHOOK = "true";
     process.env.OPENROUTER_API_KEY = "sk-test";

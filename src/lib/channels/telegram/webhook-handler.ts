@@ -24,6 +24,7 @@ import {
   enqueueExternalInbound,
   resolveExternalInboundResult,
 } from "@/lib/channels/external-inbound-queue";
+import { splitChannelText } from "@/lib/channels/split-text";
 import {
   downloadTelegramAudio,
   downloadTelegramDocument,
@@ -1008,24 +1009,28 @@ async function sendTelegramMessage(
   }
 
   const url = `https://api.telegram.org/bot${token}/sendMessage`;
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      chat_id: chatId,
-      text,
-      disable_web_page_preview: true,
-    }),
-    signal,
-  });
-
-  if (!res.ok) {
-    const body = await res.text().catch(() => "");
-    telegramLogger.error("send.message_failed", "sendMessage failed", {
-      status: res.status,
-      body,
+  // Over the limit, parts go in order, each after the previous was accepted;
+  // a caller's signal bounds the whole answer.
+  for (const part of splitChannelText(text)) {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        chat_id: chatId,
+        text: part,
+        disable_web_page_preview: true,
+      }),
+      signal,
     });
-    return false;
+
+    if (!res.ok) {
+      const body = await res.text().catch(() => "");
+      telegramLogger.error("send.message_failed", "sendMessage failed", {
+        status: res.status,
+        body,
+      });
+      return false;
+    }
   }
 
   return true;

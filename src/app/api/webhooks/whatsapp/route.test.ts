@@ -1621,6 +1621,106 @@ describe("/api/webhooks/whatsapp", () => {
     expect(mocks.extractAndSaveMemories).not.toHaveBeenCalled();
   });
 
+  describe("answers over the 4,096-character limit", () => {
+    const longAnswer = Array.from(
+      { length: 3 },
+      (_, index) =>
+        `Parte ${index + 1}. ${"Va bene così. ".repeat(250).trim()}`,
+    ).join("\n\n");
+
+    function arrangeLongAnswer(textResponses: Response[]) {
+      process.env.WHATSAPP_SYNC_WEBHOOK = "true";
+      process.env.WHATSAPP_ACCESS_TOKEN = "wa-token";
+      process.env.WHATSAPP_PHONE_NUMBER_ID = "phone_1";
+      const texts: string[] = [];
+      const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+        const body = JSON.parse((init?.body as string) ?? "{}");
+        if (body.type !== "text") return new Response("{}");
+        texts.push(body.text.body);
+        return textResponses.shift() ?? new Response("{}");
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      mocks.prismaMessageFindFirst.mockResolvedValue(null);
+      mocks.prismaChannelIdentityFindUnique.mockResolvedValue({
+        userId: "user_1",
+        user: {
+          id: "user_1",
+          role: "USER",
+          isGuest: false,
+          subscription: { status: "ACTIVE", planId: "my-basic-plan" },
+        },
+      });
+      mocks.checkRateLimit.mockResolvedValue({
+        allowed: true,
+        effectiveEntitlements: { modelTier: "STANDARD" },
+      });
+      mocks.prismaMessageCreate
+        .mockResolvedValueOnce({ id: "wa_in_1" })
+        .mockResolvedValueOnce({ id: "wa_out_1" });
+      mocks.incrementUsage.mockResolvedValue(undefined);
+      mocks.extractAndSaveMemories.mockResolvedValue(undefined);
+      mocks.isElevenLabsConfigured.mockReturnValue(false);
+      mocks.streamChat.mockImplementation(async ({ onFinish }) => {
+        await onFinish?.({
+          text: longAnswer,
+          metrics: {
+            model: "test-model",
+            inputTokens: 11,
+            outputTokens: 22,
+            costUsd: 0.0011,
+            generationTimeMs: 35,
+          },
+        });
+        return {
+          textStream: (async function* () {
+            yield longAnswer;
+          })(),
+        };
+      });
+      return texts;
+    }
+
+    const post = () =>
+      POST(
+        new Request("http://localhost/api/webhooks/whatsapp", {
+          method: "POST",
+          body: JSON.stringify(buildTextPayload("spiegami tutto")),
+        }),
+      );
+    const inboundStatusWrites = () =>
+      mocks.prismaMessageUpdateMany.mock.calls
+        .map(([args]) => args.data)
+        .filter((data) => data.externalInboundStatus);
+
+    it("delivers every part in order and completes the inbound", async () => {
+      const texts = arrangeLongAnswer([]);
+
+      await post();
+
+      expect(texts).toHaveLength(3);
+      for (const text of texts) expect(text.length).toBeLessThanOrEqual(4096);
+      expect(texts.join("\n\n")).toBe(longAnswer);
+      expect(inboundStatusWrites().at(-1)).toMatchObject({
+        externalInboundStatus: "COMPLETED",
+      });
+    });
+
+    it("stops at the first failed part and marks the inbound failed", async () => {
+      const texts = arrangeLongAnswer([
+        new Response('{"messages":[{"id":"wamid.1"}]}'),
+        new Response('{"error":{"code":131000}}', { status: 500 }),
+      ]);
+
+      await post();
+
+      expect(texts).toHaveLength(2);
+      expect(inboundStatusWrites().at(-1)).toMatchObject({
+        externalInboundStatus: "FAILED",
+        externalInboundLastError: "outbound_send_failed",
+      });
+    });
+  });
+
   it("sync text message sends fallback when assistant response is empty", async () => {
     process.env.WHATSAPP_SYNC_WEBHOOK = "true";
     process.env.WHATSAPP_ACCESS_TOKEN = "wa-token";
