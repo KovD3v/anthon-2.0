@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
+import type { ReactElement } from "react";
 import {
   useCallback,
   useEffect,
@@ -199,6 +200,54 @@ function useRoutineProposals(messages: ExtendedMessage[], isNeeded: boolean) {
   );
 }
 
+type RowElement = { inputs: readonly unknown[]; element: ReactElement };
+
+/**
+ * Hands back the element a row drew last time while every value it reads is
+ * the same, so React skips that row. A streaming answer then redraws only its
+ * own row instead of every loaded message.
+ */
+function useRowElements() {
+  // Row closures keep this render's scope alive, so the scope must reach only
+  // this one object: holding last render's Map in a local variable would chain
+  // every past render in memory.
+  const rows = useRef({
+    previous: new Map<string, RowElement>(),
+    next: new Map<string, RowElement>(),
+  }).current;
+  rows.previous = rows.next;
+  rows.next = new Map();
+  return {
+    reuse(key: string, inputs: readonly unknown[]) {
+      const row = rows.previous.get(key);
+      if (
+        !row ||
+        row.inputs.length !== inputs.length ||
+        row.inputs.some((input, index) => !Object.is(input, inputs[index]))
+      ) {
+        return undefined;
+      }
+      rows.next.set(key, row);
+      return row.element;
+    },
+    keep(key: string, inputs: readonly unknown[], element: ReactElement) {
+      rows.next.set(key, { inputs, element });
+      return element;
+    },
+  };
+}
+
+/** Keeps one function across renders that always runs the latest `run`. */
+function useLatestCallback<Args extends unknown[], Result>(
+  run: (...args: Args) => Result,
+) {
+  const latestRef = useRef(run);
+  useLayoutEffect(() => {
+    latestRef.current = run;
+  });
+  return useCallback((...args: Args) => latestRef.current(...args), []);
+}
+
 interface MessageListProps {
   messages: ExtendedMessage[];
   status: ChatRequestStatus;
@@ -275,6 +324,8 @@ function getFeedbackReasonLabel(reason: FeedbackReason | undefined) {
     ?.label;
 }
 
+const NO_COMPARISON_DELTAS = {};
+
 async function submitFeedback(
   endpoint: string,
   messageId: string,
@@ -304,18 +355,18 @@ export function MessageList({
   isRegenerating = false,
   editingMessageId,
   deletingMessageId,
-  onEditStart,
-  onEditCancel,
-  onEditSave,
-  onEditContentChange,
+  onEditStart: onEditStartProp,
+  onEditCancel: onEditCancelProp,
+  onEditSave: onEditSaveProp,
+  onEditContentChange: onEditContentChangeProp,
   editContent,
-  onDelete,
-  onRegenerate,
+  onDelete: onDeleteProp,
+  onRegenerate: onRegenerateProp,
   feedbackEndpoint,
   canSubmitFeedback = true,
   canManageMemories = false,
   feedbackMessageIds,
-  comparisonDeltas = {},
+  comparisonDeltas = NO_COMPARISON_DELTAS,
   onModelComparisonResolved,
   routines,
   reusedRoutine = null,
@@ -486,7 +537,7 @@ export function MessageList({
     });
   }, [messages]);
 
-  async function handleFeedback(messageId: string, feedback: number) {
+  async function saveFeedback(messageId: string, feedback: number) {
     const currentFeedback = feedbackState[messageId] ?? 0;
     const currentReason = feedbackReasonState[messageId];
     // Toggle off if same feedback
@@ -519,7 +570,7 @@ export function MessageList({
     }
   }
 
-  async function handleFeedbackReason(
+  async function saveFeedbackReason(
     messageId: string,
     selectedReason: FeedbackReason,
   ) {
@@ -546,7 +597,7 @@ export function MessageList({
     }
   }
 
-  async function handleFeedbackRemoval(messageId: string) {
+  async function removeFeedback(messageId: string) {
     const currentFeedback = feedbackState[messageId] ?? 0;
     const currentReason = feedbackReasonState[messageId];
     setFeedbackState((prev) => ({ ...prev, [messageId]: 0 }));
@@ -570,6 +621,21 @@ export function MessageList({
       setFeedbackSavingState((prev) => ({ ...prev, [messageId]: false }));
     }
   }
+
+  // A row that did not change keeps its element, and with it the functions
+  // that element holds, so those functions must always run the latest code.
+  const handleFeedback = useLatestCallback(saveFeedback);
+  const handleFeedbackReason = useLatestCallback(saveFeedbackReason);
+  const handleFeedbackRemoval = useLatestCallback(removeFeedback);
+  const onEditStart = useLatestCallback(onEditStartProp);
+  const onEditCancel = useLatestCallback(onEditCancelProp);
+  const onEditSave = useLatestCallback(onEditSaveProp);
+  const onEditContentChange = useLatestCallback(onEditContentChangeProp);
+  const onDelete = useLatestCallback(onDeleteProp);
+  const onRegenerate = useLatestCallback(onRegenerateProp);
+  const rowElements = useRowElements();
+  const latestMessageId = latestMessage?.id;
+  const lastDisplayedMessageId = displayedMessages.at(-1)?.id;
 
   useLayoutEffect(() => {
     const container = parentRef.current;
@@ -768,6 +834,65 @@ export function MessageList({
           )}
           <div>
             {displayedMessages.map((message, messageIndex) => {
+              const rowKey = getMessageRenderKey(
+                displayedMessages,
+                messageIndex,
+              );
+              // Every value this row reads from outside it, checked by
+              // MessageList.row-inputs.test.ts.
+              const rowInputs = [
+                message,
+                messageIndex,
+                rowKey,
+                pendingAssistantMessage,
+                editingMessageId,
+                lastDisplayedMessageId,
+                latestMessageId,
+                assistantPendingLabel,
+                getRoutineProposalData,
+                status,
+                feedbackReasonState,
+                feedbackState,
+                feedbackSavingState,
+                feedbackMessageIds,
+                canSubmitFeedback,
+                canRenderRoutineCards,
+                reusedRoutineMessageId,
+                reusedRoutine,
+                routineBySourceMessageId,
+                shouldReduceMotion,
+                user,
+                editContent,
+                onEditContentChange,
+                onEditCancel,
+                onEditSave,
+                comparisonDeltas,
+                onModelComparisonResolved,
+                canManageMemories,
+                isGuest,
+                registrationHref,
+                onSaveRoutine,
+                onCreateRoutineAttempt,
+                onSaveRoutineOutcome,
+                onArchiveRoutine,
+                onTryRoutineNow,
+                onAdaptRoutine,
+                openCheckInRoutineId,
+                isLoading,
+                deletingMessageId,
+                copied,
+                onEditStart,
+                onDelete,
+                copy,
+                onRegenerate,
+                handleFeedback,
+                feedbackReasonMenuMessageId,
+                handleFeedbackReason,
+                setFeedbackReasonMenuMessageId,
+                handleFeedbackRemoval,
+              ];
+              const unchangedRow = rowElements.reuse(rowKey, rowInputs);
+              if (unchangedRow) return unchangedRow;
               const isPendingAssistant = message === pendingAssistantMessage;
               const isEditing = editingMessageId === message.id;
               const messageText = getMessageText(message);
@@ -784,14 +909,13 @@ export function MessageList({
               const comparisonData = getModelComparisonData(message.parts);
               const isLastAssistant =
                 message.role === "assistant" &&
-                message.id ===
-                  displayedMessages[displayedMessages.length - 1]?.id;
+                message.id === lastDisplayedMessageId;
               const isUser = message.role === "user";
               const assistantLifecycle = isPendingAssistant
                 ? "pending"
                 : getAssistantMessageLifecycle({
                     message,
-                    isLatest: message.id === latestMessage?.id,
+                    isLatest: message.id === latestMessageId,
                     pendingLabel: assistantPendingLabel,
                     hasRenderableAttachment:
                       hasPersistedAudioAttachment(message),
@@ -892,15 +1016,12 @@ export function MessageList({
                 !hasAttachments &&
                 !isEditing;
 
-              return (
+              const row = (
                 <div
-                  key={getMessageRenderKey(displayedMessages, messageIndex)}
+                  key={rowKey}
                   data-index={messageIndex}
                   data-message-role={message.role}
-                  data-message-key={getMessageRenderKey(
-                    displayedMessages,
-                    messageIndex,
-                  )}
+                  data-message-key={rowKey}
                 >
                   <m.div
                     initial={
@@ -1418,6 +1539,7 @@ export function MessageList({
                   </m.div>
                 </div>
               );
+              return rowElements.keep(rowKey, rowInputs, row);
             })}
           </div>
 
