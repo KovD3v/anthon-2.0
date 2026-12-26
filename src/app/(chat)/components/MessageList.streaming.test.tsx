@@ -808,4 +808,50 @@ describe("MessageList while an answer streams", () => {
 
     expect(targetRow().getByText("3 min ago")).toBeTruthy();
   });
+
+  it("keeps relative times current while the chat is idle, with one timer that stops in a hidden tab", () => {
+    vi.useFakeTimers({
+      toFake: ["Date", "setInterval", "clearInterval"],
+    });
+    const now = new Date("2026-12-01T10:00:00Z");
+    vi.setSystemTime(now);
+    const messages = Array.from({ length: 30 }, (_, index) => ({
+      ...(index % 2 === 0
+        ? user(`user-${index}`, `Domanda ${index}`)
+        : assistant(`assistant-${index}`, `Risposta ${index}`)),
+      createdAt: new Date(now.getTime() - 10_000),
+    }));
+    render(
+      <MessageList
+        {...baseProps({ messages, status: "ready", isLoading: false })}
+      />,
+    );
+    const label = () =>
+      row("assistant:user-0").getByText(/Just now|min ago/).textContent;
+    expect(label()).toBe("Just now");
+    expect(vi.getTimerCount()).toBe(1);
+
+    act(() => vi.advanceTimersByTime(3 * 60_000));
+    expect(label()).toBe("3 min ago");
+
+    let visibility: DocumentVisibilityState = "hidden";
+    vi.spyOn(document, "visibilityState", "get").mockImplementation(
+      () => visibility,
+    );
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(vi.getTimerCount()).toBe(0);
+
+    vi.setSystemTime(new Date(now.getTime() + 10 * 60_000));
+    visibility = "visible";
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(label()).toBe("10 min ago");
+    expect(vi.getTimerCount()).toBe(1);
+
+    cleanup();
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
