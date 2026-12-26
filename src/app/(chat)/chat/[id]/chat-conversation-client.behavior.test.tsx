@@ -34,6 +34,7 @@ const mocks = vi.hoisted(() => ({
   toastSuccess: vi.fn(),
   updateCachedChat: vi.fn(),
   refreshActiveRoutine: vi.fn(),
+  refreshUsage: vi.fn(),
   openSidebar: vi.fn(),
   captureHeaderProps: vi.fn(),
   captureChatOptions: vi.fn(),
@@ -44,6 +45,7 @@ const mocks = vi.hoisted(() => ({
   },
   clearError: vi.fn(),
   isGuest: true,
+  voicePolling: false,
   confirmMode: "auto" as "auto" | "dialog",
   routerPush: vi.fn(),
   routerReplace: vi.fn(),
@@ -170,38 +172,43 @@ vi.mock("@/hooks/use-confirm", () => ({
   },
 }));
 
-vi.mock("@/lib/chat-client", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/chat-client")>()),
-  convertToUIMessages: (messages: ChatData["messages"]) =>
-    messages.map((message) => ({
-      id: message.id,
-      clientMessageId: message.clientMessageId,
-      sourceClientMessageId: message.sourceClientMessageId,
-      role: message.role,
-      parts:
-        Array.isArray(message.parts) && message.parts.length > 0
-          ? message.parts
-          : [{ type: "text", text: message.content ?? "" }],
-    })),
-  extractTextFromParts: (parts: Array<{ type: string; text?: string }>) =>
-    parts.find((part) => part.type === "text")?.text ?? "",
-  hasPendingVoiceGeneration: () => false,
-  hasPersistedAssistantResponseForClientMessage: (
-    messages: Array<{
-      role: string;
-      sourceClientMessageId?: string;
-    }>,
-    clientMessageId?: string,
-  ) =>
-    Boolean(
-      clientMessageId &&
-        messages.some(
-          (message) =>
-            message.role === "assistant" &&
-            message.sourceClientMessageId === clientMessageId,
-        ),
-    ),
-}));
+vi.mock("@/lib/chat-client", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/lib/chat-client")>();
+  return {
+    ...original,
+    convertToUIMessages: (messages: ChatData["messages"]) =>
+      messages.map((message) => ({
+        id: message.id,
+        clientMessageId: message.clientMessageId,
+        sourceClientMessageId: message.sourceClientMessageId,
+        role: message.role,
+        parts:
+          Array.isArray(message.parts) && message.parts.length > 0
+            ? message.parts
+            : [{ type: "text", text: message.content ?? "" }],
+      })),
+    extractTextFromParts: (parts: Array<{ type: string; text?: string }>) =>
+      parts.find((part) => part.type === "text")?.text ?? "",
+    hasPendingVoiceGeneration: (
+      messages: Parameters<typeof original.hasPendingVoiceGeneration>[0],
+    ) => mocks.voicePolling && original.hasPendingVoiceGeneration(messages),
+    hasPersistedAssistantResponseForClientMessage: (
+      messages: Array<{
+        role: string;
+        sourceClientMessageId?: string;
+      }>,
+      clientMessageId?: string,
+    ) =>
+      Boolean(
+        clientMessageId &&
+          messages.some(
+            (message) =>
+              message.role === "assistant" &&
+              message.sourceClientMessageId === clientMessageId,
+          ),
+      ),
+  };
+});
 
 vi.mock("@/lib/rate-limit/paywall", () => ({
   getPaywallCardContent: (payload: { error?: string }) =>
@@ -591,6 +598,7 @@ vi.mock("../layout-client", () => ({
     getCachedChat: () => null,
     updateCachedChat: mocks.updateCachedChat,
     refreshActiveRoutine: mocks.refreshActiveRoutine,
+    refreshUsage: mocks.refreshUsage,
     openSidebar: mocks.openSidebar,
     activeRoutine: mocks.activeRoutine,
     chatNavigationEpoch: mocks.chatNavigationEpoch,
@@ -680,6 +688,7 @@ beforeEach(() => {
   mocks.chatState.status = "ready";
   mocks.chatState.error = null;
   mocks.isGuest = true;
+  mocks.voicePolling = false;
   mocks.confirmMode = "auto";
   mocks.searchParams = new URLSearchParams();
   mocks.activeRoutine = null;
@@ -794,6 +803,59 @@ describe("ChatConversationClient pagination and recovery", () => {
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
+  it("checks the voice again when a failed regeneration puts back a pending reply", async () => {
+    vi.useFakeTimers();
+    mocks.isGuest = false;
+    mocks.voicePolling = true;
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const deletion = deferredResponse();
+    const fetchMock = vi.fn((url: string) =>
+      url.includes("/voice-status")
+        ? Promise.resolve(
+            new Response(
+              JSON.stringify({
+                messages: [{ id: "assistant-new", voice: { status: "READY" } }],
+              }),
+            ),
+          )
+        : deletion.promise,
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const voiceChecks = () =>
+      fetchMock.mock.calls.filter(([url]) => url.includes("/voice-status"))
+        .length;
+    renderConversation({
+      ...initialChatData,
+      messages: initialChatData.messages.map((message) =>
+        message.role === "assistant"
+          ? {
+              ...message,
+              voice: { status: "PENDING", isExplicitRequest: true },
+            }
+          : message,
+      ),
+    });
+
+    // The old answer leaves the screen, then its voice becomes READY.
+    fireEvent.click(screen.getByRole("button", { name: "Rigenera" }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(voiceChecks()).toBe(1);
+
+    // The deletion fails and the pending answer comes back: check it again.
+    await act(async () => {
+      deletion.resolve(new Response(null, { status: 500 }));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(mocks.toastError).toHaveBeenCalledWith(
+      "Impossibile rigenerare la risposta",
+    );
+    expect(voiceChecks()).toBe(2);
+  });
+
   it("bounds memory polling when the refresh endpoint stays unavailable", async () => {
     vi.useFakeTimers();
     mocks.isGuest = false;
@@ -813,6 +875,91 @@ describe("ChatConversationClient pagination and recovery", () => {
       await vi.advanceTimersByTimeAsync(180_000);
     });
     expect(fetchMock).toHaveBeenCalledTimes(20);
+  });
+
+  it("patches a finished spoken reply without dropping loaded history or a streaming reply", async () => {
+    vi.useFakeTimers();
+    mocks.isGuest = false;
+    const audio = {
+      id: "att-1",
+      name: "voice.mp3",
+      contentType: "audio/mpeg",
+      size: 32_000,
+      blobUrl: "/api/voice/messages/assistant-new",
+    };
+    const withVoice = (status: "PENDING" | "READY") => ({
+      ...initialChatData,
+      messages: initialChatData.messages.map((message) =>
+        message.role === "assistant"
+          ? {
+              ...message,
+              voice: { status, isExplicitRequest: true },
+              attachments: status === "READY" ? [audio] : [],
+            }
+          : message,
+      ),
+    });
+    const fetchMock = vi.fn(async (url: string) =>
+      url.includes("/voice-status")
+        ? new Response(
+            JSON.stringify({
+              messages: [
+                {
+                  id: "assistant-new",
+                  voice: { status: "READY" },
+                  attachments: [audio],
+                },
+              ],
+            }),
+          )
+        : new Response(JSON.stringify(withVoice("READY"))),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    mocks.voicePolling = true;
+    // jsdom reports a hidden page; the voice watch waits while a tab is hidden.
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    renderConversation(withVoice("PENDING"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+
+    const patch = mocks.setMessages.mock.calls.find(
+      ([value]) => typeof value === "function",
+    )?.[0];
+    expect(patch).toBeTypeOf("function");
+    const older = {
+      id: "older",
+      role: "user",
+      parts: [{ type: "text", text: "Pagina precedente" }],
+    };
+    const streaming = {
+      id: "streaming",
+      role: "assistant",
+      parts: [{ type: "text", text: "Risposta in corso" }],
+    };
+    const result = patch([
+      older,
+      { id: "assistant-new", role: "assistant", parts: [] },
+      streaming,
+    ]);
+    expect(result).toHaveLength(3);
+    expect(result[0]).toBe(older);
+    expect(result[1]).toMatchObject({
+      voice: { status: "READY" },
+      attachments: [audio],
+    });
+    expect(result[2]).toBe(streaming);
+    expect(
+      mocks.setMessages.mock.calls.some(([value]) => Array.isArray(value)),
+    ).toBe(false);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      "/api/chats/chat-1/voice-status?ids=assistant-new",
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120_000);
+    });
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
 
   it("anchors the empty state above the mobile composer", () => {
@@ -1280,6 +1427,8 @@ describe("ChatConversationClient pagination and recovery", () => {
     renderConversation(failedTurn);
 
     await waitFor(() => expect(mocks.clearError).toHaveBeenCalledOnce());
+    // The saved answer has its usage counted now.
+    expect(mocks.refreshUsage).toHaveBeenCalledOnce();
 
     expect(fetchMock).toHaveBeenCalledWith("/api/guest/chats/chat-1");
     expect(mocks.setMessages).toHaveBeenCalledWith(
@@ -1386,6 +1535,8 @@ describe("ChatConversationClient pagination and recovery", () => {
             expect.objectContaining({ id: "persisted-assistant" }),
           ]),
         );
+        // The saved answer has its usage counted now.
+        expect(mocks.refreshUsage).toHaveBeenCalledOnce();
         expect(mocks.sendMessage).not.toHaveBeenCalled();
         // Only reads of the chat: nothing was sent again.
         expect(server.fetchMock.mock.calls.map(([url]) => url)).toEqual([
@@ -1413,6 +1564,14 @@ describe("ChatConversationClient pagination and recovery", () => {
       await act(async () => {});
       expect(server.fetchMock).toHaveBeenCalledOnce();
       expect(mocks.setMessages).not.toHaveBeenCalled();
+
+      // The session calls this once the Stop has settled.
+      expect(mocks.refreshUsage).not.toHaveBeenCalled();
+      const { onLostTurnStopped } = mocks.captureChatOptions.mock.calls.at(
+        -1,
+      )?.[0] as { onLostTurnStopped: () => void };
+      act(() => onLostTurnStopped());
+      expect(mocks.refreshUsage).toHaveBeenCalledOnce();
     });
 
     it("shows the error at once, without a read, for a message sent while offline", async () => {
@@ -1493,6 +1652,8 @@ describe("ChatConversationClient pagination and recovery", () => {
       ]);
       const newer = [{ id: "client-turn-1" }, { id: "client-turn-2" }];
       expect(update(newer)).toBe(newer);
+      // The saved answer has its usage counted now.
+      expect(mocks.refreshUsage).toHaveBeenCalledOnce();
     });
 
     it("does not wait after a reload for a turn older than the server's time limit", async () => {
@@ -1633,6 +1794,130 @@ describe("ChatConversationClient pagination and recovery", () => {
       await options.onFinish();
     });
     expect(input.value).toBe("Bozza durante la risposta");
+  });
+
+  describe("usage meter", () => {
+    const finishAnswer = async () => {
+      const options = mocks.captureChatOptions.mock.calls.at(-1)?.[0] as {
+        onFinish: () => void;
+      };
+      await act(async () => {
+        options.onFinish();
+      });
+    };
+    beforeEach(() => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          async () =>
+            new Response(JSON.stringify(initialChatData), { status: 200 }),
+        ),
+      );
+    });
+
+    // A stopped answer: chat-session.test.ts, where Stop runs for real.
+    it("refreshes usage once for each answer that ends, finished or failed", async () => {
+      const view = renderConversation();
+      const showStatus = (status: typeof mocks.chatState.status) => {
+        mocks.chatState.status = status;
+        view.rerender(
+          <ChatConversationClient
+            chatId="chat-1"
+            initialChatData={initialChatData}
+          />,
+        );
+      };
+
+      showStatus("submitted");
+      showStatus("streaming");
+      expect(mocks.refreshUsage).not.toHaveBeenCalled();
+      // The AI SDK ends a finished and a failed answer the same way: a final
+      // status, then onFinish.
+      showStatus("ready");
+      await finishAnswer();
+      expect(mocks.refreshUsage).toHaveBeenCalledTimes(1);
+
+      showStatus("submitted");
+      showStatus("error");
+      await finishAnswer();
+      expect(mocks.refreshUsage).toHaveBeenCalledTimes(2);
+
+      // Clearing the error before a retry is not a new answer.
+      showStatus("ready");
+      expect(mocks.refreshUsage).toHaveBeenCalledTimes(2);
+    });
+
+    it("refreshes usage when one of two voice jobs ends", async () => {
+      const voiceAnswer = (id: string, status: "PENDING" | "READY") => ({
+        id,
+        role: "assistant" as const,
+        content: "Risposta",
+        parts: [{ type: "text", text: "Risposta" }],
+        createdAt: "2026-07-15T12:00:03.000Z",
+        voice: { status },
+      });
+      const twoPending: ChatData = {
+        ...initialChatData,
+        messages: [voiceAnswer("a1", "PENDING"), voiceAnswer("a2", "PENDING")],
+      };
+      const oneReady: ChatData = {
+        ...twoPending,
+        messages: [voiceAnswer("a1", "READY"), voiceAnswer("a2", "PENDING")],
+      };
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          async () => new Response(JSON.stringify(oneReady), { status: 200 }),
+        ),
+      );
+      renderConversation(twoPending);
+
+      // The read after the answer sees one voice job done: one refresh for the
+      // answer, one for the voice job.
+      await finishAnswer();
+      await waitFor(() => expect(mocks.refreshUsage).toHaveBeenCalledTimes(2));
+    });
+
+    it("refreshes usage when a voice job ends in the read where another begins", async () => {
+      const voiceAnswer = (id: string, status: "PENDING" | "READY") => ({
+        id,
+        role: "assistant" as const,
+        content: "Risposta",
+        parts: [{ type: "text", text: "Risposta" }],
+        createdAt: "2026-07-15T12:00:03.000Z",
+        voice: { status },
+      });
+      const firstPending: ChatData = {
+        ...initialChatData,
+        messages: [voiceAnswer("a1", "PENDING")],
+      };
+      const firstReadySecondPending: ChatData = {
+        ...initialChatData,
+        messages: [voiceAnswer("a1", "READY"), voiceAnswer("a2", "PENDING")],
+      };
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          async () =>
+            new Response(JSON.stringify(firstReadySecondPending), {
+              status: 200,
+            }),
+        ),
+      );
+      renderConversation(firstPending);
+
+      await finishAnswer();
+      await waitFor(() => expect(mocks.refreshUsage).toHaveBeenCalledTimes(2));
+    });
+
+    it("refreshes usage when an answer ends after the person left its conversation", async () => {
+      mocks.chatState.status = "streaming";
+      const view = renderConversation();
+      view.unmount();
+
+      await finishAnswer();
+      expect(mocks.refreshUsage).toHaveBeenCalledOnce();
+    });
   });
 
   it("does not log or toast an expected rate-limit rejection", async () => {

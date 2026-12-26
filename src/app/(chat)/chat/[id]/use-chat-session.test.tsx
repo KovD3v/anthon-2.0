@@ -64,6 +64,7 @@ it("asks the server to keep the text the screen stays on after Stop, also betwee
       onData: () => {},
       onFinish: () => {},
       onError: () => {},
+      onLostTurnStopped: () => {},
     });
     const last = session.messages.at(-1);
     return (

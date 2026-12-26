@@ -20,6 +20,7 @@ import {
   extractTextFromParts,
   hasPendingVoiceGeneration,
   hasPersistedAssistantResponseForClientMessage,
+  isVoiceGenerationPending,
 } from "@/lib/chat-client";
 import { reportClientError } from "@/lib/client-error-reporting";
 import {
@@ -56,6 +57,11 @@ import {
   createClientTraceCollector,
   submitClientTrace,
 } from "@/lib/response-profiler/client-trace";
+import {
+  applyVoiceStatus,
+  pendingVoiceIds,
+  watchVoiceStatus,
+} from "@/lib/voice/status-poll";
 import type { AttachmentData, ChatData } from "@/types/chat";
 import { ChatHeader } from "../../../(chat)/components/ChatHeader";
 import { ChatInput } from "../../../(chat)/components/ChatInput";
@@ -77,8 +83,6 @@ import { useChatSession } from "./use-chat-session";
 const DELETE_UNDO_MS = 5_000;
 /** How long a streamed routine proposal waits for the read after its answer. */
 const LIVE_ROUTINE_READ_WAIT_MS = 10_000;
-const VOICE_GENERATION_POLL_INITIAL_DELAY_MS = 750;
-const VOICE_GENERATION_POLL_MAX_ATTEMPTS = 30;
 
 function createWebClientMessageId() {
   return `web-${crypto.randomUUID()}`;
@@ -139,6 +143,7 @@ export function ChatConversationClient({
     refreshActiveRoutine,
     openSidebar,
     guestConversationNotice,
+    refreshUsage,
   } = useChatContext();
   const apiBase = isGuest ? "/api/guest" : "/api";
 
@@ -187,7 +192,6 @@ export function ChatConversationClient({
   const stopAwaitingLostAnswerRef = useRef<(() => void) | null>(null);
   const submitInFlightRef = useRef(false);
   const pendingInitialMessageSubmittedRef = useRef(false);
-  const voiceGenerationPollAttemptsRef = useRef(0);
   const routineAttemptActionIdsRef = useRef(new Map<string, string>());
   const pendingRoutineAdaptationRef = useRef<{
     routineId: string;
@@ -508,6 +512,9 @@ export function ChatConversationClient({
       }));
     },
     onFinish: (endedAnswer) => {
+      // The AI SDK calls this once a turn ends: finished, stopped or failed.
+      // It also runs after this page is left, so the meter still updates.
+      refreshUsage();
       inputWarmup.markActive();
       setIsAssistantReasoning(false);
       const completedClientMessageId = activeClientTraceIdRef.current;
@@ -607,6 +614,8 @@ export function ChatConversationClient({
         }
       }
     },
+    // The usage read at the lost connection came before the server saved it.
+    onLostTurnStopped: refreshUsage,
     onError: (error) => {
       if (resentMessageRef.current) resentMessageRef.current.error = error;
       setIsAssistantReasoning(false);
@@ -1136,55 +1145,43 @@ export function ChatConversationClient({
   }, [chatId, pendingMemoryIds, setMessages]);
 
   // Voice jobs are durable and eventually attach their file to the existing
-  // assistant message. Poll only while one is unresolved so reconnects receive
-  // the final attachment without holding the chat stream open indefinitely.
+  // assistant message. Watch only the pending replies through the small
+  // status route, and patch only their voice state: a full refresh here would
+  // drop loaded history and could overwrite a reply that is streaming.
+  const pendingVoiceMessageIds = hasUnresolvedVoiceGeneration
+    ? pendingVoiceIds(chatData.messages)
+    : "";
   useEffect(() => {
-    if (!hasUnresolvedVoiceGeneration) {
-      voiceGenerationPollAttemptsRef.current = 0;
-      return;
-    }
+    if (!pendingVoiceMessageIds) return;
+    return watchVoiceStatus({
+      chatId,
+      ids: pendingVoiceMessageIds,
+      onUpdate: (updates) => {
+        setChatData((current) => {
+          const messages = applyVoiceStatus(current.messages, updates);
+          return messages === current.messages
+            ? current
+            : { ...current, messages };
+        });
+        setMessages((current) => applyVoiceStatus(current, updates));
+      },
+    });
+  }, [chatId, pendingVoiceMessageIds, setMessages]);
 
-    let cancelled = false;
-    let timeoutId: number | undefined;
-
-    const poll = async () => {
-      const refreshedMessages = await refreshChatData();
-      if (cancelled) return;
-
-      if (refreshedMessages) {
-        setMessages(refreshedMessages);
-      }
-
-      voiceGenerationPollAttemptsRef.current += 1;
-      // A failed or misconfigured queue must not leave a mounted chat making
-      // requests forever. A later navigation or refresh starts a fresh,
-      // bounded observation window for the durable job.
-      if (
-        voiceGenerationPollAttemptsRef.current >=
-        VOICE_GENERATION_POLL_MAX_ATTEMPTS
-      ) {
-        return;
-      }
-
-      const backoffMultiplier = Math.floor(
-        voiceGenerationPollAttemptsRef.current / 4,
-      );
-      const delay = Math.min(
-        4_000,
-        VOICE_GENERATION_POLL_INITIAL_DELAY_MS * 2 ** backoffMultiplier,
-      );
-      timeoutId = window.setTimeout(poll, delay);
-    };
-
-    timeoutId = window.setTimeout(poll, VOICE_GENERATION_POLL_INITIAL_DELAY_MS);
-
-    return () => {
-      cancelled = true;
-      if (timeoutId) {
-        window.clearTimeout(timeoutId);
-      }
-    };
-  }, [hasUnresolvedVoiceGeneration, refreshChatData, setMessages]);
+  // A voice job adds its cost to usage when it ends. Another job can begin in
+  // the same read, so compare the messages, not their number.
+  const pendingVoiceKey = chatData.messages
+    .filter(isVoiceGenerationPending)
+    .map(({ id }) => id)
+    .join(",");
+  const previousPendingVoiceKeyRef = useRef(pendingVoiceKey);
+  useEffect(() => {
+    const previous = previousPendingVoiceKeyRef.current;
+    previousPendingVoiceKeyRef.current = pendingVoiceKey;
+    if (!previous) return;
+    const pending = new Set(pendingVoiceKey.split(","));
+    if (previous.split(",").some((id) => !pending.has(id))) refreshUsage();
+  }, [pendingVoiceKey, refreshUsage]);
 
   useEffect(() => () => inputWarmup.dispose(), [inputWarmup]);
 
@@ -1414,6 +1411,7 @@ export function ChatConversationClient({
       setMessages(saved);
       clearError();
       setIsResponseSettling(false);
+      refreshUsage();
     });
     return () => {
       waiting.abort();
@@ -1425,6 +1423,7 @@ export function ChatConversationClient({
     isAwaitingLostAnswer,
     refreshChatData,
     setMessages,
+    refreshUsage,
   ]);
 
   // A page reloaded during an answer: the server still finishes and saves it.
@@ -1451,6 +1450,7 @@ export function ChatConversationClient({
       setMessages((current) =>
         current.at(-1)?.id === last.id ? saved : current,
       );
+      refreshUsage();
     });
     return () => waiting.abort();
   }, [chatId]);
@@ -1502,6 +1502,7 @@ export function ChatConversationClient({
         setMessages(recoveredMessages);
         clearError();
         setIsResponseSettling(false);
+        refreshUsage();
       }
 
       setIsRecoveringChatError(false);
@@ -1518,6 +1519,7 @@ export function ChatConversationClient({
     refreshChatData,
     setMessages,
     failedClientMessageId,
+    refreshUsage,
   ]);
 
   useEffect(() => {
@@ -1875,6 +1877,7 @@ export function ChatConversationClient({
     }
 
     const previousMessages = streamingMessages;
+    const previousChatData = chatData;
     let deleteSucceeded = false;
     setIsResponseSettling(true);
     setIsRegenerating(true);
@@ -1913,7 +1916,10 @@ export function ChatConversationClient({
     } catch (err) {
       releaseClientTrace(userMessage.id, { abandon: true });
       if (!deleteSucceeded) {
+        // Like a deletion undo: the voice watch checks the restored replies
+        // again, so a voice that finished meanwhile is not left pending.
         setMessages(() => previousMessages);
+        setChatData(previousChatData);
       } else {
         resentMessageRef.current = null;
         returnToComposer(userText, undefined);

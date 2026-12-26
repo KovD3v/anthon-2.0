@@ -201,6 +201,17 @@ function useRoutineProposals(messages: ExtendedMessage[], isNeeded: boolean) {
   );
 }
 
+/** Keeps one function across renders that always runs the latest `run`. */
+function useLatestCallback<Args extends unknown[], Result>(
+  run: (...args: Args) => Result,
+) {
+  const latestRef = useRef(run);
+  useLayoutEffect(() => {
+    latestRef.current = run;
+  });
+  return useCallback((...args: Args) => latestRef.current(...args), []);
+}
+
 interface MessageListProps {
   messages: ExtendedMessage[];
   status: ChatRequestStatus;
@@ -277,6 +288,8 @@ function getFeedbackReasonLabel(reason: FeedbackReason | undefined) {
     ?.label;
 }
 
+const NO_COMPARISON_DELTAS = {};
+
 async function submitFeedback(
   endpoint: string,
   messageId: string,
@@ -298,6 +311,699 @@ async function submitFeedback(
   }
 }
 
+interface MessageRowProps {
+  message: ExtendedMessage;
+  messageIndex: number;
+  rowKey: string;
+  isPendingAssistant: boolean;
+  isLatest: boolean;
+  isLastAssistant: boolean;
+  /** Only the latest row and the waiting row show it; the rest get null. */
+  assistantPendingLabel: string | null;
+  status: ChatRequestStatus;
+  isLoading: boolean;
+  getRoutineProposalData: (message: ExtendedMessage) => RoutineProposal | null;
+  shouldReduceMotion: boolean | null;
+  userImageUrl: string | undefined;
+  userFullName: string | null | undefined;
+  isEditing: boolean;
+  /** Empty unless this row is being edited. */
+  editContent: string;
+  onEditStart: MessageListProps["onEditStart"];
+  onEditCancel: MessageListProps["onEditCancel"];
+  onEditSave: MessageListProps["onEditSave"];
+  onEditContentChange: MessageListProps["onEditContentChange"];
+  isDeleting: boolean;
+  onDelete: MessageListProps["onDelete"];
+  onRegenerate: MessageListProps["onRegenerate"];
+  copied: boolean;
+  copy: (text: string) => void;
+  isPersistedMessage: boolean;
+  canSubmitFeedback: boolean;
+  feedback: number | undefined;
+  feedbackReason: FeedbackReason | undefined;
+  isFeedbackSaving: boolean;
+  isFeedbackReasonMenuOpen: boolean;
+  handleFeedback: (messageId: string, feedback: number) => void;
+  handleFeedbackReason: (messageId: string, reason: FeedbackReason) => void;
+  handleFeedbackRemoval: (messageId: string) => void;
+  setFeedbackReasonMenuMessageId: (messageId: string | null) => void;
+  comparisonDelta: Partial<Record<ModelComparisonSlot, string>> | undefined;
+  onModelComparisonResolved: MessageListProps["onModelComparisonResolved"];
+  canManageMemories: boolean;
+  isGuest: boolean;
+  canRenderRoutineCards: boolean;
+  isReusedRoutineMessage: boolean;
+  /** The routine this chat repeats, given only to the row that shows it. */
+  reusedRoutine: RoutineCardData | null;
+  /** The routine saved from this message, if any. */
+  savedRoutine: RoutineCardData | null;
+  openCheckInRoutineId: MessageListProps["openCheckInRoutineId"];
+  registrationHref: string;
+  onSaveRoutine: MessageListProps["onSaveRoutine"];
+  onCreateRoutineAttempt: MessageListProps["onCreateRoutineAttempt"];
+  onSaveRoutineOutcome: MessageListProps["onSaveRoutineOutcome"];
+  onArchiveRoutine: MessageListProps["onArchiveRoutine"];
+  onTryRoutineNow: MessageListProps["onTryRoutineNow"];
+  onAdaptRoutine: MessageListProps["onAdaptRoutine"];
+}
+
+/**
+ * One message. Every value it shows arrives as a prop, so while an answer
+ * streams React skips the rows whose props did not change.
+ */
+const MessageRow = memo(function MessageRow({
+  message,
+  messageIndex,
+  rowKey,
+  isPendingAssistant,
+  isLatest,
+  isLastAssistant,
+  assistantPendingLabel,
+  status,
+  isLoading,
+  getRoutineProposalData,
+  shouldReduceMotion,
+  userImageUrl,
+  userFullName,
+  isEditing,
+  editContent,
+  onEditStart,
+  onEditCancel,
+  onEditSave,
+  onEditContentChange,
+  isDeleting,
+  onDelete,
+  onRegenerate,
+  copied,
+  copy,
+  isPersistedMessage,
+  canSubmitFeedback,
+  feedback,
+  feedbackReason,
+  isFeedbackSaving,
+  isFeedbackReasonMenuOpen,
+  handleFeedback,
+  handleFeedbackReason,
+  handleFeedbackRemoval,
+  setFeedbackReasonMenuMessageId,
+  comparisonDelta,
+  onModelComparisonResolved,
+  canManageMemories,
+  isGuest,
+  canRenderRoutineCards,
+  isReusedRoutineMessage,
+  reusedRoutine,
+  savedRoutine,
+  openCheckInRoutineId,
+  registrationHref,
+  onSaveRoutine,
+  onCreateRoutineAttempt,
+  onSaveRoutineOutcome,
+  onArchiveRoutine,
+  onTryRoutineNow,
+  onAdaptRoutine,
+}: MessageRowProps) {
+  const messageText = getMessageText(message);
+  const relativeTimestamp = message.createdAt ? (
+    <RelativeTime
+      date={message.createdAt}
+      className="text-xs text-muted-foreground/50"
+    />
+  ) : (
+    <span className="text-xs text-muted-foreground/50">Just now</span>
+  );
+  const comparisonData = getModelComparisonData(message.parts);
+  const isUser = message.role === "user";
+  const assistantLifecycle = isPendingAssistant
+    ? "pending"
+    : getAssistantMessageLifecycle({
+        message,
+        isLatest,
+        pendingLabel: assistantPendingLabel,
+        hasRenderableAttachment: hasPersistedAudioAttachment(message),
+        hasRoutineProposal: getRoutineProposalData(message) !== null,
+      });
+  const assistantDisplayState = getAssistantMessageDisplayState({
+    message,
+    lifecycle: assistantLifecycle,
+    status,
+  });
+  const assistantToolFeedback = getAssistantToolFeedback({
+    status,
+    message,
+  });
+  const capabilitiesUsed =
+    message.role === "assistant"
+      ? getCapabilityUsage(message.parts).filter(
+          (capability) => capability !== "memory",
+        )
+      : [];
+  const shouldAnimateMount = shouldAnimateAssistantMessageMount({
+    message,
+    displayState: assistantDisplayState,
+  });
+
+  const hasAttachments = message.parts?.some((part) => part.type === "file");
+  const hasText = messageText.trim().length > 0;
+  const isAttachmentOnly = hasAttachments && !hasText;
+  const hasAudioFilePart =
+    message.parts?.some((part) =>
+      normalizeFilePartForPreview(part)?.mimeType.startsWith("audio/"),
+    ) ?? false;
+  const feedbackReasonLabel = getFeedbackReasonLabel(feedbackReason);
+  const feedbackValue = feedback ?? 0;
+  const areMessageActionsVisible = isUser || isPersistedMessage;
+  const canSubmitFeedbackForMessage = canSubmitFeedback && isPersistedMessage;
+
+  // Voice message state from persisted DB attachments.
+  const dbVoiceAttachment = message.attachments?.find((a) =>
+    a.contentType.startsWith("audio/"),
+  );
+
+  const isVoiceMessage = !!dbVoiceAttachment;
+  const voiceAudioSrc = dbVoiceAttachment?.blobUrl;
+  const isExplicitVoiceRequest = message.voice?.isExplicitRequest === true;
+  const isVoiceGenerationPending =
+    isExplicitVoiceRequest &&
+    !isVoiceMessage &&
+    (message.voice?.status === "PENDING" ||
+      message.voice?.status === "PROCESSING");
+  const isVoiceGenerationUnavailable =
+    isExplicitVoiceRequest &&
+    !isVoiceMessage &&
+    (message.voice?.status === "FAILED" ||
+      message.voice?.status === "CANCELLED");
+  const hasAudioPayload = isVoiceMessage || hasAudioFilePart;
+  const persistedRoutineProposal =
+    canRenderRoutineCards &&
+    message.role === "assistant" &&
+    !comparisonData &&
+    !hasAudioPayload
+      ? getRoutineProposalData(message)
+      : null;
+  // A repeated chat is an invocation of the saved routine, not a
+  // new proposal. Always prefer the persisted snapshot so a model
+  // response that happens to emit a routine part cannot replace
+  // the card (or turn it into a saveable proposal).
+  const routineProposal = isReusedRoutineMessage
+    ? (reusedRoutine?.proposal ?? null)
+    : persistedRoutineProposal;
+  const routine = isReusedRoutineMessage
+    ? reusedRoutine
+    : persistedRoutineProposal
+      ? savedRoutine
+      : null;
+  // The structured card is the detailed response. Keep the
+  // persisted prose for history/source hydration, but do not
+  // make the user read the same routine twice.
+  const isRoutineProposalOnly =
+    !isUser &&
+    routineProposal !== null &&
+    !comparisonData &&
+    !isVoiceMessage &&
+    !hasAttachments &&
+    !isEditing;
+
+  return (
+    <div
+      data-index={messageIndex}
+      data-message-role={message.role}
+      data-message-key={rowKey}
+    >
+      <m.div
+        initial={
+          shouldAnimateMount
+            ? {
+                opacity: 0,
+                transform: shouldReduceMotion
+                  ? "translateY(0)"
+                  : "translateY(12px)",
+              }
+            : false
+        }
+        animate={{ opacity: 1, transform: "translateY(0)" }}
+        transition={defaultTransition}
+        className={`group flex min-w-0 max-w-full items-start gap-2 mb-8 ${
+          isUser ? "flex-row-reverse" : "flex-row"
+        }`}
+      >
+        {/* Avatar */}
+        <div
+          className={`relative flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full shadow-xs ring-1 ring-inset ${
+            isUser
+              ? "bg-primary text-primary-foreground ring-primary/20"
+              : "bg-background text-primary ring-border/70 dark:ring-white/10"
+          }`}
+        >
+          {isUser && userImageUrl ? (
+            <Image
+              src={userImageUrl}
+              alt={userFullName || "Avatar utente"}
+              fill
+              sizes="32px"
+              className="object-cover"
+            />
+          ) : isUser ? (
+            <div className="h-4 w-4 rounded-full bg-current" />
+          ) : (
+            <Brain className="h-5 w-5" />
+          )}
+        </div>
+
+        {/* Content Bubble */}
+        <div
+          className={`flex min-w-0 w-full max-w-full flex-1 flex-col gap-2 sm:max-w-[85%] ${
+            isUser ? "items-end" : "items-start"
+          }`}
+        >
+          {/* Name & Meta (Optional, mostly for assistant) */}
+          {!isUser && (
+            <div className="flex items-center gap-2 px-1">
+              <span className="text-xs font-semibold text-foreground/80">
+                Anthon
+              </span>
+              {relativeTimestamp}
+            </div>
+          )}
+          {isUser && (
+            <div className="flex items-center gap-2 px-1 justify-end">
+              {relativeTimestamp}
+            </div>
+          )}
+
+          <div
+            className={`${
+              isRoutineProposalOnly ? "hidden " : ""
+            }relative min-w-0 max-w-full break-words text-sm leading-relaxed ${
+              /* Only apply bubble styling if there's text or we are editing */
+              comparisonData
+                ? "w-full bg-transparent p-0"
+                : !isAttachmentOnly || isEditing
+                  ? `px-4 py-3 shadow-sm sm:px-5 sm:py-3.5 ${
+                      isUser
+                        ? "rounded-2xl rounded-tr-sm border border-primary/15 bg-primary/10 text-foreground"
+                        : "rounded-2xl rounded-tl-sm border border-border/60 bg-card text-foreground"
+                    }`
+                  : "p-0 bg-transparent" /* Transparent for standalone attachments */
+            } ${
+              assistantDisplayState === "streaming"
+                ? "min-h-[3.5rem] min-w-40 transition-[min-height] duration-150 ease-out"
+                : ""
+            } ${isEditing ? "w-full" : ""}`}
+          >
+            {isEditing ? (
+              <div className="space-y-3">
+                <textarea
+                  value={editContent}
+                  aria-label="Modifica messaggio"
+                  onChange={(e) => onEditContentChange(e.target.value)}
+                  className="w-full rounded-md border border-border/70 bg-background/70 p-3 outline-none focus:ring-1 focus:ring-primary/50 dark:border-white/10 dark:bg-black/20"
+                  rows={4}
+                />
+                <div className="flex justify-end gap-2">
+                  <Button size="sm" variant="ghost" onClick={onEditCancel}>
+                    <X className="mr-1 h-3 w-3" /> Cancella
+                  </Button>
+                  <Button size="sm" onClick={onEditSave}>
+                    <Check className="mr-1 h-3 w-3" /> Salva
+                  </Button>
+                </div>
+              </div>
+            ) : message.role === "assistant" ? (
+              comparisonData ? (
+                <ModelComparisonCard
+                  data={comparisonData}
+                  streamedText={comparisonDelta}
+                  onResolved={
+                    onModelComparisonResolved ?? (async () => undefined)
+                  }
+                />
+              ) : isVoiceMessage ? (
+                <VoiceResponse
+                  audioSrc={voiceAudioSrc}
+                  transcript={messageText}
+                  messageId={message.id}
+                />
+              ) : assistantDisplayState === "pending" ? (
+                <div
+                  className="flex items-center gap-2 text-foreground"
+                  aria-live="polite"
+                >
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
+                  <span className="font-medium text-foreground">
+                    {assistantPendingLabel}
+                  </span>
+                </div>
+              ) : (
+                /* Text message: show markdown */
+                <>
+                  {assistantToolFeedback && (
+                    <div
+                      className={`mb-3 flex items-center gap-2 text-foreground ${
+                        hasText ? "border-border/60 border-b pb-3" : ""
+                      }`}
+                      aria-live="polite"
+                    >
+                      {(() => {
+                        const ToolIcon =
+                          ACTIVE_TOOL_ICONS[assistantToolFeedback.kind];
+                        return (
+                          <ToolIcon
+                            className="h-3.5 w-3.5 text-muted-foreground"
+                            aria-hidden="true"
+                          />
+                        );
+                      })()}
+                      <span className="font-medium text-foreground">
+                        {assistantToolFeedback.label}
+                      </span>
+                    </div>
+                  )}
+                  <MemoizedMarkdown
+                    className={assistantMarkdownClassName}
+                    content={messageText}
+                  />
+                  {message.voice?.reasonCode === "PLAN_NOT_ELIGIBLE" && (
+                    <Link
+                      href="/pricing"
+                      className="mt-3 inline-flex border-border/60 border-t pt-3 text-xs font-semibold text-foreground underline underline-offset-4"
+                    >
+                      Scopri i piani
+                    </Link>
+                  )}
+                  {isVoiceGenerationPending && (
+                    <output
+                      className="mt-3 flex items-center gap-2 border-border/60 border-t pt-3 text-xs text-muted-foreground"
+                      aria-live="polite"
+                    >
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <span>Sto preparando l&apos;audio…</span>
+                    </output>
+                  )}
+                  {isVoiceGenerationUnavailable && (
+                    <output className="mt-3 border-border/60 border-t pt-3 text-xs text-muted-foreground">
+                      L&apos;audio non è disponibile; puoi leggere la risposta
+                      qui sopra.
+                    </output>
+                  )}
+                </>
+              )
+            ) : (
+              <div className="whitespace-pre-wrap">{messageText}</div>
+            )}
+
+            {/* Display attachments from message parts */}
+            {hasAttachments && (
+              <div className={`${hasText ? "mt-2" : ""} flex flex-wrap gap-2`}>
+                {message.parts
+                  ?.filter((part) => part.type === "file")
+                  .map((part, idx: number) => {
+                    const filePart = normalizeFilePartForPreview(part);
+                    if (!filePart) return null;
+
+                    // Use AudioPlayer for audio files
+                    if (filePart.mimeType?.startsWith("audio/")) {
+                      return (
+                        <AudioPlayer
+                          key={filePart.attachmentId || idx}
+                          src={filePart.src}
+                          name={filePart.name}
+                          mimeType={filePart.mimeType}
+                        />
+                      );
+                    }
+
+                    return (
+                      <AttachmentPreview
+                        key={filePart.attachmentId || idx}
+                        attachment={{
+                          id: filePart.attachmentId || `${message.id}-${idx}`,
+                          name: filePart.name,
+                          contentType: filePart.mimeType,
+                          size: filePart.size,
+                          url: filePart.src,
+                        }}
+                      />
+                    );
+                  })}
+              </div>
+            )}
+
+            {!isUser && isPersistedMessage && (
+              <TechnicalMetricsDetails
+                usage={getUsageFromAnnotations(message)}
+              />
+            )}
+          </div>
+
+          {canManageMemories &&
+            !isGuest &&
+            !isUser &&
+            message.memoryChanges?.map((change) => (
+              <MemoryChangeNotice key={change.revisionId} change={change} />
+            ))}
+          {capabilitiesUsed.length > 0 && (
+            <ul
+              aria-label="Capacità usate"
+              className="flex list-none flex-wrap items-center gap-1.5 px-1 text-[11px] text-muted-foreground"
+            >
+              {capabilitiesUsed.map((capability) => {
+                const indicator = CAPABILITY_INDICATORS[capability];
+                const IndicatorIcon = indicator.icon;
+                return (
+                  <li
+                    key={capability}
+                    className="inline-flex items-center gap-1 rounded-full border border-border/50 bg-muted/35 px-2 py-1"
+                  >
+                    <IndicatorIcon className="h-3 w-3" aria-hidden="true" />
+                    <span>{indicator.label}</span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+
+          {routineProposal && (
+            <RoutineCard
+              proposal={routineProposal}
+              routine={routine}
+              sourceAssistantMessageId={message.id}
+              isGuest={isGuest}
+              registrationHref={registrationHref}
+              onSave={onSaveRoutine}
+              onCreateAttempt={onCreateRoutineAttempt}
+              onSaveOutcome={onSaveRoutineOutcome}
+              onArchive={onArchiveRoutine}
+              onTryNow={() => onTryRoutineNow(message.id)}
+              onAdapt={() => {
+                if (!routine) return;
+                onAdaptRoutine(routine.id, routine.proposal.title);
+              }}
+              isReused={isReusedRoutineMessage}
+              isAwaitingSave={
+                !isReusedRoutineMessage && hasLiveRoutinePart(message)
+              }
+              openCheckIn={openCheckInRoutineId === routine?.id}
+            />
+          )}
+
+          {isRoutineProposalOnly && (
+            <TechnicalMetricsDetails usage={getUsageFromAnnotations(message)} />
+          )}
+
+          {/* Actions Row */}
+          {!comparisonData && (
+            <m.div
+              initial={false}
+              animate={{
+                opacity: areMessageActionsVisible ? 1 : 0,
+              }}
+              transition={{
+                duration: duration.fast,
+                ease: ease.out,
+              }}
+              aria-hidden={areMessageActionsVisible ? undefined : true}
+              inert={areMessageActionsVisible ? undefined : true}
+              data-message-actions-slot
+              className={`flex min-h-8 min-w-0 max-w-full flex-wrap items-center gap-0.5 px-1 transition-opacity ${
+                isUser
+                  ? "flex-row-reverse opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
+                  : areMessageActionsVisible
+                    ? "opacity-100"
+                    : "pointer-events-none opacity-0"
+              }`}
+            >
+              {!isEditing && (
+                <MessageActions
+                  isUser={isUser}
+                  isLoading={isLoading}
+                  isDeleting={isDeleting}
+                  isCopied={copied}
+                  onEdit={() => onEditStart(message.id, messageText)}
+                  onDelete={() => onDelete(message.id)}
+                  onCopy={
+                    isRoutineProposalOnly ? undefined : () => copy(messageText)
+                  }
+                  onRegenerate={
+                    isLastAssistant && !isLoading ? onRegenerate : undefined
+                  }
+                />
+              )}
+
+              {!isUser && canSubmitFeedbackForMessage && (
+                <>
+                  <span className="ml-1 max-w-[10rem] truncate text-[11px] text-muted-foreground">
+                    {isFeedbackSaving
+                      ? "Salvataggio…"
+                      : feedbackValue === 0
+                        ? "Ti è stata utile?"
+                        : "Feedback inviato"}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className={cn(
+                      "h-8 w-8 rounded-md",
+                      feedbackValue === 1
+                        ? "bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 hover:text-emerald-800 dark:text-emerald-400 dark:hover:text-emerald-300"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                    onClick={() => handleFeedback(message.id, 1)}
+                    disabled={isFeedbackSaving}
+                    aria-label="Pollice su: risposta utile"
+                    aria-pressed={feedbackValue === 1}
+                  >
+                    {isFeedbackSaving && feedbackValue === 1 ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <ThumbsUp className="h-4 w-4" />
+                    )}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className={cn(
+                      "h-8 w-8 rounded-md",
+                      feedbackValue === -1
+                        ? "bg-destructive/10 text-destructive hover:bg-destructive/15 hover:text-destructive"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                    onClick={() => handleFeedback(message.id, -1)}
+                    disabled={isFeedbackSaving}
+                    aria-label="Pollice giù: risposta non utile"
+                    aria-pressed={feedbackValue === -1}
+                  >
+                    {isFeedbackSaving && feedbackValue === -1 ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <ThumbsDown className="h-4 w-4" />
+                    )}
+                  </Button>
+                </>
+              )}
+            </m.div>
+          )}
+
+          {!isUser &&
+            canSubmitFeedbackForMessage &&
+            feedbackValue === -1 &&
+            isFeedbackReasonMenuOpen && (
+              <fieldset className="max-w-full px-1">
+                <legend className="mb-1.5 text-xs font-medium text-foreground">
+                  Cosa non ha funzionato?{" "}
+                  <span className="font-normal text-muted-foreground">
+                    Facoltativo
+                  </span>
+                </legend>
+                <div className="flex max-w-96 flex-wrap gap-1">
+                  {FEEDBACK_REASON_OPTIONS.map((option) => {
+                    const isSelected = feedbackReason === option.value;
+
+                    return (
+                      <Button
+                        key={option.value}
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className={cn(
+                          "h-7 rounded-md px-2 text-xs",
+                          isSelected
+                            ? "bg-destructive/10 text-destructive"
+                            : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                        )}
+                        onClick={() =>
+                          handleFeedbackReason(message.id, option.value)
+                        }
+                        disabled={isFeedbackSaving}
+                      >
+                        {option.label}
+                      </Button>
+                    );
+                  })}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 rounded-md px-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+                    onClick={() => setFeedbackReasonMenuMessageId(null)}
+                    disabled={isFeedbackSaving}
+                  >
+                    Non ora
+                  </Button>
+                </div>
+              </fieldset>
+            )}
+          {!isUser &&
+            canSubmitFeedbackForMessage &&
+            feedbackValue !== 0 &&
+            !isFeedbackReasonMenuOpen && (
+              <output
+                className="flex max-w-full flex-wrap items-center gap-1 px-1 text-xs text-muted-foreground"
+                aria-live="polite"
+              >
+                <Check className="h-3 w-3 text-emerald-700 dark:text-emerald-400" />
+                <span>Grazie, ci aiuta a migliorare.</span>
+                {feedbackValue === -1 && feedbackReasonLabel && (
+                  <span className="rounded-md bg-destructive/10 px-2 py-1 font-medium text-destructive">
+                    {feedbackReasonLabel}
+                  </span>
+                )}
+                {feedbackValue === -1 && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 rounded-md px-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+                    onClick={() => setFeedbackReasonMenuMessageId(message.id)}
+                    disabled={isFeedbackSaving}
+                  >
+                    {feedbackReasonLabel
+                      ? "Modifica motivo"
+                      : "Aggiungi motivo"}
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 rounded-md px-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+                  onClick={() => handleFeedbackRemoval(message.id)}
+                  disabled={isFeedbackSaving}
+                >
+                  <X className="mr-1 h-3 w-3" />
+                  Rimuovi feedback
+                </Button>
+              </output>
+            )}
+        </div>
+      </m.div>
+    </div>
+  );
+});
+
 function MessageListContent({
   messages,
   status,
@@ -317,7 +1023,7 @@ function MessageListContent({
   canSubmitFeedback = true,
   canManageMemories = false,
   feedbackMessageIds,
-  comparisonDeltas = {},
+  comparisonDeltas = NO_COMPARISON_DELTAS,
   onModelComparisonResolved,
   routines,
   reusedRoutine = null,
@@ -488,7 +1194,7 @@ function MessageListContent({
     });
   }, [messages]);
 
-  async function handleFeedback(messageId: string, feedback: number) {
+  async function saveFeedback(messageId: string, feedback: number) {
     const currentFeedback = feedbackState[messageId] ?? 0;
     const currentReason = feedbackReasonState[messageId];
     // Toggle off if same feedback
@@ -521,7 +1227,7 @@ function MessageListContent({
     }
   }
 
-  async function handleFeedbackReason(
+  async function saveFeedbackReason(
     messageId: string,
     selectedReason: FeedbackReason,
   ) {
@@ -548,7 +1254,7 @@ function MessageListContent({
     }
   }
 
-  async function handleFeedbackRemoval(messageId: string) {
+  async function removeFeedback(messageId: string) {
     const currentFeedback = feedbackState[messageId] ?? 0;
     const currentReason = feedbackReasonState[messageId];
     setFeedbackState((prev) => ({ ...prev, [messageId]: 0 }));
@@ -572,6 +1278,12 @@ function MessageListContent({
       setFeedbackSavingState((prev) => ({ ...prev, [messageId]: false }));
     }
   }
+
+  // These read the list's state, so they change on every render. Rows get one
+  // function each that always runs the latest version.
+  const handleFeedback = useLatestCallback(saveFeedback);
+  const handleFeedbackReason = useLatestCallback(saveFeedbackReason);
+  const handleFeedbackRemoval = useLatestCallback(removeFeedback);
 
   useLayoutEffect(() => {
     const container = parentRef.current;
@@ -770,659 +1482,92 @@ function MessageListContent({
           )}
           <div>
             {displayedMessages.map((message, messageIndex) => {
+              const rowKey = getMessageRenderKey(
+                displayedMessages,
+                messageIndex,
+              );
+              const isUser = message.role === "user";
+              const isLatest = message.id === latestMessage?.id;
               const isPendingAssistant = message === pendingAssistantMessage;
               const isEditing = editingMessageId === message.id;
-              const messageText = getMessageText(message);
-              const relativeTimestamp = message.createdAt ? (
-                <RelativeTime
-                  date={message.createdAt}
-                  className="text-xs text-muted-foreground/50"
-                />
-              ) : (
-                <span className="text-xs text-muted-foreground/50">
-                  Just now
-                </span>
-              );
-              const comparisonData = getModelComparisonData(message.parts);
-              const isLastAssistant =
-                message.role === "assistant" &&
-                message.id ===
-                  displayedMessages[displayedMessages.length - 1]?.id;
-              const isUser = message.role === "user";
-              const assistantLifecycle = isPendingAssistant
-                ? "pending"
-                : getAssistantMessageLifecycle({
-                    message,
-                    isLatest: message.id === latestMessage?.id,
-                    pendingLabel: assistantPendingLabel,
-                    hasRenderableAttachment:
-                      hasPersistedAudioAttachment(message),
-                    hasRoutineProposal:
-                      getRoutineProposalData(message) !== null,
-                  });
-              const assistantDisplayState = getAssistantMessageDisplayState({
-                message,
-                lifecycle: assistantLifecycle,
-                status,
-              });
-              const assistantToolFeedback = getAssistantToolFeedback({
-                status,
-                message,
-              });
-              const capabilitiesUsed =
-                message.role === "assistant"
-                  ? getCapabilityUsage(message.parts).filter(
-                      (capability) => capability !== "memory",
-                    )
-                  : [];
-              const shouldAnimateMount = shouldAnimateAssistantMessageMount({
-                message,
-                displayState: assistantDisplayState,
-              });
-
-              const hasAttachments = message.parts?.some(
-                (part) => part.type === "file",
-              );
-              const hasText = messageText.trim().length > 0;
-              const isAttachmentOnly = hasAttachments && !hasText;
-              const hasAudioFilePart =
-                message.parts?.some((part) =>
-                  normalizeFilePartForPreview(part)?.mimeType.startsWith(
-                    "audio/",
-                  ),
-                ) ?? false;
-              const feedbackReasonLabel = getFeedbackReasonLabel(
-                feedbackReasonState[message.id],
-              );
-              const feedbackValue = feedbackState[message.id] ?? 0;
-              const isFeedbackSaving = feedbackSavingState[message.id] === true;
-              const isPersistedMessage =
-                !feedbackMessageIds || feedbackMessageIds.has(message.id);
-              const areMessageActionsVisible = isUser || isPersistedMessage;
-              const canSubmitFeedbackForMessage =
-                canSubmitFeedback && isPersistedMessage;
-
-              // Voice message state from persisted DB attachments.
-              const dbVoiceAttachment = message.attachments?.find((a) =>
-                a.contentType.startsWith("audio/"),
-              );
-
-              const isVoiceMessage = !!dbVoiceAttachment;
-              const voiceAudioSrc = dbVoiceAttachment?.blobUrl;
-              const isExplicitVoiceRequest =
-                message.voice?.isExplicitRequest === true;
-              const isVoiceGenerationPending =
-                isExplicitVoiceRequest &&
-                !isVoiceMessage &&
-                (message.voice?.status === "PENDING" ||
-                  message.voice?.status === "PROCESSING");
-              const isVoiceGenerationUnavailable =
-                isExplicitVoiceRequest &&
-                !isVoiceMessage &&
-                (message.voice?.status === "FAILED" ||
-                  message.voice?.status === "CANCELLED");
-              const hasAudioPayload = isVoiceMessage || hasAudioFilePart;
-              const persistedRoutineProposal =
-                canRenderRoutineCards &&
-                message.role === "assistant" &&
-                !comparisonData &&
-                !hasAudioPayload
-                  ? getRoutineProposalData(message)
-                  : null;
               const isReusedRoutineMessage =
                 reusedRoutineMessageId === message.id;
-              // A repeated chat is an invocation of the saved routine, not a
-              // new proposal. Always prefer the persisted snapshot so a model
-              // response that happens to emit a routine part cannot replace
-              // the card (or turn it into a saveable proposal).
-              const routineProposal = isReusedRoutineMessage
-                ? (reusedRoutine?.proposal ?? null)
-                : persistedRoutineProposal;
-              const routine = isReusedRoutineMessage
-                ? reusedRoutine
-                : persistedRoutineProposal
-                  ? (routineBySourceMessageId.get(message.id) ?? null)
-                  : null;
-              // The structured card is the detailed response. Keep the
-              // persisted prose for history/source hydration, but do not
-              // make the user read the same routine twice.
-              const isRoutineProposalOnly =
-                !isUser &&
-                routineProposal !== null &&
-                !comparisonData &&
-                !isVoiceMessage &&
-                !hasAttachments &&
-                !isEditing;
-
+              const comparisonPairId = getModelComparisonData(
+                message.parts,
+              )?.pairId;
               return (
-                <div
-                  key={getMessageRenderKey(displayedMessages, messageIndex)}
-                  data-index={messageIndex}
-                  data-message-role={message.role}
-                  data-message-key={getMessageRenderKey(
-                    displayedMessages,
-                    messageIndex,
-                  )}
-                >
-                  <m.div
-                    initial={
-                      shouldAnimateMount
-                        ? {
-                            opacity: 0,
-                            transform: shouldReduceMotion
-                              ? "translateY(0)"
-                              : "translateY(12px)",
-                          }
-                        : false
-                    }
-                    animate={{ opacity: 1, transform: "translateY(0)" }}
-                    transition={defaultTransition}
-                    className={`group flex min-w-0 max-w-full items-start gap-2 mb-8 ${
-                      isUser ? "flex-row-reverse" : "flex-row"
-                    }`}
-                  >
-                    {/* Avatar */}
-                    <div
-                      className={`relative flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full shadow-xs ring-1 ring-inset ${
-                        isUser
-                          ? "bg-primary text-primary-foreground ring-primary/20"
-                          : "bg-background text-primary ring-border/70 dark:ring-white/10"
-                      }`}
-                    >
-                      {isUser && user?.imageUrl ? (
-                        <Image
-                          src={user.imageUrl}
-                          alt={user.fullName || "Avatar utente"}
-                          fill
-                          sizes="32px"
-                          className="object-cover"
-                        />
-                      ) : isUser ? (
-                        <div className="h-4 w-4 rounded-full bg-current" />
-                      ) : (
-                        <Brain className="h-5 w-5" />
-                      )}
-                    </div>
-
-                    {/* Content Bubble */}
-                    <div
-                      className={`flex min-w-0 w-full max-w-full flex-1 flex-col gap-2 sm:max-w-[85%] ${
-                        isUser ? "items-end" : "items-start"
-                      }`}
-                    >
-                      {/* Name & Meta (Optional, mostly for assistant) */}
-                      {!isUser && (
-                        <div className="flex items-center gap-2 px-1">
-                          <span className="text-xs font-semibold text-foreground/80">
-                            Anthon
-                          </span>
-                          {relativeTimestamp}
-                        </div>
-                      )}
-                      {isUser && (
-                        <div className="flex items-center gap-2 px-1 justify-end">
-                          {relativeTimestamp}
-                        </div>
-                      )}
-
-                      <div
-                        className={`${
-                          isRoutineProposalOnly ? "hidden " : ""
-                        }relative min-w-0 max-w-full break-words text-sm leading-relaxed ${
-                          /* Only apply bubble styling if there's text or we are editing */
-                          comparisonData
-                            ? "w-full bg-transparent p-0"
-                            : !isAttachmentOnly || isEditing
-                              ? `px-4 py-3 shadow-sm sm:px-5 sm:py-3.5 ${
-                                  isUser
-                                    ? "rounded-2xl rounded-tr-sm border border-primary/15 bg-primary/10 text-foreground"
-                                    : "rounded-2xl rounded-tl-sm border border-border/60 bg-card text-foreground"
-                                }`
-                              : "p-0 bg-transparent" /* Transparent for standalone attachments */
-                        } ${
-                          assistantDisplayState === "streaming"
-                            ? "min-h-[3.5rem] min-w-40 transition-[min-height] duration-150 ease-out"
-                            : ""
-                        } ${isEditing ? "w-full" : ""}`}
-                      >
-                        {isEditing ? (
-                          <div className="space-y-3">
-                            <textarea
-                              value={editContent}
-                              aria-label="Modifica messaggio"
-                              onChange={(e) =>
-                                onEditContentChange(e.target.value)
-                              }
-                              className="w-full rounded-md border border-border/70 bg-background/70 p-3 outline-none focus:ring-1 focus:ring-primary/50 dark:border-white/10 dark:bg-black/20"
-                              rows={4}
-                            />
-                            <div className="flex justify-end gap-2">
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                onClick={onEditCancel}
-                              >
-                                <X className="mr-1 h-3 w-3" /> Cancella
-                              </Button>
-                              <Button size="sm" onClick={onEditSave}>
-                                <Check className="mr-1 h-3 w-3" /> Salva
-                              </Button>
-                            </div>
-                          </div>
-                        ) : message.role === "assistant" ? (
-                          comparisonData ? (
-                            <ModelComparisonCard
-                              data={comparisonData}
-                              streamedText={
-                                comparisonDeltas[comparisonData.pairId]
-                              }
-                              onResolved={
-                                onModelComparisonResolved ??
-                                (async () => undefined)
-                              }
-                            />
-                          ) : isVoiceMessage ? (
-                            <VoiceResponse
-                              audioSrc={voiceAudioSrc}
-                              transcript={messageText}
-                              messageId={message.id}
-                            />
-                          ) : assistantDisplayState === "pending" ? (
-                            <div
-                              className="flex items-center gap-2 text-foreground"
-                              aria-live="polite"
-                            >
-                              <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
-                              <span className="font-medium text-foreground">
-                                {assistantPendingLabel}
-                              </span>
-                            </div>
-                          ) : (
-                            /* Text message: show markdown */
-                            <>
-                              {assistantToolFeedback && (
-                                <div
-                                  className={`mb-3 flex items-center gap-2 text-foreground ${
-                                    hasText
-                                      ? "border-border/60 border-b pb-3"
-                                      : ""
-                                  }`}
-                                  aria-live="polite"
-                                >
-                                  {(() => {
-                                    const ToolIcon =
-                                      ACTIVE_TOOL_ICONS[
-                                        assistantToolFeedback.kind
-                                      ];
-                                    return (
-                                      <ToolIcon
-                                        className="h-3.5 w-3.5 text-muted-foreground"
-                                        aria-hidden="true"
-                                      />
-                                    );
-                                  })()}
-                                  <span className="font-medium text-foreground">
-                                    {assistantToolFeedback.label}
-                                  </span>
-                                </div>
-                              )}
-                              <MemoizedMarkdown
-                                className={assistantMarkdownClassName}
-                                content={messageText}
-                              />
-                              {message.voice?.reasonCode ===
-                                "PLAN_NOT_ELIGIBLE" && (
-                                <Link
-                                  href="/pricing"
-                                  className="mt-3 inline-flex border-border/60 border-t pt-3 text-xs font-semibold text-foreground underline underline-offset-4"
-                                >
-                                  Scopri i piani
-                                </Link>
-                              )}
-                              {isVoiceGenerationPending && (
-                                <output
-                                  className="mt-3 flex items-center gap-2 border-border/60 border-t pt-3 text-xs text-muted-foreground"
-                                  aria-live="polite"
-                                >
-                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                  <span>Sto preparando l&apos;audio…</span>
-                                </output>
-                              )}
-                              {isVoiceGenerationUnavailable && (
-                                <output className="mt-3 border-border/60 border-t pt-3 text-xs text-muted-foreground">
-                                  L&apos;audio non è disponibile; puoi leggere
-                                  la risposta qui sopra.
-                                </output>
-                              )}
-                            </>
-                          )
-                        ) : (
-                          <div className="whitespace-pre-wrap">
-                            {messageText}
-                          </div>
-                        )}
-
-                        {/* Display attachments from message parts */}
-                        {hasAttachments && (
-                          <div
-                            className={`${
-                              hasText ? "mt-2" : ""
-                            } flex flex-wrap gap-2`}
-                          >
-                            {message.parts
-                              ?.filter((part) => part.type === "file")
-                              .map((part, idx: number) => {
-                                const filePart =
-                                  normalizeFilePartForPreview(part);
-                                if (!filePart) return null;
-
-                                // Use AudioPlayer for audio files
-                                if (filePart.mimeType?.startsWith("audio/")) {
-                                  return (
-                                    <AudioPlayer
-                                      key={filePart.attachmentId || idx}
-                                      src={filePart.src}
-                                      name={filePart.name}
-                                      mimeType={filePart.mimeType}
-                                    />
-                                  );
-                                }
-
-                                return (
-                                  <AttachmentPreview
-                                    key={filePart.attachmentId || idx}
-                                    attachment={{
-                                      id:
-                                        filePart.attachmentId ||
-                                        `${message.id}-${idx}`,
-                                      name: filePart.name,
-                                      contentType: filePart.mimeType,
-                                      size: filePart.size,
-                                      url: filePart.src,
-                                    }}
-                                  />
-                                );
-                              })}
-                          </div>
-                        )}
-
-                        {!isUser && isPersistedMessage && (
-                          <TechnicalMetricsDetails
-                            usage={getUsageFromAnnotations(message)}
-                          />
-                        )}
-                      </div>
-
-                      {canManageMemories &&
-                        !isGuest &&
-                        !isUser &&
-                        message.memoryChanges?.map((change) => (
-                          <MemoryChangeNotice
-                            key={change.revisionId}
-                            change={change}
-                          />
-                        ))}
-                      {capabilitiesUsed.length > 0 && (
-                        <ul
-                          aria-label="Capacità usate"
-                          className="flex list-none flex-wrap items-center gap-1.5 px-1 text-[11px] text-muted-foreground"
-                        >
-                          {capabilitiesUsed.map((capability) => {
-                            const indicator = CAPABILITY_INDICATORS[capability];
-                            const IndicatorIcon = indicator.icon;
-                            return (
-                              <li
-                                key={capability}
-                                className="inline-flex items-center gap-1 rounded-full border border-border/50 bg-muted/35 px-2 py-1"
-                              >
-                                <IndicatorIcon
-                                  className="h-3 w-3"
-                                  aria-hidden="true"
-                                />
-                                <span>{indicator.label}</span>
-                              </li>
-                            );
-                          })}
-                        </ul>
-                      )}
-
-                      {routineProposal && (
-                        <RoutineCard
-                          proposal={routineProposal}
-                          routine={routine}
-                          sourceAssistantMessageId={message.id}
-                          isGuest={isGuest}
-                          registrationHref={registrationHref}
-                          onSave={onSaveRoutine}
-                          onCreateAttempt={onCreateRoutineAttempt}
-                          onSaveOutcome={onSaveRoutineOutcome}
-                          onArchive={onArchiveRoutine}
-                          onTryNow={() => onTryRoutineNow(message.id)}
-                          onAdapt={() => {
-                            if (!routine) return;
-                            onAdaptRoutine(routine.id, routine.proposal.title);
-                          }}
-                          isReused={isReusedRoutineMessage}
-                          isAwaitingSave={
-                            !isReusedRoutineMessage &&
-                            hasLiveRoutinePart(message)
-                          }
-                          openCheckIn={openCheckInRoutineId === routine?.id}
-                        />
-                      )}
-
-                      {isRoutineProposalOnly && (
-                        <TechnicalMetricsDetails
-                          usage={getUsageFromAnnotations(message)}
-                        />
-                      )}
-
-                      {/* Actions Row */}
-                      {!comparisonData && (
-                        <m.div
-                          initial={false}
-                          animate={{
-                            opacity: areMessageActionsVisible ? 1 : 0,
-                          }}
-                          transition={{
-                            duration: duration.fast,
-                            ease: ease.out,
-                          }}
-                          aria-hidden={
-                            areMessageActionsVisible ? undefined : true
-                          }
-                          inert={areMessageActionsVisible ? undefined : true}
-                          data-message-actions-slot
-                          className={`flex min-h-8 min-w-0 max-w-full flex-wrap items-center gap-0.5 px-1 transition-opacity ${
-                            isUser
-                              ? "flex-row-reverse opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
-                              : areMessageActionsVisible
-                                ? "opacity-100"
-                                : "pointer-events-none opacity-0"
-                          }`}
-                        >
-                          {!isEditing && (
-                            <MessageActions
-                              isUser={isUser}
-                              isLoading={isLoading}
-                              isDeleting={deletingMessageId === message.id}
-                              isCopied={copied}
-                              onEdit={() =>
-                                onEditStart(message.id, messageText)
-                              }
-                              onDelete={() => onDelete(message.id)}
-                              onCopy={
-                                isRoutineProposalOnly
-                                  ? undefined
-                                  : () => copy(messageText)
-                              }
-                              onRegenerate={
-                                isLastAssistant && !isLoading
-                                  ? onRegenerate
-                                  : undefined
-                              }
-                            />
-                          )}
-
-                          {!isUser && canSubmitFeedbackForMessage && (
-                            <>
-                              <span className="ml-1 max-w-[10rem] truncate text-[11px] text-muted-foreground">
-                                {isFeedbackSaving
-                                  ? "Salvataggio…"
-                                  : feedbackValue === 0
-                                    ? "Ti è stata utile?"
-                                    : "Feedback inviato"}
-                              </span>
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon"
-                                className={cn(
-                                  "h-8 w-8 rounded-md",
-                                  feedbackValue === 1
-                                    ? "bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 hover:text-emerald-800 dark:text-emerald-400 dark:hover:text-emerald-300"
-                                    : "text-muted-foreground hover:text-foreground",
-                                )}
-                                onClick={() => handleFeedback(message.id, 1)}
-                                disabled={isFeedbackSaving}
-                                aria-label="Pollice su: risposta utile"
-                                aria-pressed={feedbackValue === 1}
-                              >
-                                {isFeedbackSaving && feedbackValue === 1 ? (
-                                  <Loader2 className="h-4 w-4 animate-spin" />
-                                ) : (
-                                  <ThumbsUp className="h-4 w-4" />
-                                )}
-                              </Button>
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon"
-                                className={cn(
-                                  "h-8 w-8 rounded-md",
-                                  feedbackValue === -1
-                                    ? "bg-destructive/10 text-destructive hover:bg-destructive/15 hover:text-destructive"
-                                    : "text-muted-foreground hover:text-foreground",
-                                )}
-                                onClick={() => handleFeedback(message.id, -1)}
-                                disabled={isFeedbackSaving}
-                                aria-label="Pollice giù: risposta non utile"
-                                aria-pressed={feedbackValue === -1}
-                              >
-                                {isFeedbackSaving && feedbackValue === -1 ? (
-                                  <Loader2 className="h-4 w-4 animate-spin" />
-                                ) : (
-                                  <ThumbsDown className="h-4 w-4" />
-                                )}
-                              </Button>
-                            </>
-                          )}
-                        </m.div>
-                      )}
-
-                      {!isUser &&
-                        canSubmitFeedbackForMessage &&
-                        feedbackValue === -1 &&
-                        feedbackReasonMenuMessageId === message.id && (
-                          <fieldset className="max-w-full px-1">
-                            <legend className="mb-1.5 text-xs font-medium text-foreground">
-                              Cosa non ha funzionato?{" "}
-                              <span className="font-normal text-muted-foreground">
-                                Facoltativo
-                              </span>
-                            </legend>
-                            <div className="flex max-w-96 flex-wrap gap-1">
-                              {FEEDBACK_REASON_OPTIONS.map((option) => {
-                                const isSelected =
-                                  feedbackReasonState[message.id] ===
-                                  option.value;
-
-                                return (
-                                  <Button
-                                    key={option.value}
-                                    type="button"
-                                    variant="ghost"
-                                    size="sm"
-                                    className={cn(
-                                      "h-7 rounded-md px-2 text-xs",
-                                      isSelected
-                                        ? "bg-destructive/10 text-destructive"
-                                        : "text-muted-foreground hover:bg-muted hover:text-foreground",
-                                    )}
-                                    onClick={() =>
-                                      handleFeedbackReason(
-                                        message.id,
-                                        option.value,
-                                      )
-                                    }
-                                    disabled={isFeedbackSaving}
-                                  >
-                                    {option.label}
-                                  </Button>
-                                );
-                              })}
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="sm"
-                                className="h-7 rounded-md px-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
-                                onClick={() =>
-                                  setFeedbackReasonMenuMessageId(null)
-                                }
-                                disabled={isFeedbackSaving}
-                              >
-                                Non ora
-                              </Button>
-                            </div>
-                          </fieldset>
-                        )}
-                      {!isUser &&
-                        canSubmitFeedbackForMessage &&
-                        feedbackValue !== 0 &&
-                        feedbackReasonMenuMessageId !== message.id && (
-                          <output
-                            className="flex max-w-full flex-wrap items-center gap-1 px-1 text-xs text-muted-foreground"
-                            aria-live="polite"
-                          >
-                            <Check className="h-3 w-3 text-emerald-700 dark:text-emerald-400" />
-                            <span>Grazie, ci aiuta a migliorare.</span>
-                            {feedbackValue === -1 && feedbackReasonLabel && (
-                              <span className="rounded-md bg-destructive/10 px-2 py-1 font-medium text-destructive">
-                                {feedbackReasonLabel}
-                              </span>
-                            )}
-                            {feedbackValue === -1 && (
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="sm"
-                                className="h-7 rounded-md px-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
-                                onClick={() =>
-                                  setFeedbackReasonMenuMessageId(message.id)
-                                }
-                                disabled={isFeedbackSaving}
-                              >
-                                {feedbackReasonLabel
-                                  ? "Modifica motivo"
-                                  : "Aggiungi motivo"}
-                              </Button>
-                            )}
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              className="h-7 rounded-md px-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
-                              onClick={() => handleFeedbackRemoval(message.id)}
-                              disabled={isFeedbackSaving}
-                            >
-                              <X className="mr-1 h-3 w-3" />
-                              Rimuovi feedback
-                            </Button>
-                          </output>
-                        )}
-                    </div>
-                  </m.div>
-                </div>
+                <MessageRow
+                  key={rowKey}
+                  message={message}
+                  messageIndex={messageIndex}
+                  rowKey={rowKey}
+                  isPendingAssistant={isPendingAssistant}
+                  isLatest={isLatest}
+                  isLastAssistant={
+                    message.role === "assistant" &&
+                    message.id === displayedMessages.at(-1)?.id
+                  }
+                  assistantPendingLabel={
+                    isLatest || isPendingAssistant
+                      ? assistantPendingLabel
+                      : null
+                  }
+                  status={status}
+                  isLoading={isLoading}
+                  getRoutineProposalData={getRoutineProposalData}
+                  shouldReduceMotion={shouldReduceMotion}
+                  userImageUrl={isUser ? user?.imageUrl : undefined}
+                  userFullName={isUser ? user?.fullName : undefined}
+                  isEditing={isEditing}
+                  editContent={isEditing ? editContent : ""}
+                  onEditStart={onEditStart}
+                  onEditCancel={onEditCancel}
+                  onEditSave={onEditSave}
+                  onEditContentChange={onEditContentChange}
+                  isDeleting={deletingMessageId === message.id}
+                  onDelete={onDelete}
+                  onRegenerate={onRegenerate}
+                  copied={copied}
+                  copy={copy}
+                  isPersistedMessage={
+                    !feedbackMessageIds || feedbackMessageIds.has(message.id)
+                  }
+                  canSubmitFeedback={canSubmitFeedback}
+                  feedback={feedbackState[message.id]}
+                  feedbackReason={feedbackReasonState[message.id]}
+                  isFeedbackSaving={feedbackSavingState[message.id] === true}
+                  isFeedbackReasonMenuOpen={
+                    feedbackReasonMenuMessageId === message.id
+                  }
+                  handleFeedback={handleFeedback}
+                  handleFeedbackReason={handleFeedbackReason}
+                  handleFeedbackRemoval={handleFeedbackRemoval}
+                  setFeedbackReasonMenuMessageId={
+                    setFeedbackReasonMenuMessageId
+                  }
+                  comparisonDelta={
+                    comparisonPairId === undefined
+                      ? undefined
+                      : comparisonDeltas[comparisonPairId]
+                  }
+                  onModelComparisonResolved={onModelComparisonResolved}
+                  canManageMemories={canManageMemories}
+                  isGuest={isGuest}
+                  canRenderRoutineCards={canRenderRoutineCards}
+                  isReusedRoutineMessage={isReusedRoutineMessage}
+                  reusedRoutine={isReusedRoutineMessage ? reusedRoutine : null}
+                  savedRoutine={
+                    routineBySourceMessageId.get(message.id) ?? null
+                  }
+                  openCheckInRoutineId={openCheckInRoutineId}
+                  registrationHref={registrationHref}
+                  onSaveRoutine={onSaveRoutine}
+                  onCreateRoutineAttempt={onCreateRoutineAttempt}
+                  onSaveRoutineOutcome={onSaveRoutineOutcome}
+                  onArchiveRoutine={onArchiveRoutine}
+                  onTryRoutineNow={onTryRoutineNow}
+                  onAdaptRoutine={onAdaptRoutine}
+                />
               );
             })}
           </div>

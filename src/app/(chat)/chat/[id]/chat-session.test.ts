@@ -78,6 +78,7 @@ function createSession(
     onData: vi.fn(),
     onFinish: vi.fn(),
     onError: vi.fn(),
+    onLostTurnStopped: vi.fn(),
     ...overrides,
   };
   const session = new ChatSession(
@@ -651,6 +652,25 @@ describe("ChatSession: Stop on an answer of a signed-in person", () => {
     expect(requestBody(2).messages.at(-1).id).toBe("web-2");
     session.stop();
     await next.catch(() => {});
+  });
+
+  it("tells the page once the server has saved a turn stopped after a lost connection", async () => {
+    const turn = await startAnswer();
+    const { session, options } = turn;
+    turn.answer.drop();
+    await turn.sent;
+    const finishedBefore = vi.mocked(options.onFinish).mock.calls.length;
+
+    await session.stop();
+    expect(options.onLostTurnStopped).not.toHaveBeenCalled();
+
+    turn.answerStop(stopped(true));
+    await vi.waitFor(() =>
+      expect(options.onLostTurnStopped).toHaveBeenCalledOnce(),
+    );
+    // Nothing else changes: no second end of the turn, no new request.
+    expect(options.onFinish).toHaveBeenCalledTimes(finishedBefore);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it("gives back a message that waits for the stopped turn when Stop is pressed again", async () => {

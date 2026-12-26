@@ -59,6 +59,12 @@ export interface ChatSessionOptions {
   /** The answer that ended, when the AI SDK reports one. */
   onFinish: (endedAnswer?: ChatUIMessage) => void;
   onError: (error: Error) => void;
+  /**
+   * A Stop on a turn whose connection was already lost has settled: the server
+   * answered it, or could not be reached. `onFinish` ran when the connection
+   * was lost and does not run again.
+   */
+  onLostTurnStopped: () => void;
 }
 
 /** What the AI SDK writes and the screen reads. Independent of the SDK code. */
@@ -378,7 +384,10 @@ export class ChatSession {
       isQuestionShown ? shownText.length : undefined,
     );
     const stopping = stopped.then(async () => {
-      if (!running) return;
+      if (!running) {
+        this.getOptions().onLostTurnStopped();
+        return;
+      }
       const hadEnded = !isInProgress(state.status);
       await engine.stop();
       // The turn the person stopped may also have failed; that is no news.

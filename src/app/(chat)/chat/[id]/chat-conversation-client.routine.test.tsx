@@ -63,6 +63,7 @@ vi.mock("../layout-client", () => {
     consumePendingInitialMessage: () => null,
     consumePendingInitialAttachments: () => null,
     consumePendingRoutineChatContext: () => null,
+    refreshUsage: () => {},
   };
   return {
     useChatContext: () => ({ ...context, isGuest: viewer.isGuest }),
