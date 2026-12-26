@@ -15,6 +15,9 @@ export const VOICE_STATUS_MAX_IDS = 20;
  */
 export const VOICE_STATUS_WINDOW_MS = 100_000;
 
+/** A check with no answer by then is a missed check, so watching never hangs. */
+const CHECK_TIMEOUT_MS = 15_000;
+
 export interface VoiceStatusUpdate {
   id: string;
   /** Missing when the reply is gone or no longer visible to this person. */
@@ -136,10 +139,12 @@ export function watchVoiceStatus({
     // A hidden tab waits for `visibilitychange` instead of checking.
     if (isHidden()) return;
     inFlight = true;
+    const abort = new AbortController();
+    const giveUp = setTimeout(() => abort.abort(), CHECK_TIMEOUT_MS);
     try {
       const response = await fetch(
         `/api/chats/${chatId}/voice-status?ids=${[...pending].join(",")}`,
-        { cache: "no-store" },
+        { cache: "no-store", signal: abort.signal },
       );
       if (response.ok) {
         const data: { messages: VoiceStatusUpdate[] } = await response.json();
@@ -158,6 +163,7 @@ export function watchVoiceStatus({
     } catch {
       // A lost connection is a missed check; the next one or `online` retries.
     } finally {
+      clearTimeout(giveUp);
       inFlight = false;
     }
     schedule();

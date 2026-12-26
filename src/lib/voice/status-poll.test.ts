@@ -126,7 +126,7 @@ describe("watchVoiceStatus", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/chats/chat-1/voice-status?ids=reply-1",
-      { cache: "no-store" },
+      expect.objectContaining({ cache: "no-store" }),
     );
     expect(onUpdate).toHaveBeenLastCalledWith([
       { id: "reply-1", voice: { status: "READY" }, attachments: [audio] },
@@ -209,6 +209,30 @@ describe("watchVoiceStatus", () => {
     window.dispatchEvent(new Event("online"));
     await vi.advanceTimersByTimeAsync(0);
     expect(fetchMock).toHaveBeenCalledTimes(calls + 1);
+  });
+
+  it("gives up on a check that never answers and tries again", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce(
+        (_url: string, init: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init.signal?.addEventListener("abort", () =>
+              reject(new DOMException("aborted", "AbortError")),
+            );
+          }),
+      )
+      .mockResolvedValue(json([{ id: "reply-1", voice: { status: "READY" } }]));
+    vi.stubGlobal("fetch", fetchMock);
+    const onUpdate = vi.fn();
+
+    watch({ chatId: "chat-1", ids: "reply-1", onUpdate });
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(fetchMock).toHaveBeenCalledOnce();
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(onUpdate).toHaveBeenCalledOnce();
   });
 
   it("does not check from a hidden tab, and checks at once when it is shown", async () => {
