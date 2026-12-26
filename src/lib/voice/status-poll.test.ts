@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { convertToUIMessages } from "@/lib/chat-client";
+import type { ChatMessage } from "@/types/chat";
 import {
   applyVoiceStatus,
   pendingVoiceIds,
@@ -82,6 +84,80 @@ describe("applyVoiceStatus", () => {
     ).toBe(messages);
   });
 
+  it("makes a finished spoken reply look exactly as a full download shows it", () => {
+    const text = { type: "text", text: "Respira lentamente." };
+    const routine = {
+      type: "data-aiCapabilities",
+      data: { capabilities: ["routine"] },
+    };
+    const pending: ChatMessage = {
+      id: "reply-1",
+      role: "assistant",
+      content: null,
+      parts: [text, routine],
+      createdAt: "2026-07-15T12:00:01.000Z",
+      feedback: 0,
+      voice: { status: "PROCESSING", isExplicitRequest: true },
+      attachments: [],
+    };
+    // GET /api/chats/[id] after the worker delivered the audio: the voice
+    // label joins the existing capability part, and the audio is attached.
+    const downloaded: ChatMessage = {
+      ...pending,
+      parts: [
+        text,
+        {
+          type: "data-aiCapabilities",
+          data: { capabilities: ["routine", "voice"] },
+        },
+      ],
+      voice: { status: "READY", isExplicitRequest: true },
+      attachments: [audio],
+    };
+    const finished: VoiceStatusUpdate = {
+      id: "reply-1",
+      voice: { status: "READY" },
+      attachments: [audio],
+    };
+
+    const [patched] = applyVoiceStatus([pending], [finished]);
+
+    expect(patched).toStrictEqual(downloaded);
+    expect(convertToUIMessages([patched as ChatMessage])).toStrictEqual(
+      convertToUIMessages([downloaded]),
+    );
+    // The same status again changes nothing, so the label is not doubled.
+    const again = [patched as ChatMessage];
+    expect(applyVoiceStatus(again, [finished])).toBe(again);
+  });
+
+  it("adds no voice label to a reply whose voice failed", () => {
+    const pending = {
+      ...reply("reply-1", "PENDING"),
+      parts: [{ type: "text", text: "Respira lentamente." }],
+    };
+
+    const [patched] = applyVoiceStatus(
+      [pending],
+      [
+        {
+          id: "reply-1",
+          voice: { status: "FAILED", errorCode: "TTS_FAILED" },
+          attachments: [],
+        },
+      ],
+    );
+
+    expect(patched).toStrictEqual({
+      ...pending,
+      voice: {
+        status: "FAILED",
+        errorCode: "TTS_FAILED",
+        isExplicitRequest: true,
+      },
+    });
+  });
+
   it("clears the voice state of a reply that is gone", () => {
     const [result] = applyVoiceStatus(
       [reply("reply-1", "PENDING")],
@@ -154,6 +230,20 @@ describe("watchVoiceStatus", () => {
       "/api/chats/chat-1/voice-status?ids=a,b",
       "/api/chats/chat-1/voice-status?ids=b",
     ]);
+  });
+
+  it("reports a reply only when its state changes", async () => {
+    const fetchMock = vi.fn(async () =>
+      json([{ id: "reply-1", voice: { status: "PROCESSING" } }]),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const onUpdate = vi.fn();
+
+    watch({ chatId: "chat-1", ids: "reply-1", onUpdate });
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(onUpdate).toHaveBeenCalledOnce();
   });
 
   it("stops watching a reply that is gone and reports it", async () => {

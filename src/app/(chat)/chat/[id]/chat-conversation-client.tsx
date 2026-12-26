@@ -1811,6 +1811,7 @@ export function ChatConversationClient({
     }
 
     const previousMessages = streamingMessages;
+    const previousChatData = chatData;
     let deleteSucceeded = false;
     setIsResponseSettling(true);
     setIsRegenerating(true);
@@ -1849,7 +1850,10 @@ export function ChatConversationClient({
     } catch (err) {
       releaseClientTrace(userMessage.id, { abandon: true });
       if (!deleteSucceeded) {
+        // Like a deletion undo: the voice watch checks the restored replies
+        // again, so a voice that finished meanwhile is not left pending.
         setMessages(() => previousMessages);
+        setChatData(previousChatData);
       } else {
         resentMessageRef.current = null;
         returnToComposer(userText, undefined);

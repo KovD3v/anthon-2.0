@@ -801,6 +801,59 @@ describe("ChatConversationClient pagination and recovery", () => {
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
+  it("checks the voice again when a failed regeneration puts back a pending reply", async () => {
+    vi.useFakeTimers();
+    mocks.isGuest = false;
+    mocks.voicePolling = true;
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const deletion = deferredResponse();
+    const fetchMock = vi.fn((url: string) =>
+      url.includes("/voice-status")
+        ? Promise.resolve(
+            new Response(
+              JSON.stringify({
+                messages: [{ id: "assistant-new", voice: { status: "READY" } }],
+              }),
+            ),
+          )
+        : deletion.promise,
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const voiceChecks = () =>
+      fetchMock.mock.calls.filter(([url]) => url.includes("/voice-status"))
+        .length;
+    renderConversation({
+      ...initialChatData,
+      messages: initialChatData.messages.map((message) =>
+        message.role === "assistant"
+          ? {
+              ...message,
+              voice: { status: "PENDING", isExplicitRequest: true },
+            }
+          : message,
+      ),
+    });
+
+    // The old answer leaves the screen, then its voice becomes READY.
+    fireEvent.click(screen.getByRole("button", { name: "Rigenera" }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(voiceChecks()).toBe(1);
+
+    // The deletion fails and the pending answer comes back: check it again.
+    await act(async () => {
+      deletion.resolve(new Response(null, { status: 500 }));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(mocks.toastError).toHaveBeenCalledWith(
+      "Impossibile rigenerare la risposta",
+    );
+    expect(voiceChecks()).toBe(2);
+  });
+
   it("bounds memory polling when the refresh endpoint stays unavailable", async () => {
     vi.useFakeTimers();
     mocks.isGuest = false;

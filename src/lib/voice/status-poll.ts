@@ -4,6 +4,7 @@
  * This file is client-safe.
  */
 
+import { appendDeliveredCapabilityToParts } from "@/lib/ai/capability-usage";
 import type { ChatMessage, StoredAttachment } from "@/types/chat";
 
 /** Most replies one voice-status request may ask about. */
@@ -71,18 +72,27 @@ export function applyVoiceStatus<T extends VoiceMessage>(
     const update = byId.get(message.id);
     if (!update) return message;
     const audio = update.attachments ?? [];
+    const status = update.voice?.status;
     const sameVoice =
-      message.voice?.status === update.voice?.status &&
+      message.voice?.status === status &&
       message.voice?.errorCode === update.voice?.errorCode;
-    if (sameVoice && audio.length === 0) return message;
+    if (sameVoice) return message;
     changed = true;
+    const { errorCode: _previousError, ...voice } = message.voice ?? {};
     return {
       ...message,
+      // The worker adds the voice label to the parts when it delivers the
+      // audio; add it the same way so the reply matches a full download.
+      ...(status === "READY" && "parts" in message
+        ? { parts: appendDeliveredCapabilityToParts(message.parts, "voice") }
+        : {}),
       voice: update.voice
         ? {
-            ...message.voice,
-            status: update.voice.status,
-            errorCode: update.voice.errorCode,
+            ...voice,
+            status,
+            ...(update.voice.errorCode
+              ? { errorCode: update.voice.errorCode }
+              : {}),
           }
         : undefined,
       ...(audio.length > 0
@@ -122,6 +132,8 @@ export function watchVoiceStatus({
   let inFlight = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let startedAt = Date.now();
+  // Each answer that repeats the last state would still redraw the list.
+  const reported = new Map<string, string | undefined>();
 
   const isHidden = () =>
     typeof document !== "undefined" && document.visibilityState === "hidden";
@@ -152,13 +164,15 @@ export function watchVoiceStatus({
         const found = new Map(
           data.messages.map((update) => [update.id, update]),
         );
-        const updates = [...pending].map(
-          (id) => found.get(id) ?? { id, voice: undefined },
-        );
-        for (const update of updates) {
-          if (!isPending(update.voice)) pending.delete(update.id);
-        }
-        onUpdate(updates);
+        const updates = [...pending].flatMap((id) => {
+          const update = found.get(id) ?? { id, voice: undefined };
+          if (!isPending(update.voice)) pending.delete(id);
+          const status = update.voice?.status;
+          if (reported.has(id) && reported.get(id) === status) return [];
+          reported.set(id, status);
+          return [update];
+        });
+        if (updates.length > 0) onUpdate(updates);
       }
     } catch {
       // A lost connection is a missed check; the next one or `online` retries.
