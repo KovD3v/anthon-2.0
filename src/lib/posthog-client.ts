@@ -29,6 +29,10 @@ export function initializePosthog(): Promise<PostHogClient> {
           api_host: process.env.NEXT_PUBLIC_POSTHOG_HOST,
           capture_exceptions: true,
           defaults: "2025-11-30",
+          // A replay uploads the page as shown, conversations included, and
+          // ADR 0023 keeps those out of analytics. Without this line a switch
+          // in the PostHog project settings is enough to start recording.
+          disable_session_recording: true,
         });
       }
 
