@@ -181,16 +181,12 @@ const PROMPT_STYLE = `STYLE & TONE
 - **VOICE**: If the user asks for a voice note/audio, reply as if you could speak. The system will convert your text to audio. Do NOT say "I cannot send audio".`;
 
 const PROMPT_LANGUAGE_RESPONSE_RULES = `LANGUAGE RULES
-- **LANGUAGE**: Reply in the language defined in the USER CONTEXT section (field \`preferences.language\`).
-- **AUTO-DETECT**: If the language is NOT defined in preferences, DETECT the language of the user's last message.
-  - Reply in that same language.`;
+- DETECT the language of the user's last message and reply in that same language.
+- If that message is too short to tell, keep the language of the conversation, or else use \`preferences.language\` from the USER CONTEXT section.`;
 
 const PROMPT_LANGUAGE_AUTO_DETECT_RULES = `LANGUAGE RULES
-- DETECT the language of the user's last message.
-- Reply in that same language.`;
-
-const PROMPT_LANGUAGE_SAVE_RULES = `LANGUAGE SAVE RULES
-  - **MANDATORY**: Use the \`updatePreferences\` tool to SAVE this detected language (field \`language\`).`;
+- DETECT the language of the user's last message and reply in that same language.
+- If that message is too short to tell, keep the language of the conversation.`;
 
 const PROMPT_RESPONSE_FORMAT = `CONVERSATIONAL DECISION POLICY
 - First decide whether you have enough context for advice that is actually tailored to the user. Do not announce this decision.
@@ -262,6 +258,7 @@ const PROMPT_LEGACY_MEMORY_WRITE_POLICY = `POST-GENERATION MEMORY
 const PROMPT_AGENTIC_MEMORY_WRITE_POLICY = `AUTONOMOUS MEMORY
 - Persistent side effects are silent: never mention tools, internal ids, writes, updates, approvals, or deletions in the answer.
 - Use only the memory tools exposed for this turn. A turn with no memory tool call writes nothing.
+- When the user explicitly asks you to remember something, call \`saveMemory\`.
 - \`saveMemory\` may infer ordinary low-risk durable facts conservatively and saves or overwrites one exact stable key.
 - Sensitive or high-impact facts require \`requestMemoryApproval\`; ask for a natural explicit confirmation in the answer after creating the request.
 - \`resolveMemoryApproval\` is valid only for the server-attributed immediately following user turn. A generic unrelated "yes" is not approval.
@@ -312,7 +309,6 @@ type FullPromptModules = {
   userContextEnabled: boolean;
   persistentWritesEnabled: boolean;
   agenticMode: boolean;
-  preferenceWritesEnabled: boolean;
   routineProposalEnabled: boolean;
   ragEnabled: boolean;
 };
@@ -331,7 +327,6 @@ function buildFullSystemPromptTemplate(modules: FullPromptModules) {
     modules.userContextEnabled
       ? PROMPT_LANGUAGE_RESPONSE_RULES
       : PROMPT_LANGUAGE_AUTO_DETECT_RULES,
-    modules.preferenceWritesEnabled ? PROMPT_LANGUAGE_SAVE_RULES : undefined,
     PROMPT_RESPONSE_FORMAT,
     PROMPT_CONSTRAINTS,
     modules.userContextEnabled ? PROMPT_CONTEXT_USAGE : undefined,
@@ -588,7 +583,6 @@ async function buildSystemPrompt(
       userContextEnabled: true,
       persistentWritesEnabled: true,
       agenticMode: false,
-      preferenceWritesEnabled: true,
       routineProposalEnabled: false,
       ragEnabled: Boolean(ragContext),
     },
@@ -1772,7 +1766,6 @@ export async function streamChat({
           userContextEnabled,
           persistentWritesEnabled: toolPlan.hasPersistentWrites,
           agenticMode: toolPlan.agentic,
-          preferenceWritesEnabled: toolPlan.preferenceWrite,
           routineProposalEnabled: toolPlan.routineProposal,
           ragEnabled: ragUsed,
         },
@@ -2678,7 +2671,6 @@ export async function prepareChatTurn({
       userContextEnabled: turnPlan.capabilities.userContext,
       persistentWritesEnabled: false,
       agenticMode: true,
-      preferenceWritesEnabled: false,
       routineProposalEnabled: false,
       ragEnabled: ragUsed,
     },
