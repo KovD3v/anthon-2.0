@@ -314,4 +314,71 @@ describe("voice/elevenlabs", () => {
     delete process.env.ELEVENLABS_API_KEY;
     expect(isElevenLabsConfigured()).toBe(false);
   });
+
+  it("generateVoice gives up after the timeout, also while reading the body", async () => {
+    const controller = new AbortController();
+    const timeoutSpy = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockReturnValue(controller.signal);
+    let sentChunk!: () => void;
+    const chunkSent = new Promise<void>((resolve) => {
+      sentChunk = resolve;
+    });
+    // Headers and the first bytes arrive, then the provider stalls.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        const body = new ReadableStream<Uint8Array>({
+          start(stream) {
+            stream.enqueue(new Uint8Array([1, 2, 3]));
+            sentChunk();
+            init.signal?.addEventListener("abort", () =>
+              stream.error(init.signal?.reason),
+            );
+          },
+        });
+        return new Response(body, { status: 200 });
+      }),
+    );
+
+    const { generateVoice, TTS_TIMEOUT_MS } = await import("./elevenlabs");
+    const { recordAiOperation, recordAiOperationFailure } = await import(
+      "@/lib/ai/cost-attribution"
+    );
+    const pending = generateVoice("hello");
+    await chunkSent;
+    controller.abort(new DOMException("timed out", "TimeoutError"));
+
+    await expect(pending).rejects.toMatchObject({ name: "TimeoutError" });
+    expect(timeoutSpy).toHaveBeenCalledWith(TTS_TIMEOUT_MS);
+    expect(recordAiOperation).not.toHaveBeenCalled();
+    expect(recordAiOperationFailure).toHaveBeenCalledTimes(1);
+  });
+
+  it("generateVoice marks refusals that a retry cannot change as permanent", async () => {
+    const { generateVoice, ElevenLabsTtsError } = await import("./elevenlabs");
+
+    for (const [status, permanent] of [
+      [400, true],
+      [401, true],
+      [402, true],
+      [403, true],
+      [404, true],
+      [422, true],
+      [408, false],
+      [409, false],
+      [425, false],
+      [429, false],
+      [500, false],
+      [503, false],
+    ] as const) {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue(new Response("quota", { status })),
+      );
+      const error = await generateVoice("hello").catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ElevenLabsTtsError);
+      expect(error).toMatchObject({ status, permanent });
+    }
+  });
 });

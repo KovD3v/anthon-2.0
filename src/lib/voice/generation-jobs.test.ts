@@ -39,7 +39,9 @@ vi.mock("@/lib/qstash", () => ({
   publishToQueue: mocks.publishToQueue,
 }));
 
-vi.mock("./elevenlabs", () => ({
+vi.mock("./elevenlabs", async (importOriginal) => ({
+  ElevenLabsTtsError: (await importOriginal<typeof import("./elevenlabs")>())
+    .ElevenLabsTtsError,
   generateVoice: mocks.generateVoice,
 }));
 
@@ -379,6 +381,43 @@ describe("voice generation jobs", () => {
     );
     expect(mocks.attachmentCreate).not.toHaveBeenCalled();
     expect(mocks.voiceUsageCreate).not.toHaveBeenCalled();
+  });
+
+  it("fails at once when the provider refuses for good", async () => {
+    const { ElevenLabsTtsError } = await import("./elevenlabs");
+    mocks.jobFindFirst.mockResolvedValue(createClaimedJob());
+    mocks.generateVoice.mockRejectedValue(new ElevenLabsTtsError(401));
+
+    await expect(processVoiceGenerationJob("message-1")).resolves.toBe(
+      "failed",
+    );
+
+    expect(mocks.jobUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: "FAILED",
+          errorCode: "PROVIDER_REFUSED",
+        }),
+      }),
+    );
+    expect(mocks.attachmentCreate).not.toHaveBeenCalled();
+    expect(mocks.voiceUsageCreate).not.toHaveBeenCalled();
+  });
+
+  it("keeps retrying rate limits, server errors and timeouts", async () => {
+    const { ElevenLabsTtsError } = await import("./elevenlabs");
+    for (const error of [
+      new ElevenLabsTtsError(429),
+      new ElevenLabsTtsError(500),
+      new DOMException("timed out", "TimeoutError"),
+    ]) {
+      mocks.jobFindFirst.mockResolvedValue(createClaimedJob());
+      mocks.generateVoice.mockRejectedValueOnce(error);
+
+      await expect(processVoiceGenerationJob("message-1")).resolves.toBe(
+        "retry",
+      );
+    }
   });
 
   it("deletes an existing unlinked object when a message was deleted before processing", async () => {
