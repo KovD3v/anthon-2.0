@@ -1070,7 +1070,7 @@ describe("ChatConversationClient pagination and recovery", () => {
       const stored = traceSubmission.promise.then(() => "stored");
       mocks.submitClientTrace.mockReturnValueOnce(stored);
       const user = userEvent.setup();
-      renderConversation();
+      renderConversation({ ...initialChatData, title });
       await user.type(
         screen.getByRole("textbox", { name: "Messaggio di test" }),
         "Persisti profiler",

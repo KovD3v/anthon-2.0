@@ -137,9 +137,6 @@ export function ChatConversationClient({
   const apiBase = isGuest ? "/api/guest" : "/api";
 
   const [chatData, setChatData] = useState<ChatData>(initialChatData);
-  // A new chat gets its generated title only after its first answer.
-  const chatTitleRef = useRef(chatData.title);
-  chatTitleRef.current = chatData.title;
   const [input, setInput] = useState("");
   const [returnedAttachments, setReturnedAttachments] =
     useState<AttachmentData[]>();
@@ -541,19 +538,19 @@ export function ChatConversationClient({
             completedCollector.markPersistedMessageResolved();
             // Only a viewer of the expanded diagnostics, whose messages carry
             // the server trace, sees the stored trace after a new download.
-            // A new chat may also get its generated title after the answer.
+            // A new chat gets its generated title after its first answer.
             const { annotations } = persistedAssistant as {
               annotations?: Usage[];
             };
-            const showsTraces = Boolean(annotations?.[0]?.serverTrace);
+            const needsDownload =
+              Boolean(annotations?.[0]?.serverTrace) ||
+              chatData.title === "Nuova Chat";
             void submitClientTrace({
               chatId,
               collector: completedCollector,
             })
               .then(async (result) => {
-                if (result !== "stored") return;
-                if (!showsTraces && chatTitleRef.current !== "Nuova Chat")
-                  return;
+                if (result !== "stored" || !needsDownload) return;
                 const reconciledMessages = await refreshChatData();
                 if (reconciledMessages) setMessages(reconciledMessages);
               })
