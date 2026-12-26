@@ -820,51 +820,60 @@ export async function runChannelFlow(
   let stopRequest: AiUsageStopRequest | undefined;
   let stoppedMetrics: RunChannelFlowResult["metrics"];
   let sentText = "";
-  let stopWatchOpen =
+  const stoppable =
     ctx.execution?.stoppable === true &&
     mode === "stream" &&
-    ctx.persistence?.saveAssistantMessage !== false;
+    ctx.persistence?.saveAssistantMessage !== false &&
+    Boolean(usageReservationId && usageReservationClaimToken);
+  let stopWatchOpen = stoppable;
   let stopChecks = 0;
   let stopCheck: ReturnType<typeof setTimeout> | undefined;
   const endStopWatch = () => {
     stopWatchOpen = false;
     clearTimeout(stopCheck);
   };
+  /**
+   * Whether the person stopped this turn. It reads the mark while the turn is
+   * open, so what ends the turn asks here first: Stop can come between two
+   * timed reads, and a stopped turn is neither saved whole nor free.
+   */
+  const isStopped = async () => {
+    if (stopRequest) return true;
+    const isOpen = () => stoppable && usageReservationState === "reserved";
+    if (!isOpen() || !usageReservationId || !usageReservationClaimToken) {
+      return false;
+    }
+    let request: AiUsageStopRequest | null = null;
+    try {
+      request = await readAiUsageStopRequest({
+        reservationId: usageReservationId,
+        claimToken: usageReservationClaimToken,
+        userId: ctx.userId,
+      });
+    } catch {
+      // A failed read only delays Stop until the next one.
+    }
+    if (!request || !isOpen()) return stopRequest !== undefined;
+    stopRequest = request;
+    // A stopped turn is charged, so the abort below must not release it.
+    usageReservationState = "settling";
+    ctx.execution?.traceCollector?.markCancelled();
+    generationAbortController.abort(
+      new DOMException("The person stopped the answer", "AbortError"),
+    );
+    return true;
+  };
   const watchForStop = () => {
     if (
       !stopWatchOpen ||
-      !usageReservationId ||
-      !usageReservationClaimToken ||
       usageReservationState !== "reserved" ||
       stopChecks >= STOP_CHECK_LIMIT
     ) {
       return;
     }
     stopChecks += 1;
-    const reservationId = usageReservationId;
-    const claimToken = usageReservationClaimToken;
     stopCheck = setTimeout(async () => {
-      let request: AiUsageStopRequest | null = null;
-      try {
-        request = await readAiUsageStopRequest({
-          reservationId,
-          claimToken,
-          userId: ctx.userId,
-        });
-      } catch {
-        // A failed read only delays Stop until the next one.
-      }
-      if (!request || !stopWatchOpen || usageReservationState !== "reserved") {
-        watchForStop();
-        return;
-      }
-      stopRequest = request;
-      // A stopped turn is charged, so the abort below must not release it.
-      usageReservationState = "settling";
-      ctx.execution?.traceCollector?.markCancelled();
-      generationAbortController.abort(
-        new DOMException("The person stopped the answer", "AbortError"),
-      );
+      if (!(await isStopped())) watchForStop();
     }, STOP_CHECK_INTERVAL_MS);
   };
   let stoppedTurnSettlement: Promise<void> | undefined;
@@ -875,9 +884,10 @@ export async function runChannelFlow(
         return;
       }
       const text = cutAtShownLength(sentText, stopRequest.shownChars);
-      // No model call ran, or it ended as Stop arrived: its own numbers hold.
-      const metrics = stoppedMetrics ??
-        finalMetrics ?? {
+      // The numbers of a model call that ended by itself are exact, those of an
+      // interrupted one are an estimate, and without a call there are none.
+      const metrics = finalMetrics ??
+        stoppedMetrics ?? {
           model: "unknown",
           inputTokens: 0,
           outputTokens: 0,
@@ -990,9 +1000,11 @@ export async function runChannelFlow(
       includeTechnicalDiagnostics: ctx.execution?.includeTechnicalDiagnostics,
       waitUntil: ctx.execution?.waitUntil ?? ctx.persistence?.waitUntil,
       abortSignal: generationAbortController.signal,
-      onAbort: ({ metrics }) => {
-        stoppedMetrics = stripHistoricalExecutionRoute(metrics);
-      },
+      onAbort: stoppable
+        ? ({ metrics }) => {
+            stoppedMetrics = stripHistoricalExecutionRoute(metrics);
+          }
+        : undefined,
       onFinish: async ({
         text,
         metrics,
@@ -1010,6 +1022,8 @@ export async function runChannelFlow(
         });
         memoryRecallDecision = streamedMemoryRecallDecision;
         finalMetrics = currentMetrics;
+        // The end of the stream saves a stopped turn with the text shown.
+        if (await isStopped()) return;
         generationAbortController.signal.throwIfAborted();
         if (!text.trim()) {
           if (usageReservationId && usageReservationClaimToken) {
@@ -1073,8 +1087,8 @@ export async function runChannelFlow(
   } catch (error) {
     detachRequestAbort();
     endStopWatch();
-    if (stopRequest) {
-      // Stop arrived before the answer began: the aborted start is expected.
+    if (await isStopped()) {
+      // Stop arrived before the answer began.
       await settleStoppedTurn().catch((settlementError) => {
         runLogger.error(
           "usage.stopped_turn_settlement_failed",
@@ -1167,7 +1181,12 @@ export async function runChannelFlow(
                       if (done) break;
                       // After Stop nothing more reaches the browser.
                       if (stopRequest) continue;
-                      if (value.type === "text-delta") sentText += value.delta;
+                      if (value.type === "error" && (await isStopped())) {
+                        continue;
+                      }
+                      if (stoppable && value.type === "text-delta") {
+                        sentText += value.delta;
+                      }
                       if (value.type === "reasoning-start") {
                         if (!reasoningActive) {
                           reasoningActive = true;
@@ -1274,7 +1293,7 @@ export async function runChannelFlow(
                 // save of the full answer; it is settled all the same. Only
                 // when that fails is it released, so the chat stays usable.
                 let failure = error;
-                if (stopRequest) {
+                if (await isStopped()) {
                   try {
                     await settleStoppedTurn();
                     return;

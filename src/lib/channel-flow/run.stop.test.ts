@@ -57,7 +57,14 @@ type StreamChatOptions = {
  * A model call under the test's control. Like the AI SDK, an abort first
  * reports the call as aborted and then ends the stream with an abort chunk.
  */
-function startModel({ beforeStream }: { beforeStream?: Promise<never> } = {}) {
+function startModel({
+  beforeStream,
+  silent = false,
+}: {
+  beforeStream?: Promise<never>;
+  /** The provider has not begun its text yet. */
+  silent?: boolean;
+} = {}) {
   let controller!: ReadableStreamDefaultController<unknown>;
   const source = new ReadableStream<unknown>({
     start(streamController) {
@@ -69,6 +76,12 @@ function startModel({ beforeStream }: { beforeStream?: Promise<never> } = {}) {
     ended: false,
     write(text: string) {
       controller.enqueue({ type: "text-delta", id: "text-1", delta: text });
+    },
+    /** The provider broke off: the stream ends with an error chunk. */
+    fail() {
+      model.ended = true;
+      controller.enqueue({ type: "error", errorText: "provider failed" });
+      controller.close();
     },
     /** The provider finished: the flow gets the whole answer to save. */
     async finish(text: string) {
@@ -95,7 +108,7 @@ function startModel({ beforeStream }: { beforeStream?: Promise<never> } = {}) {
     });
     if (beforeStream) await beforeStream;
     controller.enqueue({ type: "start" });
-    controller.enqueue({ type: "text-start", id: "text-1" });
+    if (!silent) controller.enqueue({ type: "text-start", id: "text-1" });
     return {
       textStream: (async function* () {})(),
       toUIMessageStream: () => source,
@@ -142,8 +155,11 @@ function runTurn(execution: { stoppable?: boolean } = { stoppable: true }) {
 }
 
 /** Starts a stoppable turn and reads its response as the platform does. */
-async function startTurn(execution?: { stoppable?: boolean }) {
-  const model = startModel();
+async function startTurn(
+  execution?: { stoppable?: boolean },
+  options?: { silent?: boolean },
+) {
+  const model = startModel(options);
   const result = await runTurn(execution);
   const body = result.streamResult?.toUIMessageStreamResponse().text();
   if (!body) throw new Error("no stream");
@@ -325,6 +341,83 @@ describe("a stopped web turn", () => {
     expect(mocks.releaseAiUsageReservation).not.toHaveBeenCalled();
   });
 
+  it("keeps only the shown text when Stop arrived after the last read of the mark", async () => {
+    const { model, body } = await startTurn();
+    model.write("uno due tre");
+    await vi.advanceTimersByTimeAsync(0);
+    mocks.readAiUsageStopRequest.mockResolvedValue({ shownChars: 4 });
+    await model.finish("uno due tre");
+    const sent = await body;
+
+    expect(savedTexts()).toEqual(["uno "]);
+    expect(mocks.persistAssistantOutput.mock.calls[0][0].metrics).toEqual(
+      FULL_METRICS,
+    );
+    expect(sent).not.toContain('"type":"error"');
+    expect(mocks.releaseAiUsageReservation).not.toHaveBeenCalled();
+  });
+
+  it("charges the stopped turn when the provider fails before the mark is read", async () => {
+    const { model, body } = await startTurn();
+    model.write("uno due tre");
+    await vi.advanceTimersByTimeAsync(0);
+    mocks.readAiUsageStopRequest.mockResolvedValue({ shownChars: 4 });
+    model.fail();
+    const sent = await body;
+
+    expect(savedTexts()).toEqual(["uno "]);
+    expect(sent).not.toContain('"type":"error"');
+    expect(mocks.releaseAiUsageReservation).not.toHaveBeenCalled();
+  });
+
+  it("does not call the model again when the stopped turn fails before the first word", async () => {
+    // Nothing visible was sent yet: this failure is one the flow retries.
+    const { model, body } = await startTurn(
+      { stoppable: true },
+      { silent: true },
+    );
+    mocks.readAiUsageStopRequest.mockResolvedValue({ shownChars: 0 });
+    model.fail();
+    await body;
+
+    expect(mocks.streamChat).toHaveBeenCalledTimes(1);
+    expect(mocks.persistAssistantOutput).not.toHaveBeenCalled();
+    expect(mocks.reconcileAiUsageForRecovery).toHaveBeenCalledTimes(1);
+    expect(mocks.releaseAiUsageReservation).not.toHaveBeenCalled();
+  });
+
+  it("charges the stopped turn when its model call never starts", async () => {
+    let failStart: (error: Error) => void = () => {};
+    startModel({
+      beforeStream: new Promise<never>((_, reject) => {
+        failStart = reject;
+      }),
+    });
+    const outcome = runTurn().then(
+      () => "started",
+      () => "failed",
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    mocks.readAiUsageStopRequest.mockResolvedValue({ shownChars: 0 });
+    failStart(new Error("provider down"));
+
+    expect(await outcome).toBe("failed");
+    expect(mocks.reconcileAiUsageForRecovery).toHaveBeenCalledTimes(1);
+    expect(mocks.releaseAiUsageReservation).not.toHaveBeenCalled();
+  });
+
+  it("still releases a failed turn that nobody stopped", async () => {
+    const { model, body } = await startTurn();
+    model.write("uno ");
+    await vi.advanceTimersByTimeAsync(0);
+    model.fail();
+    expect(await body).toContain('"type":"error"');
+
+    expect(mocks.releaseAiUsageReservation).toHaveBeenCalledTimes(1);
+    expect(mocks.persistAssistantOutput).not.toHaveBeenCalled();
+    expect(mocks.reconcileAiUsageForRecovery).not.toHaveBeenCalled();
+  });
+
   it("keeps the shown text once, with the real usage, when the model ended as Stop was seen", async () => {
     const { model, body } = await startTurn();
     model.write("uno due tre");
@@ -377,7 +470,7 @@ describe("a stopped web turn", () => {
     },
   );
 
-  it("reads the mark once a second and no more after the turn ends", async () => {
+  it("reads the mark once a second, once before saving, and no more after that", async () => {
     const { model, body } = await startTurn();
     model.write("uno due tre");
     await second();
@@ -394,7 +487,7 @@ describe("a stopped web turn", () => {
     await body;
     await vi.advanceTimersByTimeAsync(30_000);
 
-    expect(mocks.readAiUsageStopRequest).toHaveBeenCalledTimes(3);
+    expect(mocks.readAiUsageStopRequest).toHaveBeenCalledTimes(4);
     // Without a mark the turn is the usual one: the full answer, saved once.
     expect(savedTexts()).toEqual(["uno due tre"]);
   });
@@ -408,6 +501,8 @@ describe("a stopped web turn", () => {
 
     expect(mocks.readAiUsageStopRequest).not.toHaveBeenCalled();
     expect(savedTexts()).toEqual(["uno due tre"]);
+    // Nor does it make the model call estimate the usage of an abort.
+    expect(model.options?.onAbort).toBeUndefined();
   });
 
   it("releases, as before, a turn whose reader left without a Stop", async () => {

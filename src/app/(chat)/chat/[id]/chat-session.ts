@@ -24,13 +24,13 @@ const STOP_REQUEST_TIMEOUT_MS = 6000;
 /**
  * Tells the server that the person pressed Stop on the answer to a message.
  * The server keeps `shownChars` of its own text, saves it and frees the chat.
- * Resolves to whether that happened; a failed request resolves to `false`.
+ * Without that the turn ends by itself, so a failed request changes nothing.
  */
 async function requestAnswerStop(clientMessageId: string, shownChars: number) {
   const timeout = new AbortController();
   const timer = setTimeout(() => timeout.abort(), STOP_REQUEST_TIMEOUT_MS);
   try {
-    const response = await fetch("/api/chat", {
+    await fetch("/api/chat", {
       method: "DELETE",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ clientMessageId, shownChars }),
@@ -38,12 +38,8 @@ async function requestAnswerStop(clientMessageId: string, shownChars: number) {
       keepalive: true,
       signal: timeout.signal,
     });
-    const result = (await response.json().catch(() => null)) as {
-      stopped?: unknown;
-    } | null;
-    return response.status === 200 && result?.stopped === true;
   } catch {
-    return false;
+    // The server cannot be reached.
   } finally {
     clearTimeout(timer);
   }
@@ -77,8 +73,12 @@ class ChatSessionState implements ChatState<ChatUIMessage> {
     this.#messages = messages;
   }
 
+  /** Tells the screen, unless it is frozen. */
   #notify(topic: keyof ChatSessionState["listeners"]) {
     if (topic === "messages" ? this.#heldMessages : this.#heldStatus) return;
+    this.#render(topic);
+  }
+  #render(topic: keyof ChatSessionState["listeners"]) {
     for (const listener of this.listeners[topic]) listener();
   }
 
@@ -94,10 +94,12 @@ class ChatSessionState implements ChatState<ChatUIMessage> {
 
   /** Freezes the screen as it is now; the engine keeps its own state. */
   hold() {
-    this.#heldMessages = null;
-    this.#notify("messages");
-    this.#heldMessages = this.#messages;
+    // The engine goes on writing in the object of an answer that just began.
+    this.#heldMessages = this.#messages.map((message, index, { length }) =>
+      index === length - 1 ? this.snapshot(message) : message,
+    );
     this.#heldStatus = { status: this.#status, error: this.#error };
+    this.#render("messages");
   }
   releaseStatus() {
     if (!this.#heldStatus) return;
@@ -115,6 +117,13 @@ class ChatSessionState implements ChatState<ChatUIMessage> {
     if (!this.#heldMessages) return;
     this.#messages = this.#heldMessages;
     this.releaseMessages();
+  }
+
+  /** Changes the messages of the engine and, when frozen, of the screen. */
+  update(change: (current: ChatUIMessage[]) => ChatUIMessage[]) {
+    this.#messages = [...change(this.#messages)];
+    if (this.#heldMessages) this.#heldMessages = change(this.#heldMessages);
+    this.#render("messages");
   }
 
   get messages() {
@@ -156,6 +165,26 @@ class ChatSessionState implements ChatState<ChatUIMessage> {
 }
 
 /**
+ * The server's messages with the turn in progress at the end. The read may
+ * have begun before that turn, or see only its question.
+ */
+function withTurnInProgress(
+  saved: ChatUIMessage[],
+  current: ChatUIMessage[],
+): ChatUIMessage[] {
+  const start = current.findLastIndex(({ role }) => role === "user");
+  if (start === -1) return saved;
+  const sentId = current[start].clientMessageId ?? current[start].id;
+  const savedStart = saved.findIndex(
+    ({ id, clientMessageId }) => (clientMessageId ?? id) === sentId,
+  );
+  return [
+    ...(savedStart === -1 ? saved : saved.slice(0, savedStart)),
+    ...current.slice(start),
+  ];
+}
+
+/**
  * One open conversation. Showing it needs no AI SDK; the first message loads
  * the engine. Until it arrives the screen already shows the sent message as
  * submitted, and the engine then repeats that same step for real.
@@ -163,7 +192,7 @@ class ChatSessionState implements ChatState<ChatUIMessage> {
 export class ChatSession {
   readonly state: ChatSessionState;
   #engine: ChatEngine | null = null;
-  /** Set while a message on screen waits for the engine. */
+  /** Set while a message waits for the stopped turn or for the engine. */
   #cancelWaiting: (() => void) | null = null;
   /** Set while the server is ending a turn the person stopped. */
   #stopping: Promise<void> | null = null;
@@ -188,7 +217,7 @@ export class ChatSession {
 
   sendMessage = async (message: OutgoingMessage): Promise<void> => {
     // A message sent while a stopped turn is still ending would be refused.
-    if (this.#stopping) await this.#stopping;
+    if (this.#stopping) await this.#waitForStoppedTurn(this.#stopping);
     this.state.keepHeldMessages();
     const loaded = this.engineModule.peek();
     if (loaded) return this.#start(loaded).sendMessage(message);
@@ -205,7 +234,10 @@ export class ChatSession {
     state.status = "submitted";
     let cancel = () => {};
     const cancelled = new Promise<null>((resolve) => {
-      cancel = () => resolve(null);
+      cancel = () => {
+        state.status = "ready";
+        resolve(null);
+      };
     });
     this.#cancelWaiting = cancel;
     const isCancelled = () => this.#cancelWaiting !== cancel;
@@ -231,13 +263,28 @@ export class ChatSession {
     return this.#start(module).sendMessage(outgoing);
   };
 
+  /** Waits until the server accepts a message, or rejects when Stop comes. */
+  async #waitForStoppedTurn(stopping: Promise<void>) {
+    let cancel = () => {};
+    const cancelled = new Promise<never>((_, reject) => {
+      cancel = () => reject(new MessageNotSentError());
+    });
+    this.#cancelWaiting = cancel;
+    await Promise.race([stopping, cancelled]);
+    if (this.#cancelWaiting === cancel) this.#cancelWaiting = null;
+  }
+
+  /** A list is the server's; a function changes what is on screen. */
   setMessages = (
     update: ChatUIMessage[] | ((current: ChatUIMessage[]) => ChatUIMessage[]),
   ) => {
-    this.state.messages =
-      typeof update === "function" ? update(this.state.messages) : update;
-    // The caller's messages are the server's: show them.
-    this.state.releaseMessages();
+    const { state } = this;
+    if (typeof update === "function") return state.update(update);
+    if (state.status === "submitted" || state.status === "streaming") {
+      return state.update((current) => withTurnInProgress(update, current));
+    }
+    state.messages = update;
+    state.releaseMessages();
   };
 
   stop = async () => {
@@ -246,7 +293,6 @@ export class ChatSession {
     // `sendMessage` rejects, so its caller can give the message back.
     this.#cancelWaiting();
     this.#cancelWaiting = null;
-    this.state.status = "ready";
   };
 
   /**
