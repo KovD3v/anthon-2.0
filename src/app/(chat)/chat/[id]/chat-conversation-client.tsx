@@ -1160,18 +1160,18 @@ export function ChatConversationClient({
 
   // A voice job adds its cost to usage when it ends. Another job can begin in
   // the same read, so compare the messages, not their number.
-  const pendingVoiceIds = chatData.messages
+  const pendingVoiceKey = chatData.messages
     .filter(isVoiceGenerationPending)
     .map(({ id }) => id)
     .join(",");
-  const previousPendingVoiceIdsRef = useRef(pendingVoiceIds);
+  const previousPendingVoiceKeyRef = useRef(pendingVoiceKey);
   useEffect(() => {
-    const previous = previousPendingVoiceIdsRef.current;
-    previousPendingVoiceIdsRef.current = pendingVoiceIds;
+    const previous = previousPendingVoiceKeyRef.current;
+    previousPendingVoiceKeyRef.current = pendingVoiceKey;
     if (!previous) return;
-    const pending = new Set(pendingVoiceIds.split(","));
+    const pending = new Set(pendingVoiceKey.split(","));
     if (previous.split(",").some((id) => !pending.has(id))) refreshUsage();
-  }, [pendingVoiceIds, refreshUsage]);
+  }, [pendingVoiceKey, refreshUsage]);
 
   useEffect(() => () => inputWarmup.dispose(), [inputWarmup]);
 
