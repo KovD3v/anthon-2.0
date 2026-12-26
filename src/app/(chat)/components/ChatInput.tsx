@@ -10,6 +10,7 @@ import { duration, ease } from "@/lib/motion";
 import {
   CHAT_ATTACHMENT_ACCEPT,
   isSupportedChatAttachment,
+  shouldPrepareChatImage,
 } from "@/lib/uploads/chat-file-types";
 import type { AttachmentData } from "@/types/chat";
 import { CHAT_REACTIVITY_COPY } from "../chat/chat-reactivity-ui";
@@ -46,6 +47,7 @@ export function ChatInput({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const previousFocusRequestIdRef = useRef(focusRequestId);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const mountedRef = useRef(true);
   const [attachments, setAttachments] = useState<AttachmentData[]>([]);
   const [lastReturned, setLastReturned] = useState(returnedAttachments);
   if (returnedAttachments && returnedAttachments !== lastReturned) {
@@ -76,6 +78,13 @@ export function ChatInput({
     isUploading ||
     isLoading ||
     (!input.trim() && attachments.length === 0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!isTextareaAvailable) return;
@@ -143,7 +152,8 @@ export function ChatInput({
       return;
     }
 
-    if (file.size > maxSize) {
+    const prepareImage = shouldPrepareChatImage(file);
+    if (file.size > maxSize && !prepareImage) {
       toast.error(CHAT_REACTIVITY_COPY.uploadTooLarge);
       resetFileUploadState();
       return;
@@ -152,8 +162,29 @@ export function ChatInput({
     setIsUploading(true);
     setUploadingFileName(file.name);
 
+    let uploadFile = file;
+    if (prepareImage) {
+      try {
+        const { prepareImageForUpload } = await import(
+          "@/lib/uploads/resize-image"
+        );
+        uploadFile = await prepareImageForUpload(file);
+      } catch {
+        // The resize code did not load (for example offline): send as is.
+      }
+      // The composer closed (chat changed) while the photo was resizing:
+      // nothing would show the attachment, so do not store it.
+      if (!mountedRef.current) return;
+    }
+
+    if (uploadFile.size > maxSize) {
+      toast.error(CHAT_REACTIVITY_COPY.uploadTooLarge);
+      resetFileUploadState();
+      return;
+    }
+
     const formData = new FormData();
-    formData.append("file", file);
+    formData.append("file", uploadFile);
 
     let response: Response;
     try {

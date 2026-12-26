@@ -14,7 +14,14 @@ import { CHAT_ATTACHMENT_ACCEPT } from "@/lib/uploads/chat-file-types";
 import type { AttachmentData } from "@/types/chat";
 import { ChatInput } from "./ChatInput";
 
-const mocks = vi.hoisted(() => ({ toastError: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  toastError: vi.fn(),
+  prepareImageForUpload: vi.fn(),
+}));
+
+vi.mock("@/lib/uploads/resize-image", () => ({
+  prepareImageForUpload: mocks.prepareImageForUpload,
+}));
 
 const recordedAudio: AttachmentData = {
   id: "recording-1",
@@ -483,5 +490,153 @@ describe("ChatInput file selection", () => {
         }),
       ),
     );
+  });
+});
+
+describe("ChatInput photo resizing", () => {
+  const MB = 1024 * 1024;
+  const photo = (bytes: number, name = "IMG_0001.jpg") =>
+    new File([new Uint8Array(bytes)], name, { type: "image/jpeg" });
+  const uploaded = (file: File): AttachmentData => ({
+    id: "photo-1",
+    name: file.name,
+    contentType: file.type,
+    size: file.size,
+    url: `/${file.name}`,
+  });
+  const uploadedFile = (fetchMock: ReturnType<typeof vi.fn>) =>
+    (fetchMock.mock.calls[0]?.[1]?.body as FormData).get("file") as File;
+  const pick = (file: File) =>
+    fireEvent.change(screen.getByLabelText("Scegli un file da allegare"), {
+      target: { files: [file] },
+    });
+
+  it("uploads the smaller copy of a large photo", async () => {
+    const original = photo(6 * MB);
+    const resized = new File([new Uint8Array(400_000)], "IMG_0001.jpg", {
+      type: "image/jpeg",
+    });
+    mocks.prepareImageForUpload.mockResolvedValue(resized);
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(Response.json(uploaded(resized)));
+    vi.stubGlobal("fetch", fetchMock);
+    renderChatInput();
+
+    pick(original);
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(mocks.prepareImageForUpload).toHaveBeenCalledWith(original);
+    expect(uploadedFile(fetchMock).size).toBe(400_000);
+  });
+
+  it("accepts a photo over 10 MB when its copy fits the limit", async () => {
+    const resized = new File([new Uint8Array(500_000)], "IMG_0002.jpg", {
+      type: "image/jpeg",
+    });
+    mocks.prepareImageForUpload.mockResolvedValue(resized);
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(Response.json(uploaded(resized)));
+    vi.stubGlobal("fetch", fetchMock);
+    renderChatInput();
+
+    pick(photo(12 * MB, "IMG_0002.jpg"));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(uploadedFile(fetchMock).size).toBe(500_000);
+    expect(mocks.toastError).not.toHaveBeenCalled();
+  });
+
+  it("still rejects a photo over 10 MB that could not be shrunk", async () => {
+    const original = photo(12 * MB);
+    mocks.prepareImageForUpload.mockResolvedValue(original);
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    renderChatInput();
+
+    pick(original);
+
+    await waitFor(() =>
+      expect(mocks.toastError).toHaveBeenCalledWith(
+        "File troppo grande. Dimensione massima: 10MB.",
+      ),
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("sends the original when the resize code fails", async () => {
+    const original = photo(3 * MB);
+    mocks.prepareImageForUpload.mockRejectedValue(new Error("chunk failed"));
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(Response.json(uploaded(original)));
+    vi.stubGlobal("fetch", fetchMock);
+    renderChatInput();
+
+    pick(original);
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(uploadedFile(fetchMock)).toBe(original);
+  });
+
+  it("leaves small photos and other files out of the resize step", async () => {
+    const small = photo(200_000);
+    const fetchMock = vi.fn().mockResolvedValue(Response.json(uploaded(small)));
+    vi.stubGlobal("fetch", fetchMock);
+    renderChatInput();
+
+    pick(small);
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(mocks.prepareImageForUpload).not.toHaveBeenCalled();
+    expect(uploadedFile(fetchMock)).toBe(small);
+  });
+
+  it("blocks a second pick while the first photo is resizing", async () => {
+    let finish: (file: File) => void = () => {};
+    mocks.prepareImageForUpload.mockReturnValue(
+      new Promise<File>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const first = photo(4 * MB);
+    const fetchMock = vi.fn().mockResolvedValue(Response.json(uploaded(first)));
+    vi.stubGlobal("fetch", fetchMock);
+    renderChatInput();
+
+    pick(first);
+
+    const input = screen.getByLabelText<HTMLInputElement>(
+      "Scegli un file da allegare",
+    );
+    await waitFor(() => expect(input.disabled).toBe(true));
+    expect(screen.getByText("Carico il file: IMG_0001.jpg")).toBeTruthy();
+    finish(first);
+    await waitFor(() => expect(input.disabled).toBe(false));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not upload when the composer closes during the resize", async () => {
+    let finish: (file: File) => void = () => {};
+    mocks.prepareImageForUpload.mockReturnValue(
+      new Promise<File>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const original = photo(4 * MB);
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const view = renderChatInput();
+
+    pick(original);
+    await waitFor(() =>
+      expect(mocks.prepareImageForUpload).toHaveBeenCalledTimes(1),
+    );
+    view.unmount();
+    finish(original);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
