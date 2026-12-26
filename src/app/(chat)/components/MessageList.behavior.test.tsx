@@ -595,6 +595,70 @@ describe("MessageList rendered interactions", () => {
     );
   });
 
+  it("shows a streamed proposal at once and keeps it through the save", () => {
+    const onSaveRoutine = vi.fn();
+    const streamedMessage: ChatUIMessage = {
+      id: "streamed-1",
+      role: "assistant",
+      parts: [
+        { type: "step-start" },
+        {
+          type: "tool-proposeRoutine",
+          toolCallId: "safe-tool-1",
+          state: "output-available",
+          input: {},
+          output: { status: "completed" },
+        } as ChatUIMessage["parts"][number],
+        { ...routinePart, id: "routine-proposal" },
+        { type: "step-start" },
+        { type: "text", text: "Prova questa routine." },
+      ],
+    };
+    const { rerender, props } = renderMessageList({
+      messages: [userMessage, streamedMessage],
+      status: "streaming",
+      isLoading: true,
+      feedbackMessageIds: new Set(["user-1"]),
+      onSaveRoutine,
+    });
+
+    const card = screen.getByRole("heading", { name: routineProposal.title });
+    expect(
+      screen.getByText("Prova questa routine.").parentElement?.className,
+    ).toContain("hidden");
+    expect(screen.getByText("Sto completando la risposta…")).toBeTruthy();
+    const save = screen.getByRole("button", { name: "Salva routine" });
+    expect(save.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(save);
+    expect(onSaveRoutine).not.toHaveBeenCalled();
+
+    rerender(
+      <MessageList
+        {...props}
+        status="ready"
+        isLoading={false}
+        feedbackMessageIds={new Set(["user-1", "assistant-1"])}
+        messages={[
+          userMessage,
+          {
+            ...assistantMessage,
+            parts: [
+              { type: "text", text: "Prova questa routine." },
+              routinePart,
+            ],
+          },
+        ]}
+      />,
+    );
+
+    expect(screen.getByRole("heading", { name: routineProposal.title })).toBe(
+      card,
+    );
+    expect(screen.queryByText("Sto completando la risposta…")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Salva routine" }));
+    expect(onSaveRoutine).toHaveBeenCalledWith("assistant-1");
+  });
+
   it("keeps a routine card renderable when the assistant has no prose part", () => {
     renderMessageList({
       messages: [

@@ -1201,6 +1201,10 @@ export function MessageList({
                             onAdaptRoutine(routine.id, routine.proposal.title);
                           }}
                           isReused={isReusedRoutineMessage}
+                          isAwaitingSave={
+                            !isReusedRoutineMessage && !isPersistedMessage
+                          }
+                          isResponding={isLoading}
                           openCheckIn={openCheckInRoutineId === routine?.id}
                         />
                       )}

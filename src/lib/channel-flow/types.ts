@@ -66,6 +66,12 @@ export interface InboundContext {
     traceCollector?: ServerTraceCollector;
     abortSignal?: AbortSignal;
     waitUntil?: (promise: Promise<unknown>) => void;
+    /**
+     * Streams the validated routine proposal as soon as the tool returns it.
+     * Set it only for a viewer the saved message part reaches: the owner of
+     * a private web chat.
+     */
+    streamRoutineProposal?: boolean;
   };
   persistence?: {
     saveAssistantMessage?: boolean;

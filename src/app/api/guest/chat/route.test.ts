@@ -634,6 +634,55 @@ describe("POST /api/guest/chat", () => {
     await expect(responsePromise).resolves.toMatchObject({ status: 200 });
   });
 
+  it("streams the routine proposal early to the guest who owns the private chat", async () => {
+    const proposal = {
+      title: "Reset prima della gara",
+      trigger: "Quando senti la tensione salire",
+      completionCue: "Respiro più lento",
+      steps: ["Tre respiri lenti", "Parola chiave"],
+    };
+    mocks.chatFindFirst.mockResolvedValue({
+      id: "chat-1",
+      title: "Guest Chat",
+      customTitle: true,
+      visibility: "PRIVATE",
+    });
+    mocks.streamChat.mockResolvedValue({
+      textStream: (async function* () {})(),
+      toUIMessageStream: () =>
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue({
+              type: "tool-input-available",
+              toolCallId: "call-routine",
+              toolName: "proposeRoutine",
+              input: proposal,
+            });
+            controller.enqueue({
+              type: "tool-output-available",
+              toolCallId: "call-routine",
+              output: { proposal },
+            });
+            controller.close();
+          },
+        }),
+    });
+
+    const response = await POST(
+      buildRequest({
+        messages: [
+          { role: "user", parts: [{ type: "text", text: "una routine" }] },
+        ],
+        chatId: "chat-1",
+      }),
+    );
+    const body = await response.text();
+
+    expect(response.status).toBe(200);
+    expect(body).toContain('"type":"data-coachingRoutine"');
+    expect(body).toContain(proposal.title);
+  });
+
   it("uses the last user message when multiple messages are submitted", async () => {
     mocks.chatFindFirst.mockResolvedValue({
       id: "chat-1",

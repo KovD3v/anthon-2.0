@@ -653,6 +653,7 @@ export async function handleWebChatPost(request: Request) {
             includeTechnicalMetrics,
             includeTechnicalDiagnostics,
             traceCollector,
+            streamRoutineProposal: chat.visibility === "PRIVATE",
           },
           persistence: {
             channel: "WEB",
