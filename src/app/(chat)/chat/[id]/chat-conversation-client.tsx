@@ -1540,12 +1540,17 @@ export function ChatConversationClient({
   const stopWaitingRef = useRef<(() => void) | null>(null);
   /** Ends with a rejection what a message waits for, when Stop is pressed. */
   const createStoppableWait = () => {
+    let isStopped = false;
     const stopped = new Promise<never>((_, reject) => {
-      stopWaitingRef.current = () => reject(new MessageNotSentError());
+      stopWaitingRef.current = () => {
+        isStopped = true;
+        reject(new MessageNotSentError());
+      };
     });
     // Stop can come while nothing waits.
     stopped.catch(() => {});
-    return <T,>(work: Promise<T>) => Promise.race([work, stopped]);
+    return <T,>(work: Promise<T>) =>
+      isStopped ? stopped : Promise.race([work, stopped]);
   };
 
   const handleSubmit = async (
@@ -1776,6 +1781,8 @@ export function ChatConversationClient({
         // The request carries only the new message, and the answer's own
         // download brings the chat as the server keeps it.
         setMessages(() => previousMessages);
+        // Stop pressed while the server stored the edit.
+        await orStopped(Promise.resolve());
         beginClientTrace(editedMessageId);
         resentMessageRef.current = { id: editedMessageId, text: newContent };
         // A new message: the server has just deleted the one it replaces.

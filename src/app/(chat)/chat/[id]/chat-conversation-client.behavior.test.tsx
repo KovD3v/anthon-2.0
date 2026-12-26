@@ -2418,11 +2418,13 @@ describe("ChatConversationClient pagination and recovery", () => {
   });
 
   it("keeps the composer busy during an edit, and gives the text back when it is stopped", async () => {
+    // The server stores the edit only after Stop.
+    const patch = deferredResponse();
     vi.stubGlobal(
       "fetch",
       vi
         .fn()
-        .mockResolvedValueOnce(new Response(null, { status: 204 }))
+        .mockReturnValueOnce(patch.promise)
         .mockReturnValue(new Promise(() => {})),
     );
     const user = userEvent.setup();
@@ -2435,6 +2437,7 @@ describe("ChatConversationClient pagination and recovery", () => {
     await user.click(screen.getByRole("button", { name: "Salva modifica" }));
     expect(send.disabled).toBe(true);
     await user.click(screen.getByRole("button", { name: "Ferma test" }));
+    await act(async () => patch.resolve(new Response(null, { status: 204 })));
 
     expect(send.disabled).toBe(false);
     expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe(
