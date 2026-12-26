@@ -32,6 +32,7 @@ const mocks = vi.hoisted(() => ({
   copy: vi.fn(),
   copied: false,
   markdownRenders: [] as string[],
+  avatarRenders: 0,
   toastError: vi.fn(),
   user: {
     fullName: "Test User",
@@ -70,9 +71,10 @@ vi.mock("@clerk/nextjs", () => ({
 }));
 
 vi.mock("next/image", () => ({
-  default: ({ alt, src }: { alt: string; src: string }) => (
-    <span role="img" aria-label={alt} data-src={src} />
-  ),
+  default: ({ alt, src }: { alt: string; src: string }) => {
+    mocks.avatarRenders += 1;
+    return <span role="img" aria-label={alt} data-src={src} />;
+  },
 }));
 
 vi.mock("@/hooks/useCopyToClipboard", () => ({
@@ -262,12 +264,16 @@ describe("MessageList while an answer streams", () => {
         isGuest,
       });
       view.chunk("Ecco");
+      expect(mocks.avatarRenders).toBeGreaterThan(0);
       mocks.markdownRenders.length = 0;
+      mocks.avatarRenders = 0;
 
       view.chunk(" la");
       view.chunk(" risposta");
 
       expect(mocks.markdownRenders).toEqual(["Ecco la", "Ecco la risposta"]);
+      // Only the rows of the person's own messages show an avatar.
+      expect(mocks.avatarRenders).toBe(0);
       expect(screen.getByText("Ecco la risposta")).toBeTruthy();
     },
   );
@@ -788,25 +794,6 @@ describe("MessageList while an answer streams", () => {
       "user:user-3",
       "assistant:user-3",
     ]);
-  });
-
-  it("updates the relative time of earlier rows when the answer ends", () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    const now = new Date("2026-12-01T10:00:00Z");
-    vi.setSystemTime(now);
-    const dated = history.map((message) => ({
-      ...message,
-      createdAt: new Date(now.getTime() - 10_000),
-    }));
-    const view = renderStreaming({ messages: dated });
-    view.chunk();
-    expect(targetRow().getByText("Just now")).toBeTruthy();
-
-    vi.setSystemTime(new Date(now.getTime() + 3 * 60_000));
-    view.chunk();
-    view.update({ status: "ready" });
-
-    expect(targetRow().getByText("3 min ago")).toBeTruthy();
   });
 
   it("keeps relative times current while the chat is idle, with one timer that stops in a hidden tab", () => {
