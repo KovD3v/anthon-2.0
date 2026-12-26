@@ -44,8 +44,9 @@ function getFlagClient(apiKey: string): Promise<FlagClient> {
     class RoutineFlagClient extends PostHog {
       /**
        * Returns undefined when PostHog gave no usable answer (timeout, network
-       * error, HTTP error, quota limit). A flag that is off, inactive, or
-       * deleted is an answer and returns false.
+       * error, HTTP error, quota limit, or an error while computing flags,
+       * which can report this one flag wrongly). A flag that is off,
+       * inactive, or deleted is an answer and returns false.
        */
       async evaluateRoutineFlag(
         distinctId: string,
@@ -60,13 +61,14 @@ function getFlagClient(apiKey: string): Promise<FlagClient> {
         );
         if (
           !response ||
+          response.errorsWhileComputingFlags ||
           response.quotaLimited?.includes("feature_flags") === true
         ) {
           return undefined;
         }
         const detail = response.flags[ROUTINE_FEATURE_FLAG];
         if (!detail) {
-          return response.errorsWhileComputingFlags ? undefined : false;
+          return false;
         }
         const value = detail.variant ?? detail.enabled;
         return value === true || value === "on";
@@ -80,6 +82,10 @@ function getFlagClient(apiKey: string): Promise<FlagClient> {
       flushInterval: 0,
       featureFlagsRequestTimeoutMs: REQUEST_TIMEOUT_MS,
     });
+  });
+  // A failed start must not disable the check for the life of the process.
+  flagClientPromise.catch(() => {
+    flagClientPromise = null;
   });
   return flagClientPromise;
 }
@@ -114,6 +120,8 @@ function refresh(
     })
     .then((enabled) => {
       entry.pending = undefined;
+      // The entry was dropped and a newer request may own this person now.
+      if (cache.get(distinctId) !== entry) return enabled;
       if (enabled === undefined) {
         entry.failedAt = Date.now();
         logger.warn(
@@ -132,6 +140,8 @@ function refresh(
 
   entry.pending = pending;
   store(distinctId, entry);
+  // The caller may respond before awaiting this; keep the request alive.
+  waitUntil(pending);
   return pending;
 }
 
@@ -168,7 +178,7 @@ export async function isRoutineFeatureEnabled({
     }
     if (age < MAX_STALE_MS) {
       if (!recentlyFailed && !entry.pending) {
-        waitUntil(refresh(distinctId, apiKey, entry));
+        void refresh(distinctId, apiKey, entry);
       }
       return entry.enabled;
     }

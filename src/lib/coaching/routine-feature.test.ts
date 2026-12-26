@@ -109,7 +109,7 @@ describe("routine feature flag", () => {
     vi.advanceTimersByTime(5 * 60_000 + 1);
 
     await expect(isRoutineFeatureEnabled(user())).resolves.toBe(true);
-    expect(mocks.waitUntil).toHaveBeenCalledTimes(1);
+    expect(mocks.waitUntil).toHaveBeenCalledTimes(2);
     await flushBackground();
 
     await expect(isRoutineFeatureEnabled(user())).resolves.toBe(false);
@@ -124,7 +124,7 @@ describe("routine feature flag", () => {
     vi.advanceTimersByTime(60 * 60_000 + 1);
 
     await expect(isRoutineFeatureEnabled(user())).resolves.toBe(false);
-    expect(mocks.waitUntil).not.toHaveBeenCalled();
+    expect(mocks.details).toHaveBeenCalledTimes(2);
   });
 
   it("fails closed without storing a missing answer, and backs off before asking again", async () => {
@@ -200,5 +200,87 @@ describe("routine feature flag", () => {
     delete process.env.POSTHOG_API_KEY;
     await expect(isRoutineFeatureEnabled(user())).resolves.toBe(false);
     expect(mocks.details).not.toHaveBeenCalled();
+  });
+
+  it("does not let an answer with flag computation errors replace a remembered one", async () => {
+    mocks.details.mockResolvedValueOnce(answer({ enabled: true }));
+    await isRoutineFeatureEnabled(user());
+
+    mocks.details.mockResolvedValueOnce({
+      ...answer({ enabled: false }),
+      errorsWhileComputingFlags: true,
+    });
+    vi.advanceTimersByTime(5 * 60_000 + 1);
+    await expect(isRoutineFeatureEnabled(user())).resolves.toBe(true);
+    await flushBackground();
+
+    await expect(isRoutineFeatureEnabled(user())).resolves.toBe(true);
+    expect(mocks.details).toHaveBeenCalledTimes(2);
+  });
+
+  it("counts an answer with flag computation errors as unavailable when nothing is remembered", async () => {
+    mocks.details.mockResolvedValueOnce({
+      ...answer({ enabled: true }),
+      errorsWhileComputingFlags: true,
+    });
+    await expect(isRoutineFeatureEnabled(user())).resolves.toBe(false);
+
+    vi.advanceTimersByTime(19_000);
+    await expect(isRoutineFeatureEnabled(user())).resolves.toBe(false);
+    expect(mocks.details).toHaveBeenCalledTimes(1);
+
+    mocks.details.mockResolvedValueOnce(answer({ enabled: true }));
+    vi.advanceTimersByTime(2_000);
+    await expect(isRoutineFeatureEnabled(user())).resolves.toBe(true);
+  });
+
+  it("starts the client again after a failed start", async () => {
+    mocks.options.mockImplementationOnce(() => {
+      throw new Error("client start failed");
+    });
+    mocks.details.mockResolvedValue(answer({ enabled: true }));
+
+    await expect(isRoutineFeatureEnabled(user())).resolves.toBe(false);
+    vi.advanceTimersByTime(21_000);
+
+    await expect(isRoutineFeatureEnabled(user())).resolves.toBe(true);
+    expect(mocks.options).toHaveBeenCalledTimes(2);
+  });
+
+  it("ignores a late answer for a person whose entry was dropped and asked again", async () => {
+    let resolveFirst: (value: unknown) => void = () => {};
+    mocks.details.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveFirst = resolve;
+        }),
+    );
+    const first = isRoutineFeatureEnabled(user("late"));
+    await vi.waitFor(() => expect(mocks.details).toHaveBeenCalledTimes(1));
+
+    mocks.details.mockResolvedValue(answer({ enabled: true }));
+    for (let i = 0; i < 1_000; i++) {
+      await isRoutineFeatureEnabled(user(`p_${i}`));
+    }
+    await expect(isRoutineFeatureEnabled(user("late"))).resolves.toBe(true);
+
+    resolveFirst(answer({ enabled: false }));
+    await first;
+
+    const calls = mocks.details.mock.calls.length;
+    await expect(isRoutineFeatureEnabled(user("late"))).resolves.toBe(true);
+    expect(mocks.details).toHaveBeenCalledTimes(calls);
+  });
+
+  it("keeps every started request alive past an early response", async () => {
+    mocks.details.mockResolvedValue(answer({ enabled: true }));
+
+    await Promise.all([
+      isRoutineFeatureEnabled(user()),
+      isRoutineFeatureEnabled(user()),
+    ]);
+
+    expect(mocks.waitUntil).toHaveBeenCalledTimes(1);
+    expect(mocks.waitUntil).toHaveBeenCalledWith(expect.any(Promise));
   });
 });
