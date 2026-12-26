@@ -1,0 +1,161 @@
+diff --git a/v4/locales/index.d.cts b/v4/locales/index.d.cts
+index ef7bfc4..a471520 100644
+--- a/v4/locales/index.d.cts
++++ b/v4/locales/index.d.cts
+@@ -1,47 +1,2 @@
+-export { default as ar } from "./ar.cjs";
+-export { default as az } from "./az.cjs";
+-export { default as be } from "./be.cjs";
+-export { default as bg } from "./bg.cjs";
+-export { default as ca } from "./ca.cjs";
+-export { default as cs } from "./cs.cjs";
+-export { default as da } from "./da.cjs";
+-export { default as de } from "./de.cjs";
++// Patched like index.js: any other locale is a type error.
+ export { default as en } from "./en.cjs";
+-export { default as eo } from "./eo.cjs";
+-export { default as es } from "./es.cjs";
+-export { default as fa } from "./fa.cjs";
+-export { default as fi } from "./fi.cjs";
+-export { default as fr } from "./fr.cjs";
+-export { default as frCA } from "./fr-CA.cjs";
+-export { default as he } from "./he.cjs";
+-export { default as hu } from "./hu.cjs";
+-export { default as id } from "./id.cjs";
+-export { default as is } from "./is.cjs";
+-export { default as it } from "./it.cjs";
+-export { default as ja } from "./ja.cjs";
+-export { default as ka } from "./ka.cjs";
+-export { default as kh } from "./kh.cjs";
+-export { default as km } from "./km.cjs";
+-export { default as ko } from "./ko.cjs";
+-export { default as lt } from "./lt.cjs";
+-export { default as mk } from "./mk.cjs";
+-export { default as ms } from "./ms.cjs";
+-export { default as nl } from "./nl.cjs";
+-export { default as no } from "./no.cjs";
+-export { default as ota } from "./ota.cjs";
+-export { default as ps } from "./ps.cjs";
+-export { default as pl } from "./pl.cjs";
+-export { default as pt } from "./pt.cjs";
+-export { default as ru } from "./ru.cjs";
+-export { default as sl } from "./sl.cjs";
+-export { default as sv } from "./sv.cjs";
+-export { default as ta } from "./ta.cjs";
+-export { default as th } from "./th.cjs";
+-export { default as tr } from "./tr.cjs";
+-export { default as ua } from "./ua.cjs";
+-export { default as uk } from "./uk.cjs";
+-export { default as ur } from "./ur.cjs";
+-export { default as vi } from "./vi.cjs";
+-export { default as zhCN } from "./zh-CN.cjs";
+-export { default as zhTW } from "./zh-TW.cjs";
+-export { default as yo } from "./yo.cjs";
+diff --git a/v4/locales/index.d.ts b/v4/locales/index.d.ts
+index 9b360f8..ecdea25 100644
+--- a/v4/locales/index.d.ts
++++ b/v4/locales/index.d.ts
+@@ -1,47 +1,2 @@
+-export { default as ar } from "./ar.js";
+-export { default as az } from "./az.js";
+-export { default as be } from "./be.js";
+-export { default as bg } from "./bg.js";
+-export { default as ca } from "./ca.js";
+-export { default as cs } from "./cs.js";
+-export { default as da } from "./da.js";
+-export { default as de } from "./de.js";
++// Patched like index.js: any other locale is a type error.
+ export { default as en } from "./en.js";
+-export { default as eo } from "./eo.js";
+-export { default as es } from "./es.js";
+-export { default as fa } from "./fa.js";
+-export { default as fi } from "./fi.js";
+-export { default as fr } from "./fr.js";
+-export { default as frCA } from "./fr-CA.js";
+-export { default as he } from "./he.js";
+-export { default as hu } from "./hu.js";
+-export { default as id } from "./id.js";
+-export { default as is } from "./is.js";
+-export { default as it } from "./it.js";
+-export { default as ja } from "./ja.js";
+-export { default as ka } from "./ka.js";
+-export { default as kh } from "./kh.js";
+-export { default as km } from "./km.js";
+-export { default as ko } from "./ko.js";
+-export { default as lt } from "./lt.js";
+-export { default as mk } from "./mk.js";
+-export { default as ms } from "./ms.js";
+-export { default as nl } from "./nl.js";
+-export { default as no } from "./no.js";
+-export { default as ota } from "./ota.js";
+-export { default as ps } from "./ps.js";
+-export { default as pl } from "./pl.js";
+-export { default as pt } from "./pt.js";
+-export { default as ru } from "./ru.js";
+-export { default as sl } from "./sl.js";
+-export { default as sv } from "./sv.js";
+-export { default as ta } from "./ta.js";
+-export { default as th } from "./th.js";
+-export { default as tr } from "./tr.js";
+-export { default as ua } from "./ua.js";
+-export { default as uk } from "./uk.js";
+-export { default as ur } from "./ur.js";
+-export { default as vi } from "./vi.js";
+-export { default as zhCN } from "./zh-CN.js";
+-export { default as zhTW } from "./zh-TW.js";
+-export { default as yo } from "./yo.js";
+diff --git a/v4/locales/index.js b/v4/locales/index.js
+index 9b360f8..12ee1df 100644
+--- a/v4/locales/index.js
++++ b/v4/locales/index.js
+@@ -1,47 +1,4 @@
+-export { default as ar } from "./ar.js";
+-export { default as az } from "./az.js";
+-export { default as be } from "./be.js";
+-export { default as bg } from "./bg.js";
+-export { default as ca } from "./ca.js";
+-export { default as cs } from "./cs.js";
+-export { default as da } from "./da.js";
+-export { default as de } from "./de.js";
++// Patched (patches/zod@4.2.1.patch): only the default locale. The app never
++// switches Zod's language, and the full set added about 26 KB gzipped to the
++// browser chat because `z.locales` re-exports it.
+ export { default as en } from "./en.js";
+-export { default as eo } from "./eo.js";
+-export { default as es } from "./es.js";
+-export { default as fa } from "./fa.js";
+-export { default as fi } from "./fi.js";
+-export { default as fr } from "./fr.js";
+-export { default as frCA } from "./fr-CA.js";
+-export { default as he } from "./he.js";
+-export { default as hu } from "./hu.js";
+-export { default as id } from "./id.js";
+-export { default as is } from "./is.js";
+-export { default as it } from "./it.js";
+-export { default as ja } from "./ja.js";
+-export { default as ka } from "./ka.js";
+-export { default as kh } from "./kh.js";
+-export { default as km } from "./km.js";
+-export { default as ko } from "./ko.js";
+-export { default as lt } from "./lt.js";
+-export { default as mk } from "./mk.js";
+-export { default as ms } from "./ms.js";
+-export { default as nl } from "./nl.js";
+-export { default as no } from "./no.js";
+-export { default as ota } from "./ota.js";
+-export { default as ps } from "./ps.js";
+-export { default as pl } from "./pl.js";
+-export { default as pt } from "./pt.js";
+-export { default as ru } from "./ru.js";
+-export { default as sl } from "./sl.js";
+-export { default as sv } from "./sv.js";
+-export { default as ta } from "./ta.js";
+-export { default as th } from "./th.js";
+-export { default as tr } from "./tr.js";
+-export { default as ua } from "./ua.js";
+-export { default as uk } from "./uk.js";
+-export { default as ur } from "./ur.js";
+-export { default as vi } from "./vi.js";
+-export { default as zhCN } from "./zh-CN.js";
+-export { default as zhTW } from "./zh-TW.js";
+-export { default as yo } from "./yo.js";
