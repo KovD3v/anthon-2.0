@@ -275,12 +275,15 @@ describe("routine feature flag", () => {
   it("keeps every started request alive past an early response", async () => {
     mocks.details.mockResolvedValue(answer({ enabled: true }));
 
-    await Promise.all([
+    const checks = [
       isRoutineFeatureEnabled(user()),
       isRoutineFeatureEnabled(user()),
-    ]);
+    ];
 
+    // Registered while the request is still running, not once it has ended.
     expect(mocks.waitUntil).toHaveBeenCalledTimes(1);
     expect(mocks.waitUntil).toHaveBeenCalledWith(expect.any(Promise));
+    await Promise.all(checks);
+    expect(mocks.waitUntil).toHaveBeenCalledTimes(1);
   });
 });

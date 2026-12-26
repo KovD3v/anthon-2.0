@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+const waitUntil = vi.hoisted(() => vi.fn());
+
 // Uses the installed posthog-node; only the network is replaced.
 vi.mock("server-only", () => ({}));
-vi.mock("@vercel/functions", () => ({ waitUntil: vi.fn() }));
+vi.mock("@vercel/functions", () => ({ waitUntil }));
 vi.mock("@/lib/logger", () => ({
   createLogger: () => ({ warn: vi.fn() }),
 }));
@@ -27,6 +29,7 @@ describe("routine feature flag with the installed PostHog client", () => {
     vi.setSystemTime(new Date("2026-12-25T10:00:00Z"));
     vi.spyOn(console, "error").mockImplementation(() => {});
     fetchMock.mockReset();
+    waitUntil.mockReset();
     vi.stubGlobal("fetch", fetchMock);
     vi.stubEnv("POSTHOG_API_KEY", "phc_test");
     vi.stubEnv("NEXT_PUBLIC_POSTHOG_HOST", "https://posthog.test");
@@ -53,10 +56,8 @@ describe("routine feature flag with the installed PostHog client", () => {
     for (const minutes of [6, 7]) {
       vi.setSystemTime(new Date(`2026-12-25T10:0${minutes}:00Z`));
       await expect(isRoutineFeatureEnabled(user)).resolves.toBe(true);
-      await vi.waitFor(() =>
-        expect(fetchMock).toHaveBeenCalledTimes(minutes - 4),
-      );
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await waitUntil.mock.lastCall?.[0];
+      expect(fetchMock).toHaveBeenCalledTimes(minutes - 4);
     }
 
     await expect(isRoutineFeatureEnabled(user)).resolves.toBe(true);
