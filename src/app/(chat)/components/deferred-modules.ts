@@ -8,7 +8,22 @@ import { deferModule } from "../lib/deferred-module";
  * the conversation it opens will need.
  */
 
-/** First, because nothing can be sent or answered without it. */
+/**
+ * First, together with the engine and what messages need to show: the
+ * conversation page itself. Without it, the first chat opened from the landing
+ * page, a new one included, downloads its code only after the server has
+ * answered, and its first message leaves that much later. Ahead of the engine
+ * instead of beside it, it would delay the messages, which wait for the
+ * markdown code. On an open conversation it is already loaded.
+ */
+deferModule(() =>
+  Promise.all([
+    import("../chat/[id]/chat-conversation-client"),
+    chatEngine.load(),
+  ]),
+);
+
+/** Nothing can be sent or answered without it. */
 export const chatEngine = deferModule(async () => {
   const [engine] = await Promise.all([
     import("../chat/[id]/chat-engine"),
