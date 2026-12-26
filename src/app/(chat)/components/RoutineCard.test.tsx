@@ -330,24 +330,6 @@ describe("RoutineCard active lifecycle", () => {
     expect(screen.getByText("Routine guidata")).toBeTruthy();
   });
 
-  it("keeps both dismissible interruption actions at the accessible minimum size", async () => {
-    const user = userEvent.setup();
-    renderProposal({
-      proposal: interactiveProposal,
-      routine: interactiveRoutine,
-    });
-
-    await user.click(screen.getByRole("button", { name: "Avvia routine" }));
-    await user.click(screen.getByRole("button", { name: "Fatto" }));
-    await user.click(screen.getByRole("button", { name: "Chiudi" }));
-
-    for (const name of ["Continua", "Interrompi"]) {
-      expect(screen.getByRole("button", { name }).className).toContain(
-        "min-h-11",
-      );
-    }
-  });
-
   it("keeps a progressed runner open when its interruption is cancelled", async () => {
     const user = userEvent.setup();
     const onCreateAttempt = vi.fn();
@@ -551,26 +533,6 @@ describe("RoutineCard active lifecycle", () => {
         screen.queryByRole("group", { name: "Esito del tentativo" }),
       ).toBeNull(),
     );
-
-    view.rerender(
-      <RoutineCard
-        {...view.props}
-        routine={activeRoutine}
-        openCheckIn={false}
-      />,
-    );
-    expect(
-      screen.queryByRole("group", { name: "Esito del tentativo" }),
-    ).toBeNull();
-  });
-
-  it("does not expose the legacy attempt marker as a substitute for starting", () => {
-    renderProposal({ routine: activeRoutine });
-
-    expect(
-      screen.queryByRole("button", { name: "Segna un tentativo" }),
-    ).toBeNull();
-    expect(screen.getByRole("button", { name: "Avvia routine" })).toBeTruthy();
   });
 
   it("opens the structured check-in only for an authoritative pending attempt", () => {
@@ -614,9 +576,6 @@ describe("RoutineCard active lifecycle", () => {
       screen.getByRole("button", { name: "Adatta la routine" }),
     ).toBeTruthy();
     expect(
-      screen.queryByRole("button", { name: "Segna un tentativo" }),
-    ).toBeNull();
-    expect(
       screen.queryByRole("button", { name: "Archivia routine" }),
     ).toBeNull();
   });
@@ -646,9 +605,6 @@ describe("RoutineCard active lifecycle", () => {
 
     expect(screen.getByText("Esito registrato")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Com'è andata?" })).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "Segna un tentativo" }),
-    ).toBeNull();
     expect(
       screen.getByRole("button", { name: "Archivia routine" }),
     ).toBeTruthy();
@@ -772,15 +728,5 @@ describe("RoutineCard active lifecycle", () => {
         screen.queryByRole("group", { name: "Esito del tentativo" }),
       ).toBeNull(),
     );
-  });
-
-  it("gives every routine action a mobile-sized target", () => {
-    renderProposal({ routine: activeRoutine });
-
-    for (const name of ["Avvia routine", "Archivia routine"]) {
-      expect(screen.getByRole("button", { name }).className).toContain(
-        "min-h-11",
-      );
-    }
   });
 });

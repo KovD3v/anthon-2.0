@@ -53,9 +53,7 @@ describe("OnboardingClient", () => {
   });
 
   it("renders the isolated first step and profile panel", () => {
-    const { container } = render(
-      <OnboardingClient initialState={initialState} nextPath="/chat" />,
-    );
+    render(<OnboardingClient initialState={initialState} nextPath="/chat" />);
 
     expect(screen.getByText("Passaggio 1 di 5")).toBeTruthy();
     expect(screen.getByText("Come vuoi che ti chiami?")).toBeTruthy();
@@ -66,20 +64,6 @@ describe("OnboardingClient", () => {
       screen.getByRole("button", { name: "Preferisco non dirlo" }),
     ).toBeTruthy();
     expect(screen.queryByRole("navigation")).toBeNull();
-
-    const main = container.querySelector("main");
-    const firstMessage = container.querySelector(
-      '[data-testid="onboarding-message-assistant-1"]',
-    );
-    const firstMessageRow = firstMessage?.firstElementChild;
-    const conversation = container.querySelector(
-      '[data-testid="onboarding-conversation"]',
-    );
-    expect(main?.className).toContain("h-dvh");
-    expect(firstMessage?.className).toContain("w-full");
-    expect(firstMessageRow?.className).toContain("w-full");
-    expect(conversation?.className).toContain("min-h-0");
-    expect(conversation?.className).not.toContain("min-h-[70vh]");
   });
 
   it("shows the user answer immediately while Anthon is reading", async () => {

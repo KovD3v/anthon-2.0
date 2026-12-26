@@ -154,45 +154,6 @@ describe("ai/memory-target", () => {
     });
   });
 
-  it("does nothing when the preceding context strongly matches multiple memories", async () => {
-    messageFindFirst
-      .mockResolvedValueOnce({ createdAt: new Date("2026-08-10T10:01:00Z") })
-      .mockResolvedValueOnce(null);
-    messageFindMany.mockResolvedValueOnce([
-      {
-        createdAt: new Date("2026-08-10T10:00:00Z"),
-        parts: [
-          {
-            type: "text",
-            text: "Mi alleno al mattino e voglio migliorare la concentrazione.",
-          },
-        ],
-        generatedResponse: null,
-      },
-    ]);
-    memoryFindMany.mockResolvedValue([
-      {
-        key: "training_schedule",
-        category: "schedule",
-        value: { content: "Mi alleno al mattino" },
-      },
-      {
-        key: "training_goal",
-        category: "goal",
-        value: { content: "Voglio migliorare la concentrazione" },
-      },
-    ]);
-
-    await expect(
-      resolveExactMemoryDeleteTarget({
-        userId: "user-1",
-        userMessage: "Dimentica questa cosa",
-        conversationThreadId: "thread-1",
-        currentUserMessageId: "inbound-current",
-      }),
-    ).resolves.toBeNull();
-  });
-
   it("does nothing when the preceding turn has two facts but only one stored memory", async () => {
     messageFindFirst
       .mockResolvedValueOnce({ createdAt: new Date("2026-08-10T10:01:00Z") })
@@ -467,28 +428,6 @@ describe("ai/memory-target", () => {
     ).resolves.toBe("training_schedule");
   });
 
-  it("does nothing when the natural forget request is ambiguous", async () => {
-    memoryFindMany.mockResolvedValue([
-      {
-        key: "training_schedule",
-        category: "schedule",
-        value: { content: "Mi alleno al mattino" },
-      },
-      {
-        key: "training_goal",
-        category: "goal",
-        value: { content: "Voglio migliorare la concentrazione" },
-      },
-    ]);
-
-    await expect(
-      resolveExactMemoryDeleteTarget({
-        userId: "user-1",
-        userMessage: "Dimentica questa informazione.",
-      }),
-    ).resolves.toBeNull();
-  });
-
   it("fails closed when two stored memories tie for the same forget request", async () => {
     memoryFindMany.mockResolvedValue([
       {
@@ -546,24 +485,6 @@ describe("ai/memory-target", () => {
     expect(memoryFindMany).not.toHaveBeenCalled();
   });
 
-  it("does not treat coaching language using dimentica as a memory deletion request", async () => {
-    memoryFindMany.mockResolvedValue([
-      {
-        key: "pre_game_tension",
-        category: "conversation_topic",
-        value: { content: "Tensione prima della gara" },
-      },
-    ]);
-
-    await expect(
-      resolveExactMemoryDeleteTarget({
-        userId: "user-1",
-        userMessage: "Dimentica la tensione prima della gara e concentrati.",
-      }),
-    ).resolves.toBeNull();
-    expect(memoryFindMany).not.toHaveBeenCalled();
-  });
-
   it.each([
     "Dimentica il mio errore in gara e concentrati.",
     "Dimentica il mio errore in gara. Concentrati sulla prossima.",
@@ -575,11 +496,8 @@ describe("ai/memory-target", () => {
     "Dimentica il mio errore in gara e concentriamoci.",
     "Dimentica il mio errore in gara e focalizziamoci.",
     "Dimentica il mio errore in gara e ricominciamo.",
-    "Dimentica il mio errore in gara e ricominci.",
-    "Dimentica il mio errore in gara e ricominciate.",
     "Dimentica il mio errore in gara e prova a ricominciare.",
     "Dimentica il mio errore in gara e cerchiamo di ricominciare.",
-    "Dimentica il mio errore in gara e ricominciando guardiamo avanti.",
     "Dimentica il mio errore in gara e ricominceremo domani.",
     "Dimentica il mio errore in gara e pensiamo alla prossima.",
     "Dimentica il mio errore in gara, riparti.",

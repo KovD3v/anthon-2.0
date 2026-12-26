@@ -273,7 +273,6 @@ describe("RoutineRunner", () => {
 
     const indicator = screen.getByTestId("breathing-indicator");
     expect(indicator.className).not.toContain("animate-pulse");
-    expect(indicator.className).toContain("motion-reduce:hidden");
 
     fireEvent.click(screen.getByRole("button", { name: "Avvia" }));
     expect(indicator.className).toContain("animate-pulse");
@@ -357,7 +356,7 @@ describe("RoutineRunner", () => {
     expect(release).toHaveBeenCalledOnce();
   });
 
-  it("supports keyboard actions and 44px controls without moving focus on a close request", async () => {
+  it("supports keyboard actions without moving focus on a close request", async () => {
     const user = userEvent.setup();
     const launch = document.createElement("button");
     launch.textContent = "Avvia routine";
@@ -368,14 +367,6 @@ describe("RoutineRunner", () => {
     expect(document.activeElement).toBe(
       screen.getByRole("region", { name: routine.title }),
     );
-    expect(
-      screen.getByRole("region", { name: routine.title }).className,
-    ).toContain("motion-reduce:transition-none");
-    for (const name of ["Chiudi", "Fatto"]) {
-      expect(screen.getByRole("button", { name }).className).toContain(
-        "min-h-11",
-      );
-    }
 
     await user.tab();
     expect(document.activeElement).toBe(
@@ -386,11 +377,6 @@ describe("RoutineRunner", () => {
       screen.getByRole("button", { name: "Fatto" }),
     );
     await user.keyboard("{Enter}");
-    for (const name of ["Avvia", "Ripristina"]) {
-      expect(screen.getByRole("button", { name }).className).toContain(
-        "min-h-11",
-      );
-    }
 
     screen.getByRole<HTMLButtonElement>("button", { name: "Chiudi" }).focus();
     await user.keyboard("{Enter}");

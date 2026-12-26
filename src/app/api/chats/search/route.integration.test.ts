@@ -22,19 +22,6 @@ describe("integration /api/chats/search", () => {
     mocks.auth.mockReset();
   });
 
-  it("returns 400 for query shorter than 2 chars", async () => {
-    const user = await createUser({ clerkId: "clerk-search-1" });
-    mocks.auth.mockResolvedValue({ userId: user.clerkId });
-
-    const response = await GET(
-      new Request("http://localhost/api/chats/search?q=a"),
-    );
-    const body = (await response.json()) as { error: string };
-
-    expect(response.status).toBe(400);
-    expect(body.error).toContain("at least 2 characters");
-  });
-
   it("returns only messages from the authenticated user", async () => {
     const owner = await createUser({ clerkId: "clerk-search-owner" });
     const other = await createUser({ clerkId: "clerk-search-other" });

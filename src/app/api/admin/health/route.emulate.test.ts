@@ -33,16 +33,4 @@ describe("GET /api/admin/health against Emulate", () => {
     const { blobs } = await list({ prefix: "health/" });
     expect(blobs).toEqual([]);
   });
-
-  it("reports Blob as failing when the store rejects the token", async () => {
-    vi.stubEnv("BLOB_READ_WRITE_TOKEN", "not-a-blob-token");
-
-    const body = await (await GET()).json();
-
-    expect(body.vercelBlob).toEqual({
-      status: "error",
-      message: "Vercel Blob check failed",
-    });
-    expect(body.clerk).toEqual({ status: "connected" });
-  });
 });

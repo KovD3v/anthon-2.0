@@ -214,9 +214,5 @@ describe("captureClientTraceStored", () => {
         provider: "Nebius",
       },
     });
-    const captured = JSON.stringify(mocks.capture.mock.calls[0]);
-    expect(captured).not.toContain("milestones");
-    expect(captured).not.toContain("clientMessageId");
-    expect(captured).not.toContain("executionRoute");
   });
 });

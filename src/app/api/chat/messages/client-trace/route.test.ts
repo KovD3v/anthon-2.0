@@ -70,6 +70,14 @@ describe("PUT /api/chat/messages/client-trace", () => {
     expect(mocks.persistClientTrace).not.toHaveBeenCalled();
   });
 
+  it("rejects a valid trace padded beyond the size limit", async () => {
+    const response = await PUT(
+      request(JSON.stringify(validBody) + " ".repeat(MAX_TRACE_BYTES)),
+    );
+    expect(response.status).toBe(400);
+    expect(mocks.persistClientTrace).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["malformed JSON", "{"],
     ["unknown top-level key", { ...validBody, assistantMessageId: "nope" }],
@@ -96,13 +104,6 @@ describe("PUT /api/chat/messages/client-trace", () => {
     );
     expect(response.status).toBe(400);
     expect(mocks.persistClientTrace).not.toHaveBeenCalled();
-  });
-
-  it("rejects an oversized UTF-8 body", async () => {
-    const response = await PUT(
-      request(`{"padding":"${"è".repeat(MAX_TRACE_BYTES)}"}`),
-    );
-    expect(response.status).toBe(400);
   });
 
   it("uses the internal owner id and returns 204 for stored or unchanged", async () => {

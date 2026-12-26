@@ -664,12 +664,6 @@ describe("ai/memory-approval", () => {
       current: currentMessage,
       previous: { ...sourceMessage, id: "unrelated-inbound" },
     },
-    {
-      name: "a repeated resolution",
-      approval: null,
-      current: currentMessage,
-      previous: sourceMessage,
-    },
   ])("treats $name as stale without writing memory", async (testCase) => {
     mocks.memoryApprovalFindFirst.mockResolvedValueOnce(testCase.approval);
     mocks.messageFindFirst.mockResolvedValueOnce(testCase.current);

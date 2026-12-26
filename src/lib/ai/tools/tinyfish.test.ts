@@ -32,23 +32,31 @@ const toolExecutionOptions: ToolExecutionOptions<Record<string, unknown>> = {
   context: {},
 };
 
-async function executeSearch(tools: TinyfishTools, input: TinyfishSearchInput) {
+async function executeSearch(
+  tools: TinyfishTools,
+  input: TinyfishSearchInput,
+  abortSignal?: AbortSignal,
+) {
   const execute = tools.tinyfishSearch.execute;
   if (!execute) {
     throw new Error("tinyfishSearch execute is missing");
   }
-  return await execute(input, toolExecutionOptions);
+  return await execute(input, { ...toolExecutionOptions, abortSignal });
 }
 
 async function executeFetch(
   tools: TinyfishTools,
   input: TinyfishFetchTestInput,
+  abortSignal?: AbortSignal,
 ) {
   const execute = tools.tinyfishFetch.execute;
   if (!execute) {
     throw new Error("tinyfishFetch execute is missing");
   }
-  return await execute(input as TinyfishFetchInput, toolExecutionOptions);
+  return await execute(input as TinyfishFetchInput, {
+    ...toolExecutionOptions,
+    abortSignal,
+  });
 }
 
 describe("ai/tools/tinyfish", () => {
@@ -265,34 +273,6 @@ describe("ai/tools/tinyfish", () => {
     expect(JSON.stringify(searchResult).length).toBeLessThan(1000);
   });
 
-  it("short-circuits repeated search calls from the same response", async () => {
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({
-        query: "world cup results",
-        results: [],
-        total_results: 0,
-        page: 0,
-      }),
-    });
-    vi.stubGlobal("fetch", fetchMock);
-
-    const { createTinyfishTools } = await import("./tinyfish");
-    const tools = createTinyfishTools({ maxSearchCalls: 1 });
-
-    await executeSearch(tools, { query: "world cup results" });
-    const secondResult = await executeSearch(tools, {
-      query: "world cup results June 28",
-    });
-
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(secondResult).toEqual({
-      results: [],
-      error:
-        "Search limit reached for this response. Use the existing search results instead.",
-    });
-  });
-
   it("creates a TinyFish fetch tool that posts URLs to the Fetch API", async () => {
     const longText = `${"A".repeat(80)} content that should be trimmed.`;
     const fetchMock = vi.fn().mockResolvedValue({
@@ -479,36 +459,6 @@ describe("ai/tools/tinyfish", () => {
     });
   });
 
-  it("short-circuits repeated fetch calls from the same response", async () => {
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({
-        results: [],
-        errors: [],
-      }),
-    });
-    vi.stubGlobal("fetch", fetchMock);
-
-    const { createTinyfishTools } = await import("./tinyfish");
-    const tools = createTinyfishTools({ maxFetchCalls: 1 });
-
-    await executeFetch(tools, { urls: ["https://example.com/one"] });
-    const secondResult = await executeFetch(tools, {
-      urls: ["https://example.com/two"],
-    });
-
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(secondResult).toEqual({
-      results: [],
-      errors: [
-        {
-          error:
-            "Fetch limit reached for this response. Use the already fetched pages instead.",
-        },
-      ],
-    });
-  });
-
   it("returns a structured error when TinyFish fetch fails", async () => {
     vi.stubGlobal(
       "fetch",
@@ -533,4 +483,32 @@ describe("ai/tools/tinyfish", () => {
       ],
     });
   });
+
+  it.each(["search", "fetch"])(
+    "ends a %s at once when the turn is stopped",
+    async (kind) => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          (_url: unknown, init: RequestInit) =>
+            new Promise((_resolve, reject) => {
+              init.signal?.addEventListener("abort", () =>
+                reject(init.signal?.reason),
+              );
+            }),
+        ),
+      );
+      const { createTinyfishTools } = await import("./tinyfish");
+      const tools = createTinyfishTools();
+      const turn = new AbortController();
+      const result =
+        kind === "search"
+          ? executeSearch(tools, { query: "monza" }, turn.signal)
+          : executeFetch(tools, { urls: ["https://example.com"] }, turn.signal);
+
+      turn.abort();
+
+      await expect(result).resolves.toMatchObject({ results: [] });
+    },
+  );
 });

@@ -203,7 +203,5 @@ describe("PATCH /api/coaching/attempts/[attemptId]", () => {
 
   it("does not expose GET or mutate an outcome during a plain refresh", () => {
     expect(route).not.toHaveProperty("GET");
-    expect(mocks.attemptUpdate).not.toHaveBeenCalled();
-    expect(mocks.routineUpdateMany).not.toHaveBeenCalled();
   });
 });

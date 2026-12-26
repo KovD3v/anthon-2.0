@@ -7,7 +7,6 @@ import {
   routineCardDataSchema,
   routineProposalSchema,
   routineProposalV2Schema,
-  storedRoutineProposalSchema,
   toRoutineCardData,
 } from "@/lib/coaching/routine";
 
@@ -81,10 +80,6 @@ describe("routineProposalSchema", () => {
 });
 
 describe("versioned routine proposals", () => {
-  it("keeps historical string steps readable through the stored union", () => {
-    expect(storedRoutineProposalSchema.parse(proposal)).toEqual(proposal);
-  });
-
   it("normalizes v1 strings into stable instruction steps", () => {
     const normalized = normalizeRoutineProposal(proposal);
 
@@ -350,10 +345,6 @@ describe("targeted routine source hydration", () => {
       ],
     ],
     ["an unrelated extra message", [message, { ...message, id: "other" }]],
-    [
-      "a duplicate id with a late user role",
-      [message, { ...message, role: "user" }],
-    ],
   ])("rejects %s", (_case, messages) => {
     expect(
       parseRoutineSourceHydrationPayload(

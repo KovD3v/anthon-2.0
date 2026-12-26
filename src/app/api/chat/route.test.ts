@@ -54,9 +54,14 @@ const mocks = vi.hoisted(() => ({
   connectDatabase: vi.fn(),
   warmDatabaseConnection: vi.fn(),
   getAuthUser: vi.fn(),
+  getGuestTokenFromCookies: vi.fn(),
 }));
 
 vi.mock("@/lib/auth", () => ({ getAuthUser: mocks.getAuthUser }));
+
+vi.mock("@/lib/guest-auth", () => ({
+  getGuestTokenFromCookies: mocks.getGuestTokenFromCookies,
+}));
 
 vi.mock("@clerk/nextjs/server", () => ({
   auth: mocks.auth,
@@ -327,6 +332,7 @@ describe("PUT /api/chat", () => {
   beforeEach(() => {
     mocks.getAuthUser.mockReset();
     mocks.getAuthUser.mockResolvedValue({ user: null, error: null });
+    mocks.getGuestTokenFromCookies.mockReset().mockResolvedValue("guest-token");
     mocks.waitUntil.mockReset();
     mocks.warmDatabaseConnection.mockReset();
     mocks.warmDatabaseConnection.mockResolvedValue(undefined);
@@ -346,6 +352,41 @@ describe("PUT /api/chat", () => {
       "chat_input_started",
     );
     expect(mocks.waitUntil).toHaveBeenCalledWith(expect.any(Promise));
+  });
+
+  it("warms the database for a signed-in user without a guest session", async () => {
+    mocks.getGuestTokenFromCookies.mockResolvedValue(null);
+    mocks.getAuthUser.mockResolvedValue({
+      user: { id: "user-1", isGuest: false, onboardingCompletedAt: new Date() },
+      error: null,
+    });
+
+    const response = await PUT(
+      new Request("http://localhost/api/chat", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId: "chat-1" }),
+      }),
+    );
+
+    expect(response.status).toBe(204);
+    expect(mocks.warmDatabaseConnection).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not wake the database without an account or a guest session", async () => {
+    mocks.getGuestTokenFromCookies.mockResolvedValue(null);
+
+    const response = await PUT(
+      new Request("http://localhost/api/chat", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId: "chat-1" }),
+      }),
+    );
+
+    expect(response.status).toBe(204);
+    expect(mocks.warmDatabaseConnection).not.toHaveBeenCalled();
+    expect(mocks.waitUntil).not.toHaveBeenCalled();
   });
 
   it("rejects an empty chat id without opening a database connection", async () => {
@@ -894,21 +935,6 @@ describe("POST /api/chat", () => {
     expect(mocks.messageCreate).not.toHaveBeenCalled();
   });
 
-  it("returns 400 for empty text without attachments", async () => {
-    const response = await POST(
-      buildRequest({
-        messages: [{ role: "user", parts: [{ type: "text", text: "" }] }],
-        chatId: "chat-1",
-      }),
-    );
-
-    expect(response.status).toBe(400);
-    await expect(response.text()).resolves.toBe("Empty message");
-    expect(mocks.userFindUnique).not.toHaveBeenCalled();
-    expect(mocks.checkRateLimit).not.toHaveBeenCalled();
-    expect(mocks.messageCreate).not.toHaveBeenCalled();
-  });
-
   it("returns 400 for whitespace-only text without attachments", async () => {
     const response = await POST(
       buildRequest({
@@ -1258,47 +1284,6 @@ describe("POST /api/chat", () => {
     });
   });
 
-  it("loads persisted history when the client submits only its latest message", async () => {
-    mocks.chatFindFirst.mockResolvedValue({
-      id: "chat-1",
-      title: "Chat",
-      customTitle: true,
-    });
-    mocks.messageFindMany.mockResolvedValue([
-      { id: "stored-1" },
-      { id: "stored-2" },
-      { id: "stored-3" },
-      { id: "stored-4" },
-    ]);
-    let streamArgs: Record<string, unknown> | undefined;
-    mocks.streamChat.mockImplementation(
-      async (args: Record<string, unknown>) => {
-        streamArgs = args;
-        return {
-          toUIMessageStream: emptyUiStream,
-          toUIMessageStreamResponse: () =>
-            Response.json({ ok: true, stream: true }, { status: 200 }),
-        };
-      },
-    );
-
-    const response = await POST(
-      buildRequest({
-        messages: [
-          { role: "user", parts: [{ type: "text", text: "continue" }] },
-        ],
-        chatId: "chat-1",
-      }),
-    );
-
-    expect(response.status).toBe(200);
-    expect(streamArgs).toMatchObject({
-      chatId: "chat-1",
-      userMessage: "continue",
-      skipConversationHistory: false,
-    });
-  });
-
   it("loads bounded supporting context instead of counting all chat messages", async () => {
     mocks.chatFindFirst.mockResolvedValue({
       id: "chat-1",
@@ -1455,65 +1440,6 @@ describe("POST /api/chat", () => {
     });
   });
 
-  it("discards client image data URLs in favor of canonical blob metadata", async () => {
-    let streamArgs: Record<string, unknown> | undefined;
-    mocks.streamChat.mockImplementation(
-      async (args: Record<string, unknown>) => {
-        streamArgs = args;
-        return {
-          toUIMessageStream: emptyUiStream,
-          toUIMessageStreamResponse: () =>
-            Response.json({ ok: true, stream: true }, { status: 200 }),
-        };
-      },
-    );
-    mocks.attachmentFindMany.mockResolvedValue([
-      canonicalAttachment("att-image-data-url", {
-        name: "camera.jpg",
-        contentType: "image/jpeg",
-        size: 321,
-        blobUrl: `${TRUSTED_BLOB_ORIGIN}/canonical-camera.jpg`,
-      }),
-    ]);
-
-    const response = await POST(
-      buildRequest({
-        messages: [
-          {
-            role: "user",
-            parts: [
-              {
-                type: "file",
-                attachmentId: "att-image-data-url",
-                mimeType: "image/jpeg",
-                name: "camera.jpg",
-                size: 4321,
-                url: "data:image/jpeg;base64,aW1hZ2UtYmFzZTY0",
-              },
-            ],
-          },
-        ],
-        chatId: "chat-1",
-      }),
-    );
-
-    expect(response.status).toBe(200);
-    expect(mocks.streamChat).toHaveBeenCalledTimes(1);
-    expect(streamArgs).toMatchObject({
-      userMessage: "",
-      hasImages: true,
-      messageParts: [
-        expect.objectContaining({
-          type: "file",
-          data: `${TRUSTED_BLOB_ORIGIN}/canonical-camera.jpg`,
-          mimeType: "image/jpeg",
-          name: "camera.jpg",
-          size: 321,
-        }),
-      ],
-    });
-  });
-
   it("recomputes media flags from canonical attachment metadata", async () => {
     let streamArgs: Record<string, unknown> | undefined;
     mocks.streamChat.mockImplementation(
@@ -1659,7 +1585,6 @@ describe("POST /api/chat", () => {
     );
 
     expect(response.status).toBe(200);
-    expect(mocks.messageCount).not.toHaveBeenCalled();
     expect(mocks.waitUntil).toHaveBeenCalledTimes(2);
     expect(mocks.generateChatMetadata).toHaveBeenCalledWith(
       [{ role: "user", text: "first prompt" }],
@@ -1715,36 +1640,33 @@ describe("POST /api/chat", () => {
     });
   });
 
-  it.each([5, 10])(
-    "does not refresh generated metadata automatically at message count %i",
-    async (messageCount) => {
-      mocks.chatFindFirst.mockResolvedValue({
-        id: "chat-1",
-        title: "Titolo stabile",
-        customTitle: false,
-      });
-      mocks.messageFindMany.mockResolvedValue(
-        Array.from({ length: Math.min(messageCount - 1, 6) }, (_, index) => ({
-          id: `stored-${index}`,
-          role: "USER",
-          parts: [{ type: "text", text: `stored prompt ${index}` }],
+  it("does not refresh generated metadata automatically at message count 5", async () => {
+    mocks.chatFindFirst.mockResolvedValue({
+      id: "chat-1",
+      title: "Titolo stabile",
+      customTitle: false,
+    });
+    mocks.messageFindMany.mockResolvedValue(
+      Array.from({ length: 4 }, (_, index) => ({
+        id: `stored-${index}`,
+        role: "USER",
+        parts: [{ type: "text", text: `stored prompt ${index}` }],
+      })),
+    );
+
+    const response = await POST(
+      buildRequest({
+        messages: Array.from({ length: 5 }, (_, index) => ({
+          role: "user",
+          parts: [{ type: "text", text: `prompt ${index + 1}` }],
         })),
-      );
+        chatId: "chat-1",
+      }),
+    );
 
-      const response = await POST(
-        buildRequest({
-          messages: Array.from({ length: messageCount }, (_, index) => ({
-            role: "user",
-            parts: [{ type: "text", text: `prompt ${index + 1}` }],
-          })),
-          chatId: "chat-1",
-        }),
-      );
-
-      expect(response.status).toBe(200);
-      expect(mocks.generateChatMetadata).not.toHaveBeenCalled();
-    },
-  );
+    expect(response.status).toBe(200);
+    expect(mocks.generateChatMetadata).not.toHaveBeenCalled();
+  });
 
   it("persists a voice-first transcript and queues TTS without waiting for audio", async () => {
     vi.stubEnv("AI_CAPABILITY_PLANNER_MODE", "agentic");

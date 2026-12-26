@@ -4,7 +4,7 @@ import {
   getStripeTestDatabaseUrl,
   isStripeTestBilling,
 } from "@/lib/billing/config";
-import { createDatabasePool, warmDatabasePool } from "@/lib/db-pool";
+import { createDatabasePool, createDatabasePoolWarmer } from "@/lib/db-pool";
 import { LatencyLogger } from "@/lib/latency-logger";
 import { createLogger } from "@/lib/logger";
 import { softDeleteExtension } from "./prisma-extensions";
@@ -51,11 +51,12 @@ const database = globalForDatabase.database ?? createDatabase();
 globalForDatabase.database = database;
 
 export const prisma = database.prisma;
+const warmPool = createDatabasePoolWarmer(database.pool);
 
 export function connectDatabase() {
   globalForDatabase.databaseConnection ??= (async () => {
     await prisma.$connect();
-    await warmDatabasePool(database.pool);
+    await warmPool();
   })().catch((error) => {
     globalForDatabase.databaseConnection = undefined;
     throw error;
@@ -65,7 +66,11 @@ export function connectDatabase() {
 
 export async function warmDatabaseConnection(reason: string) {
   try {
-    await LatencyLogger.measure("DB: Warm connection", connectDatabase);
+    // connectDatabase runs once per process; warmPool reopens the connections
+    // that the pool closed while the person was away.
+    await LatencyLogger.measure("DB: Warm connection", () =>
+      Promise.all([connectDatabase(), warmPool()]),
+    );
   } catch (error) {
     dbLogger.warn("db.warm_connection_failed", "Database warm-up failed", {
       error,

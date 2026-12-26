@@ -177,10 +177,35 @@ import {
   safeErrorSummary,
 } from "@/lib/channels/telegram/utils";
 import * as openRouterTranscription from "@/lib/channels/transcription/openrouter";
-import { transcribeAudioWithOpenRouter } from "@/lib/channels/transcription/openrouter";
 import { GET, POST } from "./route";
 
 const originalEnv = { ...process.env };
+
+const CHAT_ACTION_URL = "https://api.telegram.org/botbot-token/sendChatAction";
+
+/**
+ * Routes `sendChatAction` to its own mock so tests about the answer keep
+ * counting only answer calls. Returns the chat-action mock.
+ */
+type FetchLike = (
+  input: Parameters<typeof fetch>[0],
+  init?: RequestInit,
+) => unknown;
+
+function stubTelegramFetch(
+  fetchMock: FetchLike,
+  chatAction: FetchLike = vi.fn(async () => new Response('{"ok":true}')),
+) {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((input: Parameters<typeof fetch>[0], init?: RequestInit) =>
+      String(input).endsWith("/sendChatAction")
+        ? chatAction(input, init)
+        : fetchMock(input, init),
+    ),
+  );
+  return chatAction;
+}
 
 function offRoutingFixture() {
   const turnDecision = freezeTurnDecision({
@@ -507,7 +532,6 @@ describe("/api/webhooks/telegram", () => {
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ ok: true });
-    expect(mocks.waitUntil).not.toHaveBeenCalled();
   });
 
   it("POST enqueues async handler by default", async () => {
@@ -791,7 +815,7 @@ describe("/api/webhooks/telegram", () => {
     );
 
     const fetchMock = vi.fn().mockResolvedValue(new Response("{}"));
-    vi.stubGlobal("fetch", fetchMock);
+    stubTelegramFetch(fetchMock);
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const response = await POST(
@@ -848,7 +872,7 @@ describe("/api/webhooks/telegram", () => {
     );
 
     const fetchMock = vi.fn().mockResolvedValue(new Response("{}"));
-    vi.stubGlobal("fetch", fetchMock);
+    stubTelegramFetch(fetchMock);
 
     const [first, second] = await Promise.all(
       [0, 1].map(() =>
@@ -886,7 +910,7 @@ describe("/api/webhooks/telegram", () => {
       .fn()
       .mockResolvedValueOnce(new Response("unavailable", { status: 503 }))
       .mockResolvedValueOnce(new Response("{}"));
-    vi.stubGlobal("fetch", fetchMock);
+    stubTelegramFetch(fetchMock);
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const response = await POST(
@@ -979,7 +1003,7 @@ describe("/api/webhooks/telegram", () => {
         return firstFetch;
       })
       .mockResolvedValueOnce(new Response("{}"));
-    vi.stubGlobal("fetch", fetchMock);
+    stubTelegramFetch(fetchMock);
 
     const staleWorker = POST(
       new Request("http://localhost/api/webhooks/telegram", {
@@ -1073,7 +1097,7 @@ describe("/api/webhooks/telegram", () => {
         return firstFetch;
       })
       .mockResolvedValueOnce(new Response("{}"));
-    vi.stubGlobal("fetch", fetchMock);
+    stubTelegramFetch(fetchMock);
 
     const staleWorker = POST(
       new Request("http://localhost/api/webhooks/telegram", {
@@ -1337,9 +1361,6 @@ describe("/api/webhooks/telegram", () => {
     );
     expect(mocks.incrementUsage).toHaveBeenCalledTimes(1);
     expect(mocks.extractAndSaveMemories).not.toHaveBeenCalled();
-    const metricsData =
-      mocks.prismaMessageMetricsCreate.mock.calls.at(-1)?.[0]?.data;
-    expect(metricsData).not.toHaveProperty("executionRoute");
   });
 
   it("sync photo without caption uses default media prompt and marks images for AI", async () => {
@@ -1355,7 +1376,7 @@ describe("/api/webhooks/telegram", () => {
       .fn()
       .mockReturnValueOnce(media.promise)
       .mockResolvedValueOnce(new Response("photo-data"));
-    vi.stubGlobal("fetch", fetchMock);
+    stubTelegramFetch(fetchMock);
 
     mocks.prismaMessageFindFirst.mockResolvedValue(null);
     mocks.prismaChannelIdentityFindUnique.mockResolvedValue({
@@ -1453,7 +1474,7 @@ describe("/api/webhooks/telegram", () => {
     process.env.TELEGRAM_BOT_TOKEN = "bot-token";
 
     const fetchMock = vi.fn().mockResolvedValue(new Response("{}"));
-    vi.stubGlobal("fetch", fetchMock);
+    stubTelegramFetch(fetchMock);
 
     mocks.prismaMessageFindFirst.mockResolvedValue(null);
     mocks.prismaChannelIdentityFindUnique.mockResolvedValue({
@@ -1548,7 +1569,7 @@ describe("/api/webhooks/telegram", () => {
       .fn()
       .mockResolvedValueOnce(new Response("voice-send-failed", { status: 500 }))
       .mockResolvedValueOnce(new Response("{}"));
-    vi.stubGlobal("fetch", fetchMock);
+    stubTelegramFetch(fetchMock);
 
     mocks.prismaMessageFindFirst.mockResolvedValue(null);
     mocks.prismaChannelIdentityFindUnique.mockResolvedValue({
@@ -1669,7 +1690,7 @@ describe("/api/webhooks/telegram", () => {
     process.env.TELEGRAM_BOT_TOKEN = "bot-token";
 
     const fetchMock = vi.fn().mockResolvedValueOnce(new Response("{}"));
-    vi.stubGlobal("fetch", fetchMock);
+    stubTelegramFetch(fetchMock);
 
     mocks.prismaMessageFindFirst.mockResolvedValue(null);
     mocks.prismaChannelIdentityFindUnique.mockResolvedValue({
@@ -1760,7 +1781,7 @@ describe("/api/webhooks/telegram", () => {
       .fn()
       .mockResolvedValueOnce(new Response("download-failed", { status: 500 }))
       .mockResolvedValueOnce(new Response("{}"));
-    vi.stubGlobal("fetch", fetchMock);
+    stubTelegramFetch(fetchMock);
 
     mocks.prismaMessageFindFirst.mockResolvedValue(null);
     mocks.prismaChannelIdentityFindUnique.mockResolvedValue({
@@ -1839,7 +1860,7 @@ describe("/api/webhooks/telegram", () => {
       )
       .mockResolvedValueOnce(new Response("audio-data"))
       .mockResolvedValueOnce(new Response("{}"));
-    vi.stubGlobal("fetch", fetchMock);
+    stubTelegramFetch(fetchMock);
 
     mocks.prismaMessageFindFirst.mockResolvedValue(null);
     mocks.prismaChannelIdentityFindUnique.mockResolvedValue({
@@ -1896,7 +1917,7 @@ describe("/api/webhooks/telegram", () => {
       .fn()
       .mockResolvedValueOnce(new Response("download-failed", { status: 500 }))
       .mockResolvedValueOnce(new Response("{}"));
-    vi.stubGlobal("fetch", fetchMock);
+    stubTelegramFetch(fetchMock);
 
     mocks.prismaMessageFindFirst.mockResolvedValue(null);
     mocks.prismaChannelIdentityFindUnique.mockResolvedValue({
@@ -1962,7 +1983,7 @@ describe("/api/webhooks/telegram", () => {
       .fn()
       .mockResolvedValueOnce(new Response("download-failed", { status: 500 }))
       .mockResolvedValueOnce(new Response("{}"));
-    vi.stubGlobal("fetch", fetchMock);
+    stubTelegramFetch(fetchMock);
 
     mocks.prismaMessageFindFirst.mockResolvedValue(null);
     mocks.prismaChannelIdentityFindUnique.mockResolvedValue({
@@ -2027,7 +2048,7 @@ describe("/api/webhooks/telegram", () => {
     process.env.TELEGRAM_BOT_TOKEN = "bot-token";
 
     const fetchMock = vi.fn().mockResolvedValueOnce(new Response("{}"));
-    vi.stubGlobal("fetch", fetchMock);
+    stubTelegramFetch(fetchMock);
 
     mocks.prismaMessageFindFirst.mockResolvedValue(null);
     mocks.prismaChannelIdentityFindUnique.mockResolvedValue({
@@ -2142,6 +2163,246 @@ describe("/api/webhooks/telegram", () => {
     );
   });
 
+  describe("chat action while the answer is prepared", () => {
+    const metrics = {
+      model: "test-model",
+      inputTokens: 10,
+      outputTokens: 20,
+      reasoningTokens: 0,
+      reasoningContent: null,
+      toolCalls: [],
+      ragUsed: false,
+      ragChunksCount: 0,
+      costUsd: 0.001,
+      generationTimeMs: 42,
+      reasoningTimeMs: 0,
+    };
+
+    function arrangeAcceptedText({
+      streamChat,
+    }: {
+      streamChat?: () => void | Promise<void>;
+    } = {}) {
+      process.env.TELEGRAM_SYNC_WEBHOOK = "true";
+      process.env.OPENROUTER_API_KEY = "sk-test";
+      process.env.TELEGRAM_BOT_TOKEN = "bot-token";
+      mocks.prismaMessageFindFirst.mockResolvedValue(null);
+      mocks.prismaChannelIdentityFindUnique.mockResolvedValue({
+        id: "ci_1",
+        userId: "user_1",
+        user: {
+          id: "user_1",
+          role: "USER",
+          isGuest: false,
+          subscription: { status: "ACTIVE", planId: "my-basic-plan" },
+        },
+      });
+      mocks.checkRateLimit.mockResolvedValue({
+        allowed: true,
+        effectiveEntitlements: { modelTier: "STANDARD" },
+      });
+      mocks.prismaMessageCreate
+        .mockResolvedValueOnce({ id: "msg_in_1" })
+        .mockResolvedValueOnce({ id: "msg_out_1" });
+      mocks.incrementUsage.mockResolvedValue(undefined);
+      mocks.extractAndSaveMemories.mockResolvedValue(undefined);
+      mocks.isElevenLabsConfigured.mockReturnValue(false);
+      mocks.streamChat.mockImplementation(async ({ onFinish }) => {
+        await streamChat?.();
+        const { turnDecision } = offRoutingFixture();
+        const decision = {
+          turnDecision,
+          capabilityDecision: turnDecision.capabilities,
+          capabilityPlannerMode: "agentic",
+        };
+        await onFinish?.({ text: "risposta", metrics, ...decision });
+        return {
+          ...decision,
+          textStream: (async function* () {
+            yield "risposta";
+          })(),
+        };
+      });
+    }
+
+    const post = () =>
+      POST(
+        new Request("http://localhost/api/webhooks/telegram", {
+          method: "POST",
+          body: JSON.stringify(buildTextUpdate("come miglioro?")),
+          headers: { "x-telegram-bot-api-secret-token": "tg-secret" },
+        }),
+      );
+
+    const sentAnswer = (fetchMock: ReturnType<typeof vi.fn>) =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "https://api.telegram.org/botbot-token/sendMessage",
+        expect.objectContaining({ body: expect.stringContaining("risposta") }),
+      );
+
+    it("shows typing before the model runs and aborts it before the answer", async () => {
+      const fetchMock = vi.fn(async () => new Response("{}"));
+      const signals: AbortSignal[] = [];
+      // The chat action is still pending when the answer is sent.
+      const chatAction = stubTelegramFetch(
+        fetchMock,
+        vi.fn((_input: unknown, init?: RequestInit) => {
+          if (init?.signal) signals.push(init.signal);
+          return new Promise<Response>(() => {});
+        }),
+      );
+      arrangeAcceptedText({
+        streamChat: () => {
+          expect(chatAction).toHaveBeenCalledTimes(1);
+          expect(fetchMock).not.toHaveBeenCalled();
+        },
+      });
+
+      const response = await post();
+
+      expect(response.status).toBe(200);
+      expect(mocks.streamChat).toHaveBeenCalledTimes(1);
+      expect(chatAction).toHaveBeenCalledWith(
+        CHAT_ACTION_URL,
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({ chat_id: 100, action: "typing" }),
+        }),
+      );
+      sentAnswer(fetchMock);
+      expect(signals).toHaveLength(1);
+      expect(signals[0]?.aborted).toBe(true);
+    });
+
+    it.each([
+      ["hangs", () => new Promise<Response>(() => {})],
+      ["returns 400", async () => new Response("{}", { status: 400 })],
+      ["returns 429", async () => new Response("{}", { status: 429 })],
+      [
+        "throws",
+        async () => {
+          throw new Error("network down");
+        },
+      ],
+    ])(
+      "still sends the answer when the chat action %s",
+      async (_label, impl) => {
+        const fetchMock = vi.fn(async () => new Response("{}"));
+        const chatAction = stubTelegramFetch(fetchMock, vi.fn(impl));
+        arrangeAcceptedText();
+
+        const response = await post();
+
+        expect(response.status).toBe(200);
+        expect(chatAction).toHaveBeenCalledTimes(1);
+        sentAnswer(fetchMock);
+        expect(mocks.prismaMessageUpdateMany).toHaveBeenCalledWith(
+          expect.objectContaining({
+            data: expect.objectContaining({
+              externalInboundStatus: "COMPLETED",
+            }),
+          }),
+        );
+      },
+    );
+
+    it("stops the chat action when the model fails", async () => {
+      const fetchMock = vi.fn(async () => new Response("{}"));
+      const signals: AbortSignal[] = [];
+      stubTelegramFetch(
+        fetchMock,
+        vi.fn(async (_input: unknown, init?: RequestInit) => {
+          if (init?.signal) signals.push(init.signal);
+          return new Promise<Response>(() => {});
+        }),
+      );
+      arrangeAcceptedText({
+        streamChat: () => {
+          throw new Error("model down");
+        },
+      });
+
+      await post();
+
+      expect(fetchMock).toHaveBeenCalledWith(
+        "https://api.telegram.org/botbot-token/sendMessage",
+        expect.objectContaining({
+          body: expect.stringContaining("Errore temporaneo"),
+        }),
+      );
+      expect(signals).toHaveLength(1);
+      expect(signals[0]?.aborted).toBe(true);
+    });
+
+    it("switches to record_voice once a voice answer is decided", async () => {
+      const fetchMock = vi.fn(async () => new Response("{}"));
+      const chatAction = stubTelegramFetch(fetchMock);
+      arrangeAcceptedText();
+      mocks.isElevenLabsConfigured.mockReturnValue(true);
+      mocks.getVoicePlanConfig.mockReturnValue({ enabled: true });
+      mocks.getSystemLoad.mockReturnValue(Promise.resolve(0.1));
+      mocks.shouldGenerateVoice.mockResolvedValue({
+        shouldGenerateVoice: true,
+        category: "VOICE_STRONG",
+        capacityState: "GREEN",
+        reasonCode: "STRONG_MOMENT",
+        explicitVoiceRequest: false,
+      });
+      mocks.generateVoice.mockImplementation(async () => {
+        expect(chatAction).toHaveBeenLastCalledWith(
+          CHAT_ACTION_URL,
+          expect.objectContaining({
+            body: JSON.stringify({ chat_id: 100, action: "record_voice" }),
+          }),
+        );
+        return {
+          audioBuffer: Buffer.from("audio"),
+          characterCount: 8,
+          costUsd: 0.0001,
+        };
+      });
+      mocks.trackVoiceUsage.mockResolvedValue(undefined);
+
+      await post();
+
+      expect(mocks.generateVoice).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledWith(
+        "https://api.telegram.org/botbot-token/sendVoice",
+        expect.objectContaining({ method: "POST" }),
+      );
+    });
+
+    it("sends no chat action for a duplicate or a rate-limited message", async () => {
+      process.env.TELEGRAM_SYNC_WEBHOOK = "true";
+      process.env.OPENROUTER_API_KEY = "sk-test";
+      process.env.TELEGRAM_BOT_TOKEN = "bot-token";
+      const fetchMock = vi.fn(async () => new Response("{}"));
+      const chatAction = stubTelegramFetch(fetchMock);
+      mocks.prismaChannelIdentityFindUnique.mockResolvedValue({
+        id: "ci_1",
+        userId: "user_1",
+        user: { id: "user_1", role: "USER", isGuest: true, subscription: null },
+      });
+
+      mocks.prismaMessageFindFirst.mockResolvedValue({
+        id: "msg_done",
+        externalInboundStatus: "COMPLETED",
+      });
+      await post();
+
+      mocks.prismaMessageFindFirst.mockResolvedValue(null);
+      mocks.checkRateLimit.mockResolvedValue({
+        allowed: false,
+        upgradeInfo: null,
+      });
+      mocks.prismaMessageCreate.mockResolvedValue({ id: "msg_limited" });
+      await post();
+
+      expect(mocks.streamChat).not.toHaveBeenCalled();
+      expect(chatAction).not.toHaveBeenCalled();
+    });
+  });
+
   it("helper utils normalize errors and command/url detection", () => {
     delete process.env.NEXT_PUBLIC_APP_URL;
     delete process.env.VERCEL_URL;
@@ -2180,7 +2441,7 @@ describe("/api/webhooks/telegram", () => {
       .mockResolvedValueOnce(
         new Response(JSON.stringify({ ok: true, result: {} })),
       );
-    vi.stubGlobal("fetch", fetchMock);
+    stubTelegramFetch(fetchMock);
 
     await expect(getTelegramFilePath("file_2")).resolves.toBeNull();
     await expect(getTelegramFilePath("file_3")).resolves.toBeNull();
@@ -2202,7 +2463,7 @@ describe("/api/webhooks/telegram", () => {
         ),
       )
       .mockResolvedValueOnce(new Response("audio-data"));
-    vi.stubGlobal("fetch", fetchMock);
+    stubTelegramFetch(fetchMock);
 
     const result = await downloadTelegramAudio(
       {
@@ -2217,67 +2478,5 @@ describe("/api/webhooks/telegram", () => {
       base64: Buffer.from("audio-data").toString("base64"),
       mimeType: "audio/ogg",
     });
-  });
-
-  it("transcribeWithOpenRouterResponses handles provider fallback and success", async () => {
-    delete process.env.OPENROUTER_API_KEY;
-    await expect(
-      transcribeAudioWithOpenRouter({
-        base64: "YQ==",
-        mimeType: "audio/ogg",
-      }),
-    ).rejects.toThrow("OPENROUTER_API_KEY not configured");
-
-    process.env.OPENROUTER_API_KEY = "sk-or-test";
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(new Response("bad", { status: 500 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ choices: [] })))
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            text: " trascrizione ok ",
-            usage: {
-              input_tokens: 12,
-              output_tokens: 3,
-              cost: 0.0004,
-              seconds: 4.2,
-              total_tokens: 15,
-            },
-          }),
-        ),
-      );
-    vi.stubGlobal("fetch", fetchMock);
-
-    await expect(
-      transcribeAudioWithOpenRouter({
-        base64: "YQ==",
-        mimeType: "audio/ogg",
-      }),
-    ).rejects.toThrow("OpenRouter returned no text output");
-    await expect(
-      transcribeAudioWithOpenRouter({
-        base64: "YQ==",
-        mimeType: "audio/ogg",
-        userId: "user-1",
-      }),
-    ).resolves.toBe("trascrizione ok");
-    expect(mocks.trackSupportAiUsage).toHaveBeenCalledWith(
-      expect.objectContaining({
-        userId: "user-1",
-        modelId: "openai/whisper-large-v3-turbo",
-        providerMetadata: {
-          openrouter: {
-            usage: {
-              input_tokens: 12,
-              output_tokens: 3,
-              cost: 0.0004,
-              seconds: 4.2,
-              total_tokens: 15,
-            },
-          },
-        },
-      }),
-    );
   });
 });

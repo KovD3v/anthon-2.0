@@ -27,8 +27,6 @@ describe("SuggestedActions", () => {
     ).toBeTruthy();
     expect(screen.getByText("Voglio parlarti di altro")).toBeTruthy();
     expect(screen.getByText("Raccontami cosa sta succedendo")).toBeTruthy();
-
-    expect(screen.queryByText("Dammi un esempio")).toBeNull();
   });
 
   it("sends the matching coaching prompt when a preset is selected", async () => {

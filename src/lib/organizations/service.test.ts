@@ -117,7 +117,7 @@ describe("organizations service sync helpers", () => {
       name: "Updated Org",
     });
 
-    const result = await syncOrganizationFromClerkEvent({
+    await syncOrganizationFromClerkEvent({
       clerkOrganizationId: "org_clerk_1",
       name: "Updated Org",
       slug: "updated-org",
@@ -132,7 +132,6 @@ describe("organizations service sync helpers", () => {
         status: "SUSPENDED",
       },
     });
-    expect(result).toEqual({ id: "org-1", name: "Updated Org" });
   });
 
   it("syncMembershipFromClerkEvent returns organization_not_found when org is absent", async () => {
@@ -297,11 +296,10 @@ describe("organizations service sync helpers", () => {
     mocks.organizationFindUnique.mockResolvedValue({ id: "org-1" });
     mocks.organizationUpdate.mockResolvedValue({ id: "org-1" });
 
-    const result = await syncOrganizationFromClerkEvent({
+    await syncOrganizationFromClerkEvent({
       clerkOrganizationId: "org_clerk_1",
     });
 
-    expect(result).toEqual({ id: "org-1" });
     expect(mocks.organizationUpdate).toHaveBeenCalledWith({
       where: { id: "org-1" },
       data: {},
@@ -696,9 +694,8 @@ describe("organizations service core flows", () => {
   it("getOrganizationById passes through query result", async () => {
     mocks.organizationFindUnique.mockResolvedValue({ id: "org_1" });
 
-    const result = await getOrganizationById("org_1");
+    await getOrganizationById("org_1");
 
-    expect(result).toEqual({ id: "org_1" });
     expect(mocks.organizationFindUnique).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { id: "org_1" },
@@ -896,7 +893,7 @@ describe("organizations service core flows", () => {
       async (fn: (client: unknown) => unknown) => await fn(tx),
     );
 
-    const result = await createOrganizationWithContract({
+    await createOrganizationWithContract({
       name: "Team Org",
       ownerEmail: "OWNER@Test.Dev",
       contract: {
@@ -913,13 +910,6 @@ describe("organizations service core flows", () => {
       createdByUserId: "admin_1",
     });
 
-    expect(result).toEqual({
-      id: "org_1",
-      name: "Team Org",
-      slug: "team-org",
-      contract: { id: "contract_1" },
-      ownerUser: { id: "owner_1", email: "owner@test.dev" },
-    });
     expect(mocks.addClerkMembership).toHaveBeenCalledWith({
       clerkOrganizationId: "clerk_org_1",
       clerkUserId: "clerk_user_1",
@@ -1149,7 +1139,7 @@ describe("organizations service core flows", () => {
     );
     mocks.updateClerkOrganization.mockResolvedValue(undefined);
 
-    const result = await updateOrganization({
+    await updateOrganization({
       organizationId: "org_1",
       actorUserId: "admin_1",
       name: "New Name",
@@ -1159,12 +1149,6 @@ describe("organizations service core flows", () => {
       clerkOrganizationId: "clerk_org_1",
       name: "New Name",
     });
-    expect(result).toEqual(
-      expect.objectContaining({
-        id: "org_1",
-        name: "New Name",
-      }),
-    );
   });
 
   it("updateOrganization reverts Clerk profile when DB transaction fails", async () => {

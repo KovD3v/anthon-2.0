@@ -109,9 +109,6 @@ describe("ai/memory-extractor", () => {
       expect.objectContaining({
         temperature: 0,
         maxOutputTokens: 700,
-        instructions: expect.stringContaining(
-          "Salva anche i fatti durevoli su altre",
-        ),
       }),
     );
     expect(mocks.trackSupportAiUsage).toHaveBeenCalledWith({

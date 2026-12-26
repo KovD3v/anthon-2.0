@@ -23,7 +23,11 @@ import {
   recordAiOperationFailure,
   scheduleCostAttribution,
 } from "@/lib/ai/cost-attribution";
-import { type AIMetrics, extractAIMetrics } from "@/lib/ai/cost-calculator";
+import {
+  type AIMetrics,
+  calculateCost,
+  extractAIMetrics,
+} from "@/lib/ai/cost-calculator";
 import {
   evaluateWebSearchRule,
   getWebSearchDomainType,
@@ -181,16 +185,12 @@ const PROMPT_STYLE = `STYLE & TONE
 - **VOICE**: If the user asks for a voice note/audio, reply as if you could speak. The system will convert your text to audio. Do NOT say "I cannot send audio".`;
 
 const PROMPT_LANGUAGE_RESPONSE_RULES = `LANGUAGE RULES
-- **LANGUAGE**: Reply in the language defined in the USER CONTEXT section (field \`preferences.language\`).
-- **AUTO-DETECT**: If the language is NOT defined in preferences, DETECT the language of the user's last message.
-  - Reply in that same language.`;
+- DETECT the language of the user's last message and reply in that same language.
+- If that message is too short to tell, keep the language of the conversation, or else use \`preferences.language\` from the USER CONTEXT section.`;
 
 const PROMPT_LANGUAGE_AUTO_DETECT_RULES = `LANGUAGE RULES
-- DETECT the language of the user's last message.
-- Reply in that same language.`;
-
-const PROMPT_LANGUAGE_SAVE_RULES = `LANGUAGE SAVE RULES
-  - **MANDATORY**: Use the \`updatePreferences\` tool to SAVE this detected language (field \`language\`).`;
+- DETECT the language of the user's last message and reply in that same language.
+- If that message is too short to tell, keep the language of the conversation.`;
 
 const PROMPT_RESPONSE_FORMAT = `CONVERSATIONAL DECISION POLICY
 - First decide whether you have enough context for advice that is actually tailored to the user. Do not announce this decision.
@@ -262,6 +262,7 @@ const PROMPT_LEGACY_MEMORY_WRITE_POLICY = `POST-GENERATION MEMORY
 const PROMPT_AGENTIC_MEMORY_WRITE_POLICY = `AUTONOMOUS MEMORY
 - Persistent side effects are silent: never mention tools, internal ids, writes, updates, approvals, or deletions in the answer.
 - Use only the memory tools exposed for this turn. A turn with no memory tool call writes nothing.
+- When the user explicitly asks you to remember something, call \`saveMemory\`.
 - \`saveMemory\` may infer ordinary low-risk durable facts conservatively and saves or overwrites one exact stable key.
 - Sensitive or high-impact facts require \`requestMemoryApproval\`; ask for a natural explicit confirmation in the answer after creating the request.
 - \`resolveMemoryApproval\` is valid only for the server-attributed immediately following user turn. A generic unrelated "yes" is not approval.
@@ -312,7 +313,6 @@ type FullPromptModules = {
   userContextEnabled: boolean;
   persistentWritesEnabled: boolean;
   agenticMode: boolean;
-  preferenceWritesEnabled: boolean;
   routineProposalEnabled: boolean;
   ragEnabled: boolean;
 };
@@ -331,7 +331,6 @@ function buildFullSystemPromptTemplate(modules: FullPromptModules) {
     modules.userContextEnabled
       ? PROMPT_LANGUAGE_RESPONSE_RULES
       : PROMPT_LANGUAGE_AUTO_DETECT_RULES,
-    modules.preferenceWritesEnabled ? PROMPT_LANGUAGE_SAVE_RULES : undefined,
     PROMPT_RESPONSE_FORMAT,
     PROMPT_CONSTRAINTS,
     modules.userContextEnabled ? PROMPT_CONTEXT_USAGE : undefined,
@@ -430,6 +429,12 @@ interface StreamChatOptions {
     capabilityPlannerMode: ReturnType<typeof getCapabilityPlannerMode>;
     memoryRecallDecision: MemoryRecallDecision;
   }) => void;
+  /**
+   * The model call was aborted. The provider reports usage only when a call
+   * ends, so `metrics` holds the finished steps as reported and an estimate
+   * for the interrupted one.
+   */
+  onAbort?: (result: { metrics: AIMetrics }) => void | Promise<void>;
   onStepFinish?: (step: {
     text?: string;
     toolCalls?: unknown[];
@@ -588,7 +593,6 @@ async function buildSystemPrompt(
       userContextEnabled: true,
       persistentWritesEnabled: true,
       agenticMode: false,
-      preferenceWritesEnabled: true,
       routineProposalEnabled: false,
       ragEnabled: Boolean(ragContext),
     },
@@ -1328,6 +1332,7 @@ export async function streamChat({
   hasAudio = false,
   messageParts,
   onFinish,
+  onAbort,
   onStepFinish,
   memoryEnabled = true,
   voiceEnabled,
@@ -1772,7 +1777,6 @@ export async function streamChat({
           userContextEnabled,
           persistentWritesEnabled: toolPlan.hasPersistentWrites,
           agenticMode: toolPlan.agentic,
-          preferenceWritesEnabled: toolPlan.preferenceWrite,
           routineProposalEnabled: toolPlan.routineProposal,
           ragEnabled: ragUsed,
         },
@@ -2131,8 +2135,37 @@ export async function streamChat({
     });
   }
 
+  const describeTurn = (metrics: AIMetrics) => {
+    metrics.memoryRecall = {
+      mode: memoryRecallDecision.mode,
+      reason: memoryRecallDecision.reason,
+      factCount: recallContext.factCount,
+      evidenceCount: recallContext.evidenceCount,
+      factRecallMs: recallContext.factRecallMs,
+      conversationRecallMs: recallContext.conversationRecallMs,
+      degraded: recallContext.degraded,
+    };
+    metrics.toolOutcomes = toolOutcomes.summary();
+    metrics.capabilitiesUsed = filterCapabilityUsageByDecision(
+      metrics.capabilitiesUsed,
+      capabilityDecision,
+      capabilityPlannerMode,
+      toolPlan.modelSelectsTools,
+    );
+    if (
+      memoryRecallDecision.mode === "active" &&
+      recallContext.factCount + recallContext.evidenceCount > 0
+    ) {
+      metrics.capabilitiesUsed = [
+        ...new Set([...(metrics.capabilitiesUsed ?? []), "recall" as const]),
+      ];
+    }
+  };
+
   // Stream the response
   let executedModelId = modelId;
+  // Output of the model call in progress, for the estimate of a stopped turn.
+  let unreportedOutputChars = 0;
   const modelAttemptTrace = startModelAttemptTrace(traceCollector, {
     attemptSequence: 1,
     model: modelId,
@@ -2178,6 +2211,9 @@ export async function streamChat({
       if (chunk.type === "text-delta") {
         modelAttemptTrace.observeTextDelta(chunk.text);
       }
+      if (chunk.type === "text-delta" || chunk.type === "reasoning-delta") {
+        unreportedOutputChars += chunk.text.length;
+      }
     },
     onError: ({ error }: { error: unknown }) => {
       const task = recordAiOperationFailure(
@@ -2194,8 +2230,55 @@ export async function streamChat({
         chatId,
       });
     },
-    onAbort: () => {
+    onAbort: async ({ steps }: { steps: StepResult<ToolSet>[] }) => {
       modelAttemptTrace.cancel();
+      if (!onAbort) return;
+      let inputTokens = 0;
+      let outputTokens = 0;
+      for (const step of steps) {
+        inputTokens += step.usage?.inputTokens ?? 0;
+        outputTokens += step.usage?.outputTokens ?? 0;
+      }
+      // The interrupted call read at least the prompt, and after a tool step
+      // at least what the previous call read.
+      const interruptedInputTokens = Math.max(
+        estimateTokens(
+          effectiveSystemPrompt.length + countTextChars(effectiveMessages),
+        ),
+        steps.at(-1)?.usage?.inputTokens ?? 0,
+      );
+      const interruptedOutputTokens = estimateTokens(unreportedOutputChars);
+      const reportedCostUsd = sumCosts(collectedOpenRouterCosts);
+      const metrics = await extractAIMetrics(executedModelId, startTime, {
+        text: "",
+        usage: {
+          promptTokens: inputTokens + interruptedInputTokens,
+          completionTokens: outputTokens + interruptedOutputTokens,
+        },
+        reasoningTimeMs: traceCollector?.getReasoningTimeMs(),
+        preferProviderUsage: false,
+        providerCostUsd:
+          reportedCostUsd === undefined
+            ? undefined
+            : reportedCostUsd +
+              calculateCost(
+                executedModelId,
+                interruptedInputTokens,
+                interruptedOutputTokens,
+              ),
+        collectedToolCalls:
+          collectedToolCalls.length > 0 ? collectedToolCalls : undefined,
+        ragUsed: ragUsage.used,
+        ragChunksCount: ragUsage.chunkCount,
+        ragAttempted: ragUsage.attempted,
+        voiceOutput: capabilityDecision.voiceOutput,
+      });
+      describeTurn(metrics);
+      try {
+        await onAbort({ metrics: attachTurnTrace(metrics) });
+      } finally {
+        await Promise.all(costTasks);
+      }
     },
     onEnd: async ({
       text,
@@ -2244,33 +2327,7 @@ export async function streamChat({
           routineUsed: routineProposal !== undefined,
           voiceOutput: capabilityDecision.voiceOutput,
         });
-        metrics.memoryRecall = {
-          mode: memoryRecallDecision.mode,
-          reason: memoryRecallDecision.reason,
-          factCount: recallContext.factCount,
-          evidenceCount: recallContext.evidenceCount,
-          factRecallMs: recallContext.factRecallMs,
-          conversationRecallMs: recallContext.conversationRecallMs,
-          degraded: recallContext.degraded,
-        };
-        metrics.toolOutcomes = toolOutcomes.summary();
-        metrics.capabilitiesUsed = filterCapabilityUsageByDecision(
-          metrics.capabilitiesUsed,
-          capabilityDecision,
-          capabilityPlannerMode,
-          toolPlan.modelSelectsTools,
-        );
-        if (
-          memoryRecallDecision.mode === "active" &&
-          recallContext.factCount + recallContext.evidenceCount > 0
-        ) {
-          metrics.capabilitiesUsed = [
-            ...new Set([
-              ...(metrics.capabilitiesUsed ?? []),
-              "recall" as const,
-            ]),
-          ];
-        }
+        describeTurn(metrics);
         if (routineProposal !== undefined) {
           metrics.routineProposal = routineProposal;
         }
@@ -2307,6 +2364,7 @@ export async function streamChat({
     },
     onStepEnd: (step: StepResult<ToolSet>) => {
       const stepFinishedAt = Date.now();
+      unreportedOutputChars = 0;
       const stepModelId = step.model?.modelId?.trim();
       if (stepModelId) {
         executedModelId = stepModelId;
@@ -2678,7 +2736,6 @@ export async function prepareChatTurn({
       userContextEnabled: turnPlan.capabilities.userContext,
       persistentWritesEnabled: false,
       agenticMode: true,
-      preferenceWritesEnabled: false,
       routineProposalEnabled: false,
       ragEnabled: ragUsed,
     },
@@ -2873,6 +2930,25 @@ function getOpenRouterCost(
   }
 
   return undefined;
+}
+
+/** About four characters per token: enough for the usage of a stopped call. */
+function estimateTokens(chars: number) {
+  return Math.ceil(chars / 4);
+}
+
+function countTextChars(messages: ModelMessage[]) {
+  let chars = 0;
+  for (const { content } of messages) {
+    if (typeof content === "string") {
+      chars += content.length;
+      continue;
+    }
+    for (const part of content) {
+      if (part.type === "text") chars += part.text.length;
+    }
+  }
+  return chars;
 }
 
 function sumCosts(costs: number[]) {

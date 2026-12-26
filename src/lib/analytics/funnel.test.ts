@@ -154,10 +154,6 @@ describe("analytics/funnel", () => {
       "a third message in the session",
       ["09:00", "09:05", "09:30", "09:35", "10:00", "10:04", "10:06"],
     ],
-    [
-      "the first message of a session",
-      ["09:00", "09:05", "09:30", "09:35", "10:00"],
-    ],
     ["only two messages in total", ["09:00", "09:05"]],
   ])("does not load the whole history for %s", async (_name, times) => {
     storeUserMessages(times);

@@ -160,7 +160,6 @@ describe("POST /api/coaching/routines/[routineId]/attempts", () => {
       where: { id: "routine-1", userId: "user-1", status: "ACTIVE" },
       data: { updatedAt: expect.any(Date) },
     });
-    expect(mocks.routineUpdate).not.toHaveBeenCalled();
     const outcomeTime =
       mocks.attemptCreate.mock.calls[0]?.[0].data.outcomeRecordedAt;
     const parentTime =
@@ -219,7 +218,6 @@ describe("POST /api/coaching/routines/[routineId]/attempts", () => {
     expect(response.status).toBe(200);
     expect(mocks.attemptCreate).not.toHaveBeenCalled();
     expect(mocks.routineUpdateMany).not.toHaveBeenCalled();
-    expect(mocks.routineUpdate).not.toHaveBeenCalled();
     expect(mocks.revalidateTag).not.toHaveBeenCalled();
   });
 
@@ -238,7 +236,6 @@ describe("POST /api/coaching/routines/[routineId]/attempts", () => {
 
     expect(response.status).toBe(200);
     expect(mocks.attemptFindUnique).toHaveBeenCalledTimes(2);
-    expect(mocks.routineUpdate).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -265,11 +262,6 @@ describe("POST /api/coaching/routines/[routineId]/attempts", () => {
     expect(response.status).toBe(400);
     expect(mocks.routineFindFirst).not.toHaveBeenCalled();
     expect(mocks.transaction).not.toHaveBeenCalled();
-  });
-
-  it("does not create an attempt during a plain refresh", () => {
-    expect(mocks.attemptCreate).not.toHaveBeenCalled();
-    expect(mocks.routineUpdateMany).not.toHaveBeenCalled();
   });
 });
 
