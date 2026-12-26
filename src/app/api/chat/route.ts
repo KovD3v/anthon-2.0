@@ -2,6 +2,7 @@ import { waitUntil } from "@vercel/functions";
 import { getAuthUser } from "@/lib/auth";
 import { handleWebChatPost } from "@/lib/channels/web/chat-route-handler";
 import { warmDatabaseConnection } from "@/lib/db";
+import { getGuestTokenFromCookies } from "@/lib/guest-auth";
 import {
   isOnboardingRequired,
   onboardingRequiredResponse,
@@ -33,6 +34,10 @@ export async function PUT(request: Request) {
     );
   }
 
-  waitUntil(warmDatabaseConnection("chat_input_started"));
+  // Every warm-up queries the database, so only an account or a guest session
+  // may wake it.
+  if (user || (await getGuestTokenFromCookies())) {
+    waitUntil(warmDatabaseConnection("chat_input_started"));
+  }
   return new Response(null, { status: 204 });
 }

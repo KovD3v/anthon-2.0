@@ -577,7 +577,11 @@ vi.mock("@/components/ui/confirm-dialog", () => ({
 }));
 
 vi.mock("../chat-input-warmup", () => ({
-  createChatInputWarmup: () => ({ schedule: vi.fn(), dispose: vi.fn() }),
+  createChatInputWarmup: () => ({
+    schedule: vi.fn(),
+    markActive: vi.fn(),
+    dispose: vi.fn(),
+  }),
 }));
 
 vi.mock("../layout-client", () => ({
@@ -1204,6 +1208,222 @@ describe("ChatConversationClient pagination and recovery", () => {
     );
   });
 
+  describe("after a lost connection", () => {
+    const sentTurn: ChatData = {
+      ...initialChatData,
+      messages: [
+        {
+          id: "client-turn-1",
+          role: "user",
+          content: "Domanda inviata",
+          parts: [{ type: "text", text: "Domanda inviata" }],
+          createdAt: "2026-07-15T12:00:02.000Z",
+        },
+      ],
+    };
+    const savedTurn: ChatData = {
+      ...sentTurn,
+      messages: [
+        {
+          ...sentTurn.messages[0],
+          id: "persisted-user",
+          clientMessageId: "client-turn-1",
+        },
+        {
+          id: "persisted-assistant",
+          sourceClientMessageId: "client-turn-1",
+          role: "assistant",
+          content: "Risposta salvata dopo",
+          parts: [{ type: "text", text: "Risposta salvata dopo" }],
+          createdAt: "2026-07-15T12:00:20.000Z",
+        },
+      ],
+    };
+    const sendButton = () =>
+      screen.getByRole<HTMLButtonElement>("button", { name: "Invia test" });
+    const errorText = () => screen.queryByText(/Un errore si è verificato/);
+
+    /** The chat as the server has it: without the answer until `save()`. */
+    function serverChat(unanswered: ChatData = sentTurn) {
+      let chat = unanswered;
+      const fetchMock = vi.fn(
+        async (_input: RequestInfo | URL) =>
+          new Response(JSON.stringify(chat), { status: 200 }),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+      return {
+        fetchMock,
+        save: () => {
+          chat = savedTurn;
+        },
+      };
+    }
+
+    /** The connection is lost before, or after, the first words arrived. */
+    function loseConnection({ responseStarted = true, isGuest = false } = {}) {
+      mocks.isGuest = isGuest;
+      mocks.chatState.status = "error";
+      mocks.chatState.error = new TypeError("Failed to fetch");
+      mocks.clearError.mockImplementation(() => {
+        mocks.chatState.status = "ready";
+        mocks.chatState.error = null;
+      });
+      // Without a response the screen has the chat as given: the sent message
+      // last, until a read replaces it with the server's messages.
+      if (responseStarted) {
+        mocks.streamedMessages = [
+          { id: "client-turn-1", role: "user", parts: [] },
+          { id: "partial-answer", role: "assistant", parts: [] },
+        ];
+      }
+    }
+
+    it.each([
+      ["a signed-in person", false, "/api/chats/chat-1"],
+      ["a guest", true, "/api/guest/chats/chat-1"],
+    ])(
+      "waits for the answer the server is still writing, then shows it to %s without an error",
+      async (_who, isGuest, chatUrl) => {
+        loseConnection({ isGuest });
+        const server = serverChat();
+        renderConversation(sentTurn);
+
+        // The first read has no answer yet: keep waiting instead of an error.
+        await waitFor(() => expect(server.fetchMock).toHaveBeenCalled());
+        await waitFor(() => expect(sendButton().disabled).toBe(true));
+        expect(errorText()).toBeNull();
+        expect(mocks.clearError).not.toHaveBeenCalled();
+
+        server.save();
+        act(() => {
+          window.dispatchEvent(new Event("online"));
+        });
+
+        await waitFor(() => expect(mocks.clearError).toHaveBeenCalledOnce());
+        expect(mocks.setMessages).toHaveBeenCalledWith(
+          expect.arrayContaining([
+            expect.objectContaining({ id: "persisted-assistant" }),
+          ]),
+        );
+        expect(mocks.sendMessage).not.toHaveBeenCalled();
+        // Only reads of the chat: nothing was sent again.
+        expect(server.fetchMock.mock.calls.map(([url]) => url)).toEqual([
+          chatUrl,
+          chatUrl,
+        ]);
+      },
+    );
+
+    it("ends the wait and clears the error when the person presses Stop", async () => {
+      loseConnection();
+      const server = serverChat();
+      const user = userEvent.setup();
+      renderConversation(sentTurn);
+      await waitFor(() => expect(sendButton().disabled).toBe(true));
+      await waitFor(() => expect(server.fetchMock).toHaveBeenCalledOnce());
+
+      await user.click(screen.getByRole("button", { name: "Ferma test" }));
+
+      expect(mocks.clearError).toHaveBeenCalledOnce();
+      server.save();
+      act(() => {
+        window.dispatchEvent(new Event("online"));
+      });
+      await act(async () => {});
+      expect(server.fetchMock).toHaveBeenCalledOnce();
+      expect(mocks.setMessages).not.toHaveBeenCalled();
+    });
+
+    it("shows the error at once, without a read, for a message sent while offline", async () => {
+      loseConnection({ responseStarted: false });
+      vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+      const server = serverChat();
+      renderConversation(sentTurn);
+
+      expect(await screen.findByText(/Un errore si è verificato/)).toBeTruthy();
+      expect(sendButton().disabled).toBe(false);
+      expect(server.fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("shows the error after two reads when the server never received the message", async () => {
+      loseConnection({ responseStarted: false });
+      const server = serverChat({ ...sentTurn, messages: [] });
+      vi.useFakeTimers();
+      renderConversation(sentTurn);
+
+      await act(() => vi.advanceTimersByTimeAsync(1_999));
+      expect(errorText()).toBeNull();
+      expect(sendButton().disabled).toBe(true);
+      await act(() => vi.advanceTimersByTimeAsync(1));
+
+      expect(errorText()).not.toBeNull();
+      expect(sendButton().disabled).toBe(false);
+      expect(server.fetchMock).toHaveBeenCalledTimes(2);
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(server.fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it("shows the error 65 s after the turn started when the server never saves the answer", async () => {
+      const server = serverChat();
+      vi.useFakeTimers();
+      mocks.isGuest = false;
+      mocks.chatState.status = "submitted";
+      const view = renderConversation(sentTurn);
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+
+      loseConnection();
+      view.rerender(
+        <ChatConversationClient chatId="chat-1" initialChatData={sentTurn} />,
+      );
+      await act(() => vi.advanceTimersByTimeAsync(54_000));
+      expect(errorText()).toBeNull();
+      expect(sendButton().disabled).toBe(true);
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
+
+      expect(errorText()).not.toBeNull();
+      expect(sendButton().disabled).toBe(false);
+      const reads = server.fetchMock.mock.calls.length;
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(server.fetchMock).toHaveBeenCalledTimes(reads);
+      expect(mocks.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it("shows the answer to a turn cut short by a reload, unless more was sent", async () => {
+      mocks.isGuest = false;
+      const justSent: ChatData = {
+        ...sentTurn,
+        messages: [
+          { ...sentTurn.messages[0], createdAt: new Date().toISOString() },
+        ],
+      };
+      const server = serverChat(justSent);
+      server.save();
+      renderConversation(justSent);
+
+      await waitFor(() =>
+        expect(mocks.setMessages).toHaveBeenCalledWith(expect.any(Function)),
+      );
+      const update = mocks.setMessages.mock.calls.find(
+        ([value]) => typeof value === "function",
+      )?.[0] as (current: { id: string }[]) => { id: string }[];
+      expect(update([{ id: "client-turn-1" }]).map(({ id }) => id)).toEqual([
+        "persisted-user",
+        "persisted-assistant",
+      ]);
+      const newer = [{ id: "client-turn-1" }, { id: "client-turn-2" }];
+      expect(update(newer)).toBe(newer);
+    });
+
+    it("does not wait after a reload for a turn older than the server's time limit", async () => {
+      mocks.isGuest = false;
+      const server = serverChat();
+      renderConversation(sentTurn);
+      await act(async () => {});
+
+      expect(server.fetchMock).not.toHaveBeenCalled();
+    });
+  });
+
   it.each([false, true])(
     "gives back a message that was not sent, before a newer draft (initial=%s)",
     async (initial) => {
@@ -1235,6 +1455,32 @@ describe("ChatConversationClient pagination and recovery", () => {
     },
   );
 
+  it("sends a voice message by its stored reference, never its bytes", async () => {
+    // A composer state saved before this change may still carry inline audio.
+    const recording = {
+      id: "audio-1",
+      name: "recording_1766700000000.m4a",
+      contentType: "audio/mp4",
+      size: 4096,
+      url: "https://store.public.blob.vercel-storage.com/recording.m4a",
+      base64Data: "AAAAGGZ0eXBpc282",
+    };
+    mocks.consumePendingInitialAttachments.mockReturnValueOnce([recording]);
+    renderConversation();
+
+    await waitFor(() => expect(mocks.sendMessage).toHaveBeenCalledOnce());
+    expect(mocks.sendMessage.mock.calls[0]?.[0].parts).toEqual([
+      {
+        type: "file",
+        data: recording.url,
+        mimeType: "audio/mp4",
+        name: recording.name,
+        size: 4096,
+        attachmentId: "audio-1",
+      },
+    ]);
+  });
+
   it("gives back the recording that opened the conversation, and sends it without the draft typed meanwhile", async () => {
     let rejectSend!: (error: Error) => void;
     mocks.sendMessage.mockReturnValueOnce(
@@ -1249,7 +1495,6 @@ describe("ChatConversationClient pagination and recovery", () => {
         contentType: "audio/wav",
         size: 4096,
         url: "/nota-vocale.wav",
-        base64Data: "UklGRg==",
       },
     ]);
     const user = userEvent.setup();

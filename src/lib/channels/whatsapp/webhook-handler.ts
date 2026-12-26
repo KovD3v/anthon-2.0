@@ -15,7 +15,10 @@ import {
   runChannelFlow,
   startExternalInboundLeaseHeartbeat,
 } from "@/lib/channel-flow";
-import { buildExternalChannelInbound } from "@/lib/channel-flow/inbound";
+import {
+  buildExternalChannelInbound,
+  toStoredExternalChannelParts,
+} from "@/lib/channel-flow/inbound";
 import { formatExternalRateLimitMessage } from "@/lib/channel-flow/rate-limit-message";
 import type { ChannelMessagePart } from "@/lib/channel-flow/types";
 import { startVoiceSystemLoad } from "@/lib/channel-flow/voice-load";
@@ -614,6 +617,16 @@ async function handleMessage(
       return;
     }
 
+    // An answer always follows from here (the model's or a fallback), so mark
+    // the message read and show "typing" before the media download and the
+    // transcription. Meta dismisses it at the reply or after 25 s; its docs do
+    // not say that resending for the same message renews it, so it is sent once.
+    const typingIndicatorStartedAt = performance.now();
+    const typingIndicator = sendWhatsAppTypingIndicator(messageId).then(() => {
+      latency.typingIndicatorMs = elapsedMs(typingIndicatorStartedAt);
+    });
+    safeWaitUntil(typingIndicator);
+
     const routineProposalAllowed = isRoutineFeatureEnabled({
       distinctId: user.id,
       role: user.role,
@@ -760,6 +773,9 @@ async function handleMessage(
           type: "file",
           mimeType: docData.mimeType,
           data: docData.base64,
+          ...(message.document.filename
+            ? { name: message.document.filename }
+            : {}),
         });
       } catch (err) {
         whatsappLogger.error(
@@ -807,7 +823,11 @@ async function handleMessage(
         externalInboundStatus: "PROCESSING",
         externalInboundClaimToken: claimToken,
       },
-      data: { parts: messageParts as Prisma.InputJsonValue },
+      data: {
+        parts: toStoredExternalChannelParts(
+          messageParts,
+        ) as Prisma.InputJsonValue,
+      },
     });
     if (storedInbound.count !== 1) {
       await failInbound("inbound_content_persistence_failed");
@@ -818,11 +838,6 @@ async function handleMessage(
     let assistantText = "";
     let assistantMessageId: string | undefined;
     const voiceSystemLoad = startVoiceSystemLoad(user);
-    const typingIndicatorStartedAt = performance.now();
-    const typingIndicator = sendWhatsAppTypingIndicator(messageId).then(() => {
-      latency.typingIndicatorMs = elapsedMs(typingIndicatorStartedAt);
-    });
-    safeWaitUntil(typingIndicator);
     try {
       const aiFlowStartedAt = performance.now();
       const flowResult = await runChannelFlow({
