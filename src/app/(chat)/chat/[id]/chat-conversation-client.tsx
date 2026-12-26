@@ -306,21 +306,36 @@ export function ChatConversationClient({
     [chatData.messages],
   );
 
-  const refreshChatData = useCallback(async () => {
-    try {
-      const response = await fetch(`${apiBase}/chats/${chatId}`);
-      if (response.ok) {
-        const [data] = await Promise.all([
-          response.json(),
-          whenMessagesCanRender(),
-        ]);
-        setChatData(data);
-        return convertToUIMessages(data.messages);
+  const latestReadRef = useRef<Promise<ChatUIMessage[] | null> | null>(null);
+  const refreshChatData = useCallback(() => {
+    const startRead = () => {
+      const read: Promise<ChatUIMessage[] | null> = load();
+      latestReadRef.current = read;
+      return read;
+
+      async function load() {
+        try {
+          const response = await fetch(`${apiBase}/chats/${chatId}`);
+          if (response.ok) {
+            const [data] = await Promise.all([
+              response.json(),
+              whenMessagesCanRender(),
+            ]);
+            // A slow read lacks what a later one has seen, such as the next
+            // turn. When the later one failed, only a new read can tell.
+            if (latestReadRef.current !== read) {
+              return (await latestReadRef.current) ?? startRead();
+            }
+            setChatData(data);
+            return convertToUIMessages(data.messages);
+          }
+        } catch (err) {
+          reportClientError(err, { source: "chat.refresh_data" });
+        }
+        return null;
       }
-    } catch (err) {
-      reportClientError(err, { source: "chat.refresh_data" });
-    }
-    return null;
+    };
+    return startRead();
   }, [apiBase, chatId]);
 
   async function loadMoreMessages() {
@@ -536,16 +551,18 @@ export function ChatConversationClient({
           }
         }
         if (submittedAdaptation) {
-          const sourceMessage = [...newMessages]
-            .reverse()
-            .find(
-              (message) =>
-                message.role === "assistant" &&
-                !submittedAdaptation.assistantMessageIds.has(message.id) &&
-                message.parts.some(
-                  (part) => part.type === "data-coachingRoutine",
-                ),
-            );
+          const sourceMessage = [...newMessages].reverse().find(
+            (message) =>
+              message.role === "assistant" &&
+              !submittedAdaptation.assistantMessageIds.has(message.id) &&
+              // The read can also hold the answer to a later message.
+              (!completedClientMessageId ||
+                !message.sourceClientMessageId ||
+                message.sourceClientMessageId === completedClientMessageId) &&
+              message.parts.some(
+                (part) => part.type === "data-coachingRoutine",
+              ),
+          );
           pendingRoutineAdaptationRef.current = sourceMessage
             ? {
                 routineId: submittedAdaptation.routineId,
@@ -1293,6 +1310,15 @@ export function ChatConversationClient({
         if (paywallCard) {
           return paywallCard;
         }
+        if (
+          parsed.retryable === true &&
+          parsed.error === "Generation already in progress"
+        ) {
+          return {
+            title: "Sto ancora finendo la risposta precedente",
+            message: "Riprova tra qualche secondo.",
+          };
+        }
         return { message: parsed.error || chatError.message };
       }
     } catch {
@@ -1633,13 +1659,15 @@ export function ChatConversationClient({
     }
 
     const restore = () => {
-      setMessages(streamingMessages);
+      setMessages(() => streamingMessages);
       setChatData(chatData);
     };
-    const msgIndex = streamingMessages.findIndex((m) => m.id === messageId);
-    if (msgIndex !== -1) {
-      setMessages(streamingMessages.slice(0, msgIndex));
-    }
+    const removeFromScreen = () =>
+      setMessages((current) => {
+        const index = current.findIndex(({ id }) => id === messageId);
+        return index === -1 ? current : current.slice(0, index);
+      });
+    removeFromScreen();
 
     setDeletingMessageId(messageId);
 
@@ -1661,6 +1689,8 @@ export function ChatConversationClient({
         reportClientError(err, { source: "chat.delete_message" });
       }
       if (deleted) {
+        // A read before the deletion can have brought the messages back.
+        removeFromScreen();
         await refreshChatData();
         try {
           await refreshActiveRoutine();
@@ -1737,7 +1767,7 @@ export function ChatConversationClient({
         isOldMessageDeleted = true;
         setEditingMessageId(null);
         setEditContent("");
-        setMessages(previousMessages);
+        setMessages(() => previousMessages);
         const refreshedMessages = await orStopped(refreshChatData());
         if (refreshedMessages) setMessages(refreshedMessages);
         beginClientTrace(editedMessageId);
@@ -1816,7 +1846,7 @@ export function ChatConversationClient({
     // Keep the original prompt in place, but remove the old answer before the
     // delete request finishes. sendMessage(messageId) will replace this user
     // message instead of appending a second one when the request starts.
-    setMessages(streamingMessages.slice(0, userMessageIndex + 1));
+    setMessages(() => streamingMessages.slice(0, userMessageIndex + 1));
 
     try {
       // The delete is final, so first make sure the prompt can be sent again.
@@ -1844,7 +1874,7 @@ export function ChatConversationClient({
     } catch (err) {
       releaseClientTrace(userMessage.id, { abandon: true });
       if (!deleteSucceeded) {
-        setMessages(previousMessages);
+        setMessages(() => previousMessages);
       } else {
         resentMessageRef.current = null;
         returnToComposer(userText, undefined);
@@ -2049,8 +2079,10 @@ export function ChatConversationClient({
         isLoading={isLoading}
         onStop={() => {
           stopWaitingRef.current?.();
-          stopAwaitingLostAnswerRef.current?.();
+          // Before the wait for a lost answer ends: its state tells the
+          // session that the turn still runs on the server.
           stop();
+          stopAwaitingLostAnswerRef.current?.();
           setIsResponseSettling(false);
         }}
         disableAttachments={isGuest}
