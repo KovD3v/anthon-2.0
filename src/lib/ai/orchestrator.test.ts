@@ -401,6 +401,60 @@ describe("ai/orchestrator", () => {
     );
   });
 
+  it("does not make a signed-in turn save the detected language first", async () => {
+    mocks.createUserContextTools.mockReturnValue({
+      getUserContext: {},
+      updatePreferences: {},
+    });
+    await streamChat({
+      userId: "user-1",
+      chatId: "chat-1",
+      userMessage: "Come gestisco l'ansia prima della finale?",
+      effectiveEntitlements: entitlements,
+    });
+
+    const streamInput = mocks.streamText.mock.calls.at(-1)?.[0] as {
+      instructions: string;
+      tools: Record<string, unknown>;
+    };
+    expect(streamInput.tools).toHaveProperty("updatePreferences");
+    expect(streamInput.instructions).not.toContain("LANGUAGE SAVE RULES");
+    expect(streamInput.instructions).not.toMatch(
+      /updatePreferences[^\n]*SAVE[^\n]*language/i,
+    );
+  });
+
+  it.each([
+    [true, "or else use `preferences.language` from the USER CONTEXT section"],
+    [false, "keep the language of the conversation."],
+  ])(
+    "replies in the language of the last message when user context is %s",
+    async (userContext, fallback) => {
+      mocks.arbitrateTurn.mockResolvedValue({
+        decision: {
+          ...decision,
+          capabilities: { ...decision.capabilities, userContext },
+        },
+      });
+      await streamChat({
+        userId: "user-1",
+        chatId: "chat-1",
+        userMessage: "How do I calm down before the final?",
+        memoryEnabled: userContext,
+        effectiveEntitlements: entitlements,
+      });
+
+      const prompt = mocks.streamText.mock.calls.at(-1)?.[0]
+        .instructions as string;
+      expect(prompt).toContain(
+        "LANGUAGE RULES\n- DETECT the language of the user's last message and reply in that same language.\n- If that message is too short to tell, ",
+      );
+      expect(prompt).toContain(fallback);
+      expect(prompt).not.toContain("Reply in the language defined");
+      expect(prompt.includes("USER CONTEXT\n")).toBe(userContext);
+    },
+  );
+
   it("lets a guest plan finish instead of cutting it at a few sentences", async () => {
     await streamChat({
       userId: "synthetic-user",
