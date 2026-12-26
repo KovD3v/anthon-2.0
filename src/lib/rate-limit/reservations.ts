@@ -973,3 +973,101 @@ export async function releaseAiUsageReservation({
   });
   return result.count === 1;
 }
+
+/** What the browser says the person saw when they pressed Stop. */
+export interface AiUsageStopRequest {
+  /** Length of the answer text on screen; without it all sent text is kept. */
+  shownChars?: number;
+}
+
+function readStopMark(
+  value: Prisma.JsonValue | null,
+): AiUsageStopRequest | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const stop = value.stop;
+  if (!stop || typeof stop !== "object" || Array.isArray(stop)) return null;
+  const { shownChars } = stop;
+  return typeof shownChars === "number" &&
+    Number.isSafeInteger(shownChars) &&
+    shownChars >= 0
+    ? { shownChars }
+    : {};
+}
+
+/**
+ * Records that the person pressed Stop on the turn of one inbound message.
+ *
+ * The turn may run on another server instance, and the reservation row is the
+ * one thing both can see. The mark lives in `recoveryMetrics`, which is empty
+ * while a reservation is live: reserving the key again resets it and settling
+ * replaces it. The first Stop wins; a repeated one changes nothing.
+ *
+ * - `requested`: the turn is still running and carries the mark.
+ * - `settled`: the turn was charged, by its own end or because of the mark.
+ * - `ended`: the turn was released or expired without a charge.
+ * - `missing`: the turn has not reserved its usage (yet).
+ */
+export async function requestAiUsageStop({
+  userId,
+  requestKey,
+  shownChars,
+}: {
+  userId: string;
+  requestKey: string;
+  shownChars?: number;
+}): Promise<"requested" | "settled" | "ended" | "missing"> {
+  const reservation = await prisma.aiUsageReservation.findUnique({
+    where: { userId_requestKey: { userId, requestKey } },
+    select: { status: true, recoveryMetrics: true },
+  });
+  if (!reservation) return "missing";
+  if (reservation.status === "RECONCILED") return "settled";
+  if (reservation.status !== "RESERVED") return "ended";
+  if (readStopMark(reservation.recoveryMetrics)) return "requested";
+
+  await prisma.aiUsageReservation.updateMany({
+    where: {
+      userId,
+      requestKey,
+      status: "RESERVED",
+      recoveryMetrics: { equals: Prisma.DbNull },
+    },
+    data: {
+      recoveryMetrics: {
+        stop: shownChars === undefined ? {} : { shownChars },
+      },
+    },
+  });
+  // Whether or not this update won, the next read tells how the turn ended.
+  return "requested";
+}
+
+/** The Stop mark of a turn that is still running, read by that turn. */
+export async function readAiUsageStopRequest({
+  reservationId,
+  claimToken,
+  userId,
+}: {
+  reservationId: string;
+  claimToken: string;
+  userId: string;
+}): Promise<AiUsageStopRequest | null> {
+  const reservation = await prisma.aiUsageReservation.findUnique({
+    where: { id: reservationId },
+    select: {
+      userId: true,
+      claimToken: true,
+      status: true,
+      recoveryMetrics: true,
+    },
+  });
+  if (
+    !reservation ||
+    reservation.userId !== userId ||
+    reservation.claimToken !== claimToken ||
+    reservation.status !== "RESERVED"
+  ) {
+    return null;
+  }
+  return readStopMark(reservation.recoveryMetrics);
+}

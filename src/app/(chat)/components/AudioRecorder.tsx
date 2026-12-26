@@ -7,6 +7,20 @@ import { Button } from "@/components/ui/button";
 import { reportClientError } from "@/lib/client-error-reporting";
 import type { AttachmentData } from "@/types/chat";
 import { CHAT_REACTIVITY_COPY } from "../chat/chat-reactivity-ui";
+import {
+  chooseRecordingPlan,
+  encodeSpeechWav,
+  recordingFileName,
+  SPEECH_BITS_PER_SECOND,
+} from "./audio-recording";
+
+const MAX_RECORDING_MS = 120_000;
+
+/**
+ * Some Chromium builds report MP4/AAC as supported and then record nothing.
+ * After one empty MP4 recording this page records Opus and uploads WAV.
+ */
+let mp4RecordingFailed = false;
 
 interface AudioRecorderProps {
   onRecordingComplete: (attachment: AttachmentData) => void;
@@ -34,12 +48,18 @@ export function AudioRecorder({
   const chunksRef = useRef<Blob[]>([]);
   const streamRef = useRef<MediaStream | null>(null);
   const timerRef = useRef<NodeJS.Timeout | null>(null);
+  const autoStopRef = useRef<NodeJS.Timeout | null>(null);
 
   // Cleanup function
   const cleanup = useCallback(() => {
     if (timerRef.current) {
       clearInterval(timerRef.current);
       timerRef.current = null;
+    }
+    // A stale timer would otherwise stop the next recording early.
+    if (autoStopRef.current) {
+      clearTimeout(autoStopRef.current);
+      autoStopRef.current = null;
     }
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((track) => {
@@ -69,19 +89,20 @@ export function AudioRecorder({
           echoCancellation: true,
           noiseSuppression: true,
           sampleRate: 44100,
+          channelCount: 1,
         },
       });
       streamRef.current = stream;
 
-      // Create MediaRecorder with best available format
-      // WebM/Opus is widely supported and good quality
-      const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
-        ? "audio/webm;codecs=opus"
-        : MediaRecorder.isTypeSupported("audio/webm")
-          ? "audio/webm"
-          : "audio/mp4";
-
-      const mediaRecorder = new MediaRecorder(stream, { mimeType });
+      const plan = chooseRecordingPlan(
+        (type) =>
+          MediaRecorder.isTypeSupported(type) &&
+          !(mp4RecordingFailed && type.startsWith("audio/mp4")),
+      );
+      const mediaRecorder = new MediaRecorder(stream, {
+        ...(plan.recorderMimeType ? { mimeType: plan.recorderMimeType } : {}),
+        audioBitsPerSecond: SPEECH_BITS_PER_SECOND,
+      });
       mediaRecorderRef.current = mediaRecorder;
       chunksRef.current = [];
 
@@ -92,24 +113,29 @@ export function AudioRecorder({
       };
 
       mediaRecorder.onstop = async () => {
-        setRecordingState("converting");
-
         try {
-          const originalBlob = new Blob(chunksRef.current, {
-            type: mimeType,
+          const recording = new Blob(chunksRef.current, {
+            type: mediaRecorder.mimeType || plan.recorderMimeType,
           });
+          if (recording.size === 0) {
+            if (plan.upload === "as-recorded") mp4RecordingFailed = true;
+            throw new Error("Empty recording");
+          }
 
-          // Convert to WAV format for OpenRouter compatibility
-          // OpenRouter only supports MP3 and WAV
-          const wavBlob = await convertToWav(originalBlob);
+          // MP4/AAC is uploaded as recorded; Opus becomes a 16 kHz mono WAV
+          // because older iPhones cannot play it.
+          let file = recording;
+          if (plan.upload === "speech-wav") {
+            setRecordingState("converting");
+            file = await encodeSpeechWav(recording);
+          }
 
-          // Convert WAV to base64 for sending to AI
-          const base64Data = await blobToBase64(wavBlob);
-
-          // Upload the audio file
           const formData = new FormData();
-          const fileName = `recording_${Date.now()}.wav`;
-          formData.append("file", wavBlob, fileName);
+          formData.append(
+            "file",
+            new Blob([file], { type: plan.contentType }),
+            recordingFileName(plan),
+          );
 
           setRecordingState("uploading");
           const response = await fetch("/api/upload", {
@@ -133,14 +159,13 @@ export function AudioRecorder({
 
           const data = await response.json();
 
-          // Include base64 data for the AI model
+          // The chat request carries only this stored reference.
           onRecordingComplete({
             id: data.id,
             name: data.name,
-            contentType: "audio/wav", // Always WAV after conversion
+            contentType: plan.contentType,
             size: data.size,
             url: data.url,
-            base64Data: base64Data, // Include for AI audio processing
           });
 
           setRecordingState("ready");
@@ -164,7 +189,8 @@ export function AudioRecorder({
       };
 
       // Start recording
-      mediaRecorder.start(100); // Collect data every 100ms
+      // One-second chunks: 100 ms MP4 fragments add about 15% overhead.
+      mediaRecorder.start(1000);
       setRecordingState("recording");
 
       // Start duration timer
@@ -173,12 +199,12 @@ export function AudioRecorder({
       }, 1000);
 
       // Auto-stop after 2 minutes (max reasonable voice message)
-      setTimeout(() => {
+      autoStopRef.current = setTimeout(() => {
         if (mediaRecorderRef.current?.state === "recording") {
           stopRecording();
           toast.info(CHAT_REACTIVITY_COPY.audioAutoStopped);
         }
-      }, 120000);
+      }, MAX_RECORDING_MS);
     } catch (error) {
       reportClientError(error, { source: "chat.audio.start_recording" });
       if ((error as Error).name === "NotAllowedError") {
@@ -276,94 +302,4 @@ export function AudioRecorder({
       </Button>
     </div>
   );
-}
-
-/**
- * Convert audio blob to WAV format using Web Audio API.
- * OpenRouter only supports MP3 and WAV formats.
- */
-async function convertToWav(audioBlob: Blob): Promise<Blob> {
-  // Create an audio context
-  const audioContext = new AudioContext();
-
-  // Decode the audio data
-  const arrayBuffer = await audioBlob.arrayBuffer();
-  const audioBuffer = await audioContext.decodeAudioData(arrayBuffer);
-
-  // Convert to WAV
-  const wavBuffer = audioBufferToWav(audioBuffer);
-
-  // Close the audio context
-  await audioContext.close();
-
-  return new Blob([wavBuffer], { type: "audio/wav" });
-}
-
-/**
- * Encode AudioBuffer to WAV format.
- */
-function audioBufferToWav(buffer: AudioBuffer): ArrayBuffer {
-  const numChannels = buffer.numberOfChannels;
-  const sampleRate = buffer.sampleRate;
-  const format = 1; // PCM
-  const bitDepth = 16;
-
-  // Interleave channels
-  const length = buffer.length * numChannels * (bitDepth / 8);
-  const outputBuffer = new ArrayBuffer(44 + length);
-  const view = new DataView(outputBuffer);
-
-  // WAV header
-  writeString(view, 0, "RIFF");
-  view.setUint32(4, 36 + length, true);
-  writeString(view, 8, "WAVE");
-  writeString(view, 12, "fmt ");
-  view.setUint32(16, 16, true); // fmt chunk size
-  view.setUint16(20, format, true);
-  view.setUint16(22, numChannels, true);
-  view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * numChannels * (bitDepth / 8), true);
-  view.setUint16(32, numChannels * (bitDepth / 8), true);
-  view.setUint16(34, bitDepth, true);
-  writeString(view, 36, "data");
-  view.setUint32(40, length, true);
-
-  // Write audio data
-  const channels: Float32Array[] = [];
-  for (let i = 0; i < numChannels; i++) {
-    channels.push(buffer.getChannelData(i));
-  }
-
-  let offset = 44;
-  for (let i = 0; i < buffer.length; i++) {
-    for (let channel = 0; channel < numChannels; channel++) {
-      const sample = Math.max(-1, Math.min(1, channels[channel][i]));
-      const intSample = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
-      view.setInt16(offset, intSample, true);
-      offset += 2;
-    }
-  }
-
-  return outputBuffer;
-}
-
-function writeString(view: DataView, offset: number, str: string) {
-  for (let i = 0; i < str.length; i++) {
-    view.setUint8(offset + i, str.charCodeAt(i));
-  }
-}
-
-// Helper to convert Blob to base64
-async function blobToBase64(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      const base64 = reader.result as string;
-      // Remove data URL prefix (e.g., "data:audio/wav;base64,")
-      const base64Data = base64.split(",")[1];
-      resolve(base64Data);
-    };
-    reader.onerror = reject;
-    reader.readAsDataURL(blob);
-  });
 }
