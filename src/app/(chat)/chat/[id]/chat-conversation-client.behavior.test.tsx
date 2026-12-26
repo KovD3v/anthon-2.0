@@ -70,6 +70,8 @@ const mocks = vi.hoisted(() => ({
     markPersistedMessageResolved: ReturnType<typeof vi.fn>;
     abandon: ReturnType<typeof vi.fn>;
   }>,
+  /** The real session and voice check, for what the mocks cannot show. */
+  useRealSession: false,
   streamedMessages: null as Array<{
     id: string;
     role: "user" | "assistant";
@@ -77,13 +79,20 @@ const mocks = vi.hoisted(() => ({
   }> | null,
 }));
 
-vi.mock("./use-chat-session", () => ({
-  useChatSession: (options: {
+vi.mock("./use-chat-session", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./use-chat-session")>();
+  // A test sets the flag before it renders, so each render calls one of them.
+  const realChatSession = actual.useChatSession;
+  return { useChatSession: mockedChatSession };
+  function mockedChatSession(options: {
     messages: Array<{ id: string; role: string; parts: unknown[] }>;
     onData?: (part: { type: string; data?: unknown }) => void;
     onError?: (error: Error) => void;
     onFinish?: () => void | Promise<void>;
-  }) => {
+  }) {
+    if (mocks.useRealSession) {
+      return realChatSession(options as Parameters<typeof realChatSession>[0]);
+    }
     mocks.captureChatOptions(options);
     return {
       messages: mocks.streamedMessages ?? options.messages,
@@ -94,8 +103,8 @@ vi.mock("./use-chat-session", () => ({
       stop: vi.fn(),
       clearError: mocks.clearError,
     };
-  },
-}));
+  }
+});
 
 vi.mock("@clerk/nextjs", () => ({
   useClerk: () => ({ billing: {} }),
@@ -186,12 +195,15 @@ vi.mock("@/lib/chat-client", async (importOriginal) => {
           Array.isArray(message.parts) && message.parts.length > 0
             ? message.parts
             : [{ type: "text", text: message.content ?? "" }],
+        annotations: message.usage ? [message.usage] : undefined,
       })),
     extractTextFromParts: (parts: Array<{ type: string; text?: string }>) =>
       parts.find((part) => part.type === "text")?.text ?? "",
     hasPendingVoiceGeneration: (
       messages: Parameters<typeof original.hasPendingVoiceGeneration>[0],
-    ) => mocks.voicePolling && original.hasPendingVoiceGeneration(messages),
+    ) =>
+      (mocks.voicePolling || mocks.useRealSession) &&
+      original.hasPendingVoiceGeneration(messages),
     hasPersistedAssistantResponseForClientMessage: (
       messages: Array<{
         role: string;
@@ -699,6 +711,7 @@ beforeEach(() => {
   mocks.consumePendingRoutineChatContext.mockReturnValue(null);
   mocks.clientCollectors.length = 0;
   mocks.streamedMessages = null;
+  mocks.useRealSession = false;
   mocks.createClientTraceCollector.mockImplementation(
     ({ clientMessageId }: { clientMessageId: string }) => {
       const collector = {
@@ -1054,9 +1067,8 @@ describe("ChatConversationClient pagination and recovery", () => {
     await user.click(screen.getByRole("button", { name: "Salva modifica" }));
     await waitFor(() => expect(mocks.sendMessage).toHaveBeenCalledTimes(2));
     expect(mocks.clientCollectors[1]?.clientMessageId).toBe("user-new");
-    // The refreshed conversation no longer has the message, so there is none to
-    // replace.
-    expect(mocks.setMessages).toHaveBeenLastCalledWith([]);
+    // The edited message is no longer on screen, so there is none to replace.
+    expect(lastShownMessages()).toEqual([]);
     expect(mocks.sendMessage.mock.calls[1]?.[0]).toEqual({
       id: "user-new",
       role: "user",
@@ -1186,9 +1198,68 @@ describe("ChatConversationClient pagination and recovery", () => {
     expect(fetchMock).toHaveBeenCalledOnce();
 
     traceSubmission.resolve(new Response(null, { status: 204 }));
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(mocks.setMessages).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(mocks.setMessages).toHaveBeenCalledTimes(1));
   });
+
+  it.each([
+    ["an ordinary owner", "Test", undefined, 1],
+    ["an owner whose new chat has no title yet", "Nuova Chat", undefined, 2],
+    ["a viewer of the diagnostics", "Test", { version: 1 }, 2],
+  ])(
+    "downloads the chat again after a stored trace only for %s",
+    async (_, title, serverTrace, downloads) => {
+      mocks.isGuest = false;
+      const traceSubmission = deferredResponse();
+      const stored = traceSubmission.promise.then(() => "stored");
+      mocks.submitClientTrace.mockReturnValueOnce(stored);
+      const user = userEvent.setup();
+      renderConversation({ ...initialChatData, title });
+      await user.type(
+        screen.getByRole("textbox", { name: "Messaggio di test" }),
+        "Persisti profiler",
+      );
+      await user.click(screen.getByRole("button", { name: "Invia test" }));
+      const collector = mocks.clientCollectors[0];
+      const persistedData = {
+        ...initialChatData,
+        title,
+        messages: [
+          ...initialChatData.messages,
+          {
+            id: "assistant-profiled",
+            role: "assistant" as const,
+            content: "Profilata",
+            parts: [{ type: "text", text: "Profilata" }],
+            sourceClientMessageId: collector?.clientMessageId,
+            createdAt: "2026-08-12T12:00:00.000Z",
+            usage: { inputTokens: 30, outputTokens: 12, cost: 0, serverTrace },
+          },
+        ],
+      } as ChatData;
+      const fetchMock = vi.fn(async () => Response.json(persistedData));
+      vi.stubGlobal("fetch", fetchMock);
+      const chatOptions = mocks.captureChatOptions.mock.calls.at(-1)?.[0] as {
+        onFinish: () => void;
+      };
+      act(() => chatOptions.onFinish());
+      await waitFor(() =>
+        expect(mocks.submitClientTrace).toHaveBeenCalledOnce(),
+      );
+
+      // The page reads the trace result before this test does.
+      await act(async () => {
+        traceSubmission.resolve(new Response(null, { status: 204 }));
+        await stored;
+      });
+
+      expect(fetchMock).toHaveBeenCalledTimes(downloads);
+      // Each download reaches the screen.
+      await waitFor(() =>
+        expect(mocks.setMessages).toHaveBeenCalledTimes(downloads),
+      );
+    },
+  );
 
   it("keeps guest and model-comparison responses outside canonical client tracing", async () => {
     const user = userEvent.setup();
@@ -2228,7 +2299,7 @@ describe("ChatConversationClient pagination and recovery", () => {
         parts: [{ type: "text", text: "Domanda nuova" }],
       }),
     );
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(lastShownMessages()).toEqual([]);
     expect(mocks.toastError).toHaveBeenCalledOnce();
   });
@@ -2635,11 +2706,13 @@ describe("ChatConversationClient pagination and recovery", () => {
   });
 
   it("keeps the composer busy during an edit, and gives the text back when it is stopped", async () => {
+    // The server stores the edit only after Stop.
+    const patch = deferredResponse();
     vi.stubGlobal(
       "fetch",
       vi
         .fn()
-        .mockResolvedValueOnce(new Response(null, { status: 204 }))
+        .mockReturnValueOnce(patch.promise)
         .mockReturnValue(new Promise(() => {})),
     );
     const user = userEvent.setup();
@@ -2652,6 +2725,7 @@ describe("ChatConversationClient pagination and recovery", () => {
     await user.click(screen.getByRole("button", { name: "Salva modifica" }));
     expect(send.disabled).toBe(true);
     await user.click(screen.getByRole("button", { name: "Ferma test" }));
+    await act(async () => patch.resolve(new Response(null, { status: 204 })));
 
     expect(send.disabled).toBe(false);
     expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe(
@@ -2660,6 +2734,126 @@ describe("ChatConversationClient pagination and recovery", () => {
     expect(mocks.sendMessage).not.toHaveBeenCalled();
     expect(mocks.toastError).not.toHaveBeenCalled();
   });
+
+  it("keeps an edited prompt on screen while the voice of its old answer is checked", async () => {
+    mocks.isGuest = false;
+    mocks.useRealSession = true;
+    const withPendingVoice = {
+      ...initialChatData,
+      messages: [
+        initialChatData.messages[0],
+        {
+          ...initialChatData.messages[1],
+          voice: { status: "PENDING", isExplicitRequest: false },
+        },
+      ],
+    } as ChatData;
+    const reads: string[] = [];
+    let isAnswerRequested = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === "PATCH")
+          return new Response(null, { status: 204 });
+        if (init?.method === "POST") {
+          // The replacement is still on its way when the voice check reads.
+          isAnswerRequested = true;
+          return new Promise<Response>(() => {});
+        }
+        reads.push(String(url));
+        // The server has deleted the old turn and not stored the new one yet.
+        return Response.json({ messages: [{ id: "assistant-new" }] });
+      }),
+    );
+    // The voice check waits while the tab is hidden, as jsdom reports it.
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const user = userEvent.setup();
+    renderConversation(withPendingVoice);
+
+    await user.click(screen.getByRole("button", { name: "Modifica" }));
+    await user.click(screen.getByRole("button", { name: "Salva modifica" }));
+    await waitFor(() => expect(isAnswerRequested).toBe(true));
+    expect(reads).toEqual([]);
+    // The voice check asks 300 ms after the chat opens.
+    await waitFor(
+      () =>
+        expect(reads).toEqual([
+          "/api/chats/chat-1/voice-status?ids=assistant-new",
+        ]),
+      { timeout: 3_000 },
+    );
+    await act(async () => {});
+
+    expect(messageOrder()).toEqual(["Domanda nuova"]);
+  });
+
+  it.each([
+    ["while the new answer is written", false, ["Domanda nuova"]],
+    ["after Stop kept the edit unsent", true, []],
+  ])(
+    "does not bring an edited message back from a read older than the edit, %s",
+    async (_when, isStopped, shown) => {
+      mocks.useRealSession = true;
+      const [question, answer] = initialChatData.messages;
+      const beforeEdit: ChatData = {
+        ...initialChatData,
+        messages: [{ ...question, clientMessageId: "sent-earlier" }, answer],
+      };
+      const oldRead = deferredResponse();
+      const patch = deferredResponse();
+      const requests: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+          const method = init?.method ?? "GET";
+          requests.push(method);
+          if (method === "PATCH") return patch.promise;
+          if (method === "GET") return oldRead.promise;
+          if (requests.length > 1) return new Promise<Response>(() => {});
+          return new Response(
+            [
+              { type: "start", messageId: "assistant-second" },
+              { type: "text-start", id: "text" },
+              { type: "text-delta", id: "text", delta: "Seconda risposta" },
+              { type: "text-end", id: "text" },
+              { type: "finish" },
+            ]
+              .map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`)
+              .join(""),
+            { headers: { "content-type": "text/event-stream" } },
+          );
+        }),
+      );
+      const user = userEvent.setup();
+      renderConversation(beforeEdit);
+      await user.type(
+        screen.getByRole("textbox", { name: "Messaggio di test" }),
+        "Seconda domanda",
+      );
+      await user.click(screen.getByRole("button", { name: "Invia test" }));
+      // The answer is complete, and the read that follows it is still on its way.
+      await waitFor(() => expect(requests).toEqual(["POST", "GET"]));
+
+      await user.click(screen.getByRole("button", { name: "Modifica" }));
+      await user.click(screen.getByRole("button", { name: "Salva modifica" }));
+      await waitFor(() => expect(requests).toEqual(["POST", "GET", "PATCH"]));
+      if (isStopped)
+        await user.click(screen.getByRole("button", { name: "Ferma test" }));
+      await act(async () => patch.resolve(new Response(null, { status: 204 })));
+      await waitFor(() =>
+        expect(
+          screen.queryAllByRole("listitem").map((item) => item.textContent),
+        ).toEqual(shown),
+      );
+      expect(requests.slice(3)).toEqual(isStopped ? [] : ["POST"]);
+
+      await act(async () => oldRead.resolve(Response.json(beforeEdit)));
+
+      expect(
+        screen.queryAllByRole("listitem").map((item) => item.textContent),
+      ).toEqual(shown);
+    },
+  );
 
   it("keeps the old answer when a regeneration is stopped while its code loads", async () => {
     const fetchMock = vi.fn();

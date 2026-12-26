@@ -58,7 +58,7 @@ import {
   pendingVoiceIds,
   watchVoiceStatus,
 } from "@/lib/voice/status-poll";
-import type { AttachmentData, ChatData } from "@/types/chat";
+import type { AttachmentData, ChatData, Usage } from "@/types/chat";
 import { ChatHeader } from "../../../(chat)/components/ChatHeader";
 import { ChatInput } from "../../../(chat)/components/ChatInput";
 import { DeferredConfirmDialog } from "../../../(chat)/components/deferred-dialogs";
@@ -543,12 +543,21 @@ export function ChatConversationClient({
           );
           if (persistedAssistant) {
             completedCollector.markPersistedMessageResolved();
+            // Only a viewer of the expanded diagnostics, whose messages carry
+            // the server trace, sees the stored trace after a new download.
+            // A new chat gets its generated title after its first answer.
+            const { annotations } = persistedAssistant as {
+              annotations?: Usage[];
+            };
+            const needsDownload =
+              Boolean(annotations?.[0]?.serverTrace) ||
+              chatData.title === "Nuova Chat";
             void submitClientTrace({
               chatId,
               collector: completedCollector,
             })
               .then(async (result) => {
-                if (result !== "stored") return;
+                if (result !== "stored" || !needsDownload) return;
                 const reconciledMessages = await refreshChatData();
                 if (reconciledMessages) setMessages(reconciledMessages);
               })
@@ -1536,12 +1545,17 @@ export function ChatConversationClient({
   const stopWaitingRef = useRef<(() => void) | null>(null);
   /** Ends with a rejection what a message waits for, when Stop is pressed. */
   const createStoppableWait = () => {
+    let isStopped = false;
     const stopped = new Promise<never>((_, reject) => {
-      stopWaitingRef.current = () => reject(new MessageNotSentError());
+      stopWaitingRef.current = () => {
+        isStopped = true;
+        reject(new MessageNotSentError());
+      };
     });
     // Stop can come while nothing waits.
     stopped.catch(() => {});
-    return <T,>(work: Promise<T>) => Promise.race([work, stopped]);
+    return <T,>(work: Promise<T>) =>
+      isStopped ? stopped : Promise.race([work, stopped]);
   };
 
   const handleSubmit = async (
@@ -1769,9 +1783,13 @@ export function ChatConversationClient({
         isOldMessageDeleted = true;
         setEditingMessageId(null);
         setEditContent("");
+        // The request carries only the new message, and the answer's own
+        // download brings the chat as the server keeps it.
         setMessages(() => previousMessages);
-        const refreshedMessages = await orStopped(refreshChatData());
-        if (refreshedMessages) setMessages(refreshedMessages);
+        // A read that began before the edit would bring the old message back.
+        latestReadRef.current = Promise.resolve(previousMessages);
+        // Stop pressed while the server stored the edit.
+        await orStopped(Promise.resolve());
         beginClientTrace(editedMessageId);
         resentMessageRef.current = { id: editedMessageId, text: newContent };
         // A new message: the server has just deleted the one it replaces.
