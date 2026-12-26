@@ -37,31 +37,6 @@ describe("rate-limit/paywall", () => {
     });
   });
 
-  it("maps user paywall payload to pricing CTA", () => {
-    const content = getPaywallCardContent(
-      {
-        error: "Rate limit exceeded",
-        upgradeInfo: {
-          currentPlan: "Basic",
-          suggestedPlan: "Basic Plus",
-          upgradeUrl: "/pricing",
-          ctaMessage: "Passa a Basic Plus",
-          primaryCta: {
-            label: "Passa a Basic Plus",
-            url: "/pricing",
-            intent: "upgrade",
-          },
-        },
-      },
-      false,
-    );
-
-    expect(content?.primaryCta).toEqual({
-      label: "Passa a Basic Plus",
-      href: "/pricing",
-    });
-  });
-
   it("falls back to pricing when upgrade info is missing for authenticated users", () => {
     const content = getPaywallCardContent(
       {

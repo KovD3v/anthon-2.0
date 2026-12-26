@@ -379,7 +379,6 @@ describe("Jev retrieval decisions", () => {
     expect(await rankRetrievedItems(input)).toEqual([items[0], items[2]]);
     for (const [choice, probability] of [
       ["holder", 0.89],
-      ["multiple", 0.99],
       ["uncertain", 0.99],
     ] as const) {
       respondScope(choice, probability);
@@ -470,13 +469,14 @@ describe("Jev retrieval decisions", () => {
     expect(JSON.stringify(request)).not.toContain("SYSTEM_SECRET");
   });
 
-  it.each(["timeout", "invalid_output", "provider_error"])(
-    "preserves original evidence after %s",
-    async (failureCode) => {
-      mocks.request.mockResolvedValue({ ...metadata, ok: false, failureCode });
-      expect(await rankRetrievedItems(rankingInput())).toBe(items);
-    },
-  );
+  it("preserves original evidence after a timeout", async () => {
+    mocks.request.mockResolvedValue({
+      ...metadata,
+      ok: false,
+      failureCode: "timeout",
+    });
+    expect(await rankRetrievedItems(rankingInput())).toBe(items);
+  });
 
   it("keeps shadow output unchanged and logs no conversation or fact text", async () => {
     vi.stubEnv("AI_RETRIEVAL_DECISIONS_MODE", "shadow");

@@ -106,6 +106,55 @@ describe("POST /api/admin/ai-traces/[traceId]", () => {
     });
   });
 
+  it("shows a legacy trace that holds file bytes as a file description", async () => {
+    // Rows written before the summary hold typed arrays as {"0":255,...}.
+    mocks.decryptAiTurnTrace.mockReturnValue(
+      JSON.parse(
+        JSON.stringify({
+          messages: [
+            {
+              role: "user",
+              content: [
+                {
+                  type: "file",
+                  data: new Uint8Array(2_048).fill(255),
+                  mediaType: "application/msword",
+                },
+              ],
+            },
+          ],
+          toolCalls: [],
+        }),
+      ),
+    );
+
+    const response = await POST(
+      new Request("http://localhost/api/admin/ai-traces/trace-1", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          purpose: "DEBUGGING",
+          reason: "Investigate attachment turn",
+          caseId: "INC-124",
+        }),
+      }),
+      { params: Promise.resolve({ traceId: "trace-1" }) },
+    );
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.trace.payload.messages[0].content[0]).toEqual({
+      type: "file",
+      mediaType: "application/msword",
+      data: expect.objectContaining({
+        omitted: "file-data",
+        encoding: "serialized-bytes",
+        bytes: 2_048,
+      }),
+    });
+    expect(JSON.stringify(body)).not.toContain('"2047":255');
+  });
+
   it.each([
     ["purpose", { reason: "Investigate provider failure", caseId: "INC-123" }],
     ["reason", { purpose: "DEBUGGING", caseId: "INC-123" }],

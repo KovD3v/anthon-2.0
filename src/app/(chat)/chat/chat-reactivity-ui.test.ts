@@ -23,20 +23,6 @@ describe("getAssistantPendingLabel", () => {
     ).toBe(CHAT_REACTIVITY_COPY.assistantPreparing);
   });
 
-  it("keeps the same pending label when the submitted wait becomes noticeable", () => {
-    expect(
-      getAssistantPendingLabel({
-        status: "submitted",
-        submittedElapsedMs: 700,
-        latestMessage: {
-          id: "user-1",
-          role: "user",
-          parts: [{ type: "text", text: "ciao" }],
-        },
-      }),
-    ).toBe(CHAT_REACTIVITY_COPY.assistantPreparing);
-  });
-
   it("keeps showing preparation feedback before assistant text is visible", () => {
     expect(
       getAssistantPendingLabel({

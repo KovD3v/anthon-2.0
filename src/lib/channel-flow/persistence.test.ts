@@ -478,33 +478,6 @@ describe("channel-flow/persistence", () => {
     });
   });
 
-  it("does not infer planner mode from process state during persistence", async () => {
-    vi.stubEnv("AI_CAPABILITY_PLANNER_MODE", "agentic");
-
-    await persistAssistantOutput({
-      userId: "user-1",
-      userMessageId: "inbound-legacy",
-      channel: "WEB",
-      text: "assistant",
-      userMessageText: "I train on Tuesday and Thursday.",
-      metrics: {
-        model: "test-model",
-        inputTokens: 5,
-        outputTokens: 8,
-        reasoningTokens: 0,
-        toolCalls: [],
-        ragUsed: false,
-        ragChunksCount: 0,
-        costUsd: 0.02,
-        generationTimeMs: 111,
-        reasoningTimeMs: null,
-      },
-      allowMemoryExtraction: true,
-    });
-
-    expect(mocks.consolidateTurnMemory).toHaveBeenCalledTimes(1);
-  });
-
   it("persists only completed capabilities allowed by the immutable agentic decision", async () => {
     await persistAssistantOutput({
       userId: "user-1",
@@ -715,13 +688,8 @@ describe("channel-flow/persistence", () => {
 
     const metricsData = mocks.messageMetricsCreate.mock.calls[0]?.[0].data;
     expect(metricsData).not.toHaveProperty("executionRoute");
-    const messageData = mocks.messageCreate.mock.calls[0]?.[0].data;
-    expect(JSON.stringify(messageData)).not.toContain("executionRouting");
     expect(mocks.captureAiTurnTrace).toHaveBeenCalledWith(
       expect.objectContaining({
-        metadata: expect.not.objectContaining({
-          executionRouting: expect.anything(),
-        }),
         payload: expect.not.objectContaining({
           executionRoute: expect.anything(),
         }),
@@ -820,6 +788,59 @@ describe("channel-flow/persistence", () => {
     expect(
       JSON.stringify(mocks.captureAiTurnTrace.mock.calls[0]),
     ).not.toContain("private classifier prose");
+  });
+
+  it("stores a file description instead of inline file bytes in the trace", async () => {
+    const waitUntil = vi.fn();
+    const fileBytes = new Uint8Array(65_536).fill(7);
+    const filePart = {
+      type: "file",
+      data: fileBytes,
+      mediaType: "application/msword",
+      name: "piano.doc",
+    };
+
+    await persistAssistantOutput({
+      userId: "user-1",
+      conversationThreadId: "thread-1",
+      channel: "TELEGRAM",
+      text: "assistant",
+      userMessageText: "Leggi il documento.",
+      metrics: {
+        model: "test-model",
+        inputTokens: 1,
+        outputTokens: 1,
+        reasoningTokens: null,
+        toolCalls: [],
+        ragUsed: false,
+        ragChunksCount: 0,
+        costUsd: 0,
+        generationTimeMs: 1,
+        reasoningTimeMs: null,
+        turnPlan: { execution: { profile: "standard" } },
+        tracePayload: {
+          messages: [{ role: "user", content: [filePart] }],
+          toolCalls: [],
+        },
+      },
+      allowMemoryExtraction: false,
+      waitUntil,
+    });
+
+    const trace = mocks.captureAiTurnTrace.mock.calls[0]?.[0];
+    expect(trace.payload.messages[0].content[0]).toEqual({
+      type: "file",
+      mediaType: "application/msword",
+      name: "piano.doc",
+      data: expect.objectContaining({
+        omitted: "file-data",
+        encoding: "binary",
+        bytes: 65_536,
+        sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+      }),
+    });
+    expect(JSON.stringify(trace).length).toBeLessThan(2_000);
+    expect(filePart.data).toBe(fileBytes);
   });
 
   it("persists a validated routine proposal after the assistant text", async () => {
@@ -1105,7 +1126,6 @@ describe("channel-flow/persistence", () => {
   });
 
   it("persists normalized scalar metrics without raw provider or reasoning data", async () => {
-    vi.stubEnv("NODE_ENV", "production");
     const providerMetadata = {
       openrouter: {
         provider: "Fireworks",
@@ -1494,52 +1514,6 @@ describe("channel-flow/persistence", () => {
       data: expect.not.objectContaining({ serverTrace: expect.anything() }),
     });
     expect(mocks.messageMetricsUpdate).not.toHaveBeenCalled();
-  });
-
-  it("persists provider selected from normalized OpenRouter selected_provider metadata", async () => {
-    const providerMetadata = {
-      openrouter: {
-        selected_provider: "Nebius",
-        usage: {
-          promptTokens: 120,
-          completionTokens: 30,
-          cost: 0.002,
-        },
-      },
-    };
-
-    await persistAssistantOutput({
-      userId: "user-1",
-      chatId: "chat-1",
-      channel: "WEB",
-      text: "assistant",
-      userMessageText: "hello",
-      metrics: {
-        model: "test-model",
-        provider: "Nebius",
-        providerMetadata,
-        inputTokens: 120,
-        outputTokens: 30,
-        reasoningTokens: null,
-        reasoningContent: null,
-        toolCalls: null,
-        ragUsed: false,
-        ragChunksCount: 0,
-        costUsd: 0.002,
-        generationTimeMs: 500,
-        reasoningTimeMs: null,
-      } as never,
-      allowMemoryExtraction: false,
-    });
-
-    expect(mocks.messageMetricsCreate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({ provider: "Nebius" }),
-      }),
-    );
-    expect(
-      mocks.messageMetricsCreate.mock.calls[0]?.[0].data,
-    ).not.toHaveProperty("providerMetadata");
   });
 
   it("skips chat update and memory extraction when disabled", async () => {

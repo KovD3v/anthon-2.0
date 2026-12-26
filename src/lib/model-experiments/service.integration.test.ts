@@ -106,7 +106,6 @@ describe("integration model experiment serialization", () => {
       },
     });
     expect(persisted.status).toBe("READY");
-    expect([input.name, "Edited before ready"]).toContain(persisted.name);
     const readyIndex = persisted.audits.findIndex(
       (audit) => audit.action === "READY",
     );

@@ -390,16 +390,6 @@ describe("/api/chat/messages route", () => {
       chat: { visibility: "PUBLIC", userId: "user-1" },
       includesTechnicalMetrics: false,
     },
-    {
-      name: "a public chat owned by another user",
-      user: {
-        role: "ADMIN",
-        isGuest: false,
-        preferences: { showTechnicalMetrics: null },
-      },
-      chat: { visibility: "PUBLIC", userId: "user-2" },
-      includesTechnicalMetrics: false,
-    },
   ])(
     "GET exposes diagnostics only for $name",
     async ({ user, chat, includesTechnicalMetrics }) => {

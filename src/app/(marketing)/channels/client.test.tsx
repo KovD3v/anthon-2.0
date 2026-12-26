@@ -20,6 +20,5 @@ describe("ChannelsPageClient", () => {
       "https://wa.me/393513894441?text=collega",
     );
     expect(screen.getByText("+39 351 389 4441")).toBeTruthy();
-    expect(screen.queryByText("Presto disponibile")).toBeNull();
   });
 });

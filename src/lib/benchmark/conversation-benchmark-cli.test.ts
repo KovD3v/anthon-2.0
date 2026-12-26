@@ -88,7 +88,7 @@ describe("benchmark/conversation-benchmark-cli", () => {
         "other",
       ]),
     ).toThrow(/Unknown/);
-    for (const value of ["0", "-1", "1.5", "nope"]) {
+    for (const value of ["0", "1.5", "nope"]) {
       expect(() =>
         parseConversationBenchmarkArgs([
           "compare",

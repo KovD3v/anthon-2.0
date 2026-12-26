@@ -4,6 +4,7 @@ import { Pause, Play, VolumeX } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { RECORDING_FILE_NAME } from "./audio-recording";
 
 interface AudioPlayerProps {
   src: string;
@@ -289,7 +290,7 @@ export function AudioPlayer({
                   "text-[9px] font-semibold uppercase tracking-[0.14em]",
               )}
             >
-              {name ? name.replace(/^recording_\d+\.wav$/, "Vocale") : "Audio"}
+              {name ? name.replace(RECORDING_FILE_NAME, "Vocale") : "Audio"}
             </span>
           </div>
           <span

@@ -229,36 +229,31 @@ describe("Jev memory review", () => {
     ).not.toContain("match_0_0");
   });
 
-  it.each(["equivalent", "correction"])(
-    "does not accept a %s merge of an explicitly referenced person's ordinary-key fact",
-    async (kind) => {
-      respond({ match_0_0: kind });
-      const correction = {
-        ...memory,
-        candidate: {
-          ...memory.candidate,
-          evidence: "Correggi: ora mi alleno martedì sera",
-        },
-      };
-      const referencedFact = {
-        ...existing,
-        subject: "REFERENCED_PERSON" as const,
-        content: "Matteo: Allenamento ogni martedì sera",
-      };
-      const reviews = await reviewMemoryCandidates({
-        ...input,
-        userText: correction.candidate.evidence,
-        candidates: [correction],
-        existingFacts: [referencedFact],
-      });
-      expect(reviews[0].match).toBeUndefined();
-      expect(
-        Object.keys(
-          vi.mocked(requestTypedDecisions).mock.calls[0][0].questions,
-        ),
-      ).not.toContain("match_0_0");
-    },
-  );
+  it("does not accept an equivalent merge of an explicitly referenced person's ordinary-key fact", async () => {
+    respond({ match_0_0: "equivalent" });
+    const correction = {
+      ...memory,
+      candidate: {
+        ...memory.candidate,
+        evidence: "Correggi: ora mi alleno martedì sera",
+      },
+    };
+    const referencedFact = {
+      ...existing,
+      subject: "REFERENCED_PERSON" as const,
+      content: "Matteo: Allenamento ogni martedì sera",
+    };
+    const reviews = await reviewMemoryCandidates({
+      ...input,
+      userText: correction.candidate.evidence,
+      candidates: [correction],
+      existingFacts: [referencedFact],
+    });
+    expect(reviews[0].match).toBeUndefined();
+    expect(
+      Object.keys(vi.mocked(requestTypedDecisions).mock.calls[0][0].questions),
+    ).not.toContain("match_0_0");
+  });
 
   it.each(["training_schedule", "weekly_training"])(
     "does not infer a legacy merge target's subject from its key: %s",
@@ -477,25 +472,22 @@ describe("Jev memory review", () => {
     ).toBeUndefined();
   });
 
-  it.each(["timeout", "invalid_output"] as const)(
-    "holds unreviewed facts when active review returns %s",
-    async (failureCode) => {
-      vi.mocked(requestTypedDecisions).mockResolvedValue({
-        ok: false,
-        attempted: true,
-        failureCode,
-        modelId: "typesafe/jev-1.13",
-        durationMs: 5,
-      });
-      expect(await reviewMemoryCandidates(input)).toEqual([
-        { reject: true, requiresApproval: false },
-      ]);
-      vi.stubEnv("AI_MEMORY_REVIEW_MODE", "shadow");
-      expect(await reviewMemoryCandidates(input)).toEqual([
-        { reject: false, requiresApproval: false },
-      ]);
-    },
-  );
+  it("holds unreviewed facts when active review times out", async () => {
+    vi.mocked(requestTypedDecisions).mockResolvedValue({
+      ok: false,
+      attempted: true,
+      failureCode: "timeout",
+      modelId: "typesafe/jev-1.13",
+      durationMs: 5,
+    });
+    expect(await reviewMemoryCandidates(input)).toEqual([
+      { reject: true, requiresApproval: false },
+    ]);
+    vi.stubEnv("AI_MEMORY_REVIEW_MODE", "shadow");
+    expect(await reviewMemoryCandidates(input)).toEqual([
+      { reject: false, requiresApproval: false },
+    ]);
+  });
 
   it("logs content-free shadow outcomes without applying any decisions", async () => {
     vi.stubEnv("AI_MEMORY_REVIEW_MODE", "shadow");

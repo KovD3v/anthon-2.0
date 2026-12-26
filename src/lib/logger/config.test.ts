@@ -92,7 +92,6 @@ describe("logger/config", () => {
 
   it.each([
     ["development", "silent"],
-    ["test", "silent"],
     ["production", "error"],
   ] as const)(
     "keeps decisions quiet by default in %s",

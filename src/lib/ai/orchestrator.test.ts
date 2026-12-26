@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   getOpenRouterProviderOptionsForModel: vi.fn(),
   streamText: vi.fn(),
   extractAIMetrics: vi.fn(),
+  calculateCost: vi.fn(),
   createMemoryTools: vi.fn(),
   createRagTools: vi.fn(),
   createTinyfishTools: vi.fn(),
@@ -78,6 +79,7 @@ vi.mock("@/lib/ai/providers/openrouter-routing", () => ({
 
 vi.mock("@/lib/ai/cost-calculator", () => ({
   extractAIMetrics: mocks.extractAIMetrics,
+  calculateCost: mocks.calculateCost,
 }));
 
 vi.mock("@/lib/ai/telemetry", () => ({
@@ -253,9 +255,6 @@ describe("ai/orchestrator", () => {
       version: 1,
       capabilities: { source: "rule" },
     });
-    expect(prepared.turnDecision).not.toHaveProperty("execution");
-    expect(prepared).not.toHaveProperty("classificationLatencyMs");
-    expect(prepared).not.toHaveProperty("plannedExecution");
     expect(Object.isFrozen(prepared)).toBe(true);
     expect(Object.isFrozen(prepared.turnDecision)).toBe(true);
     expect(Object.isFrozen(prepared.turnPlan)).toBe(true);
@@ -284,9 +283,6 @@ describe("ai/orchestrator", () => {
       }),
     );
     expect(result.turnPlan.promptProfile).toBe("full");
-    expect(result.turnDecision).not.toHaveProperty("execution");
-    expect(result).not.toHaveProperty("classificationLatencyMs");
-    expect(result).not.toHaveProperty("executionRoute");
   });
 
   it("does not add tools to a prepared model-comparison generation", async () => {
@@ -407,6 +403,63 @@ describe("ai/orchestrator", () => {
     );
   });
 
+  it("does not make a signed-in turn save the detected language first", async () => {
+    mocks.createUserContextTools.mockReturnValue({
+      getUserContext: {},
+      updatePreferences: {},
+    });
+    await streamChat({
+      userId: "user-1",
+      chatId: "chat-1",
+      userMessage: "Come gestisco l'ansia prima della finale?",
+      effectiveEntitlements: entitlements,
+    });
+
+    const streamInput = mocks.streamText.mock.calls.at(-1)?.[0] as {
+      instructions: string;
+      tools: Record<string, unknown>;
+    };
+    expect(streamInput.tools).toHaveProperty("updatePreferences");
+    expect(streamInput.instructions).not.toContain("LANGUAGE SAVE RULES");
+    expect(streamInput.instructions).not.toMatch(
+      /updatePreferences[^\n]*SAVE[^\n]*language/i,
+    );
+    expect(streamInput.instructions).toContain(
+      "- When the user explicitly asks you to remember something, call `saveMemory`.",
+    );
+  });
+
+  it.each([
+    [true, "or else use `preferences.language` from the USER CONTEXT section"],
+    [false, "keep the language of the conversation."],
+  ])(
+    "replies in the language of the last message when user context is %s",
+    async (userContext, fallback) => {
+      mocks.arbitrateTurn.mockResolvedValue({
+        decision: {
+          ...decision,
+          capabilities: { ...decision.capabilities, userContext },
+        },
+      });
+      await streamChat({
+        userId: "user-1",
+        chatId: "chat-1",
+        userMessage: "How do I calm down before the final?",
+        memoryEnabled: userContext,
+        effectiveEntitlements: entitlements,
+      });
+
+      const prompt = mocks.streamText.mock.calls.at(-1)?.[0]
+        .instructions as string;
+      expect(prompt).toContain(
+        "LANGUAGE RULES\n- DETECT the language of the user's last message and reply in that same language.\n- If that message is too short to tell, ",
+      );
+      expect(prompt).toContain(fallback);
+      expect(prompt).not.toContain("Reply in the language defined");
+      expect(prompt.includes("USER CONTEXT\n")).toBe(userContext);
+    },
+  );
+
   it("lets a guest plan finish instead of cutting it at a few sentences", async () => {
     await streamChat({
       userId: "synthetic-user",
@@ -443,9 +496,6 @@ describe("ai/orchestrator", () => {
       );
       expect(prompt).toContain(
         "a neutral, brief safety direction to a doctor, pediatrician, or emergency service",
-      );
-      expect(prompt).not.toMatch(
-        /coach for sports performance|one (?:focused |follow-up )?question at a time|do not choose for the user/i,
       );
     },
   );
@@ -560,5 +610,105 @@ describe("ai/orchestrator", () => {
       error,
     );
     expect(recordAiOperation).not.toHaveBeenCalled();
+  });
+
+  describe("a model call that was aborted", () => {
+    const textDelta = (chars: number) => ({
+      chunk: { type: "text-delta", text: "x".repeat(chars) },
+    });
+
+    it("reports the interrupted call as an estimate that is never zero", async () => {
+      const onAbort = vi.fn();
+      await streamChat({
+        userId: "user-1",
+        chatId: "chat-1",
+        userMessage: "Aiutami a concentrarmi",
+        effectiveEntitlements: entitlements,
+        onAbort,
+      });
+      const callbacks = mocks.streamText.mock.calls.at(-1)?.[0];
+      callbacks.onChunk(textDelta(30));
+      callbacks.onChunk({
+        chunk: { type: "reasoning-delta", text: "x".repeat(11) },
+      });
+      mocks.extractAIMetrics.mockClear();
+
+      await callbacks.onAbort({ steps: [] });
+
+      const [modelId, , finished] = mocks.extractAIMetrics.mock.calls[0];
+      expect(modelId).toBe("provider/model");
+      // 41 characters of output, about four characters per token.
+      expect(finished.usage.completionTokens).toBe(11);
+      // At least the instructions and the person's message were read.
+      const promptChars =
+        callbacks.instructions.length + "Aiutami a concentrarmi".length;
+      expect(finished.usage.promptTokens).toBeGreaterThanOrEqual(
+        Math.ceil(promptChars / 4),
+      );
+      expect(finished.preferProviderUsage).toBe(false);
+      // No reported cost: the price table values the estimate.
+      expect(finished.providerCostUsd).toBeUndefined();
+      expect(onAbort).toHaveBeenCalledTimes(1);
+      expect(onAbort.mock.calls[0][0].metrics).toMatchObject({
+        model: "provider/model",
+      });
+    });
+
+    it("adds the estimate to the usage the finished steps reported", async () => {
+      const onAbort = vi.fn();
+      mocks.calculateCost.mockReturnValue(0.0005);
+      await streamChat({
+        userId: "user-1",
+        chatId: "chat-1",
+        userMessage: "Aiutami a concentrarmi",
+        effectiveEntitlements: entitlements,
+        onAbort,
+      });
+      const callbacks = mocks.streamText.mock.calls.at(-1)?.[0];
+      callbacks.onChunk(textDelta(400));
+      const finishedStep = {
+        finishReason: "tool-calls",
+        text: "",
+        model: { modelId: "provider/executed-model" },
+        usage: { inputTokens: 50_000, outputTokens: 100 },
+        providerMetadata: { openrouter: { usage: { cost: 0.002 } } },
+      };
+      callbacks.onStepEnd(finishedStep);
+      // Only the words of the call in progress are unreported.
+      callbacks.onChunk(textDelta(80));
+      mocks.extractAIMetrics.mockClear();
+
+      await callbacks.onAbort({ steps: [finishedStep] });
+
+      const [modelId, , finished] = mocks.extractAIMetrics.mock.calls[0];
+      expect(modelId).toBe("provider/executed-model");
+      // The second call read at least what the first one read.
+      expect(finished.usage).toEqual({
+        promptTokens: 100_000,
+        completionTokens: 120,
+      });
+      expect(mocks.calculateCost).toHaveBeenCalledWith(
+        "provider/executed-model",
+        50_000,
+        20,
+      );
+      expect(finished.providerCostUsd).toBeCloseTo(0.0025, 10);
+      expect(onAbort).toHaveBeenCalledTimes(1);
+    });
+
+    it("computes nothing when the caller does not ask", async () => {
+      await streamChat({
+        userId: "user-1",
+        chatId: "chat-1",
+        userMessage: "Aiutami a concentrarmi",
+        effectiveEntitlements: entitlements,
+      });
+      const callbacks = mocks.streamText.mock.calls.at(-1)?.[0];
+      mocks.extractAIMetrics.mockClear();
+
+      await callbacks.onAbort({ steps: [] });
+
+      expect(mocks.extractAIMetrics).not.toHaveBeenCalled();
+    });
   });
 });

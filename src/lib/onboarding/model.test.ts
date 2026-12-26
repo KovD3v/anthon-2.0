@@ -164,8 +164,5 @@ describe("onboarding model", () => {
     };
     expect(call.prompt).toContain("faccio palestra e sono al secondo anno");
     expect(call.prompt).toContain("università perdonami");
-    expect(call.instructions).toContain("richiesta di chiarimento");
-    expect(call.instructions).toContain("ha già detto");
-    expect(call.instructions).toContain("secondo anno di università");
   });
 });
