@@ -125,6 +125,7 @@ describe("MarkdownRenderer while an answer streams", () => {
     // A whole parse per update would read up to the full answer each time.
     expect(text.length).toBeGreaterThan(3000);
     expect(Math.max(...parsedLengths)).toBeLessThan(600);
+    act(() => root.unmount());
   });
 
   it("keeps the DOM of finished blocks while later ones grow", () => {
@@ -138,6 +139,7 @@ describe("MarkdownRenderer while an answer streams", () => {
     }
     expect(container.firstElementChild).toBe(first);
     expect(container.querySelectorAll("table")).toHaveLength(6);
+    act(() => root.unmount());
   });
 
   it("parses the whole answer once after it stops growing", () => {
@@ -199,5 +201,6 @@ describe("MarkdownRenderer while an answer streams", () => {
     expect(container.innerHTML).toBe(
       reference("Nuova risposta\n\n| a |\n|---|\n| 2 |\n\nfine\n"),
     );
+    act(() => root.unmount());
   });
 });
