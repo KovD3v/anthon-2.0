@@ -126,6 +126,11 @@ function getAudioFormat(mimeType: string): string {
     return "mp3";
   }
 
+  // OpenRouter names MP4 audio "m4a"; browsers record it as audio/mp4.
+  if (subtype === "mp4") {
+    return "m4a";
+  }
+
   return subtype;
 }
 

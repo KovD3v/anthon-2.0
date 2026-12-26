@@ -34,7 +34,7 @@ async function transcribeWithOpenRouterGemini({
     throw new Error("Audio payload is empty");
   }
 
-  const dataUri = `data:${mimeType};base64,${base64}`;
+  const dataUri = `data:${toGeminiAudioMimeType(mimeType)};base64,${base64}`;
 
   const response = await fetch(
     "https://openrouter.ai/api/v1/chat/completions",
@@ -127,6 +127,14 @@ async function transcribeWithOpenRouterGemini({
     provider: "openrouter-gemini",
     modelId: OPENROUTER_GEMINI_TRANSCRIPTION_MODEL_ID,
   };
+}
+
+/** Gemini lists MP4 audio as audio/m4a; browsers record it as audio/mp4. */
+function toGeminiAudioMimeType(mimeType: string) {
+  const normalized = mimeType.split(";")[0]?.trim().toLowerCase();
+  return normalized === "audio/mp4" || normalized === "audio/x-m4a"
+    ? "audio/m4a"
+    : mimeType;
 }
 
 function toOpenRouterProviderMetadata(
