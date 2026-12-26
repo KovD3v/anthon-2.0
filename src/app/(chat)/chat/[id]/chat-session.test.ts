@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ChatUIMessage } from "@/lib/chat-client";
+import { type ChatUIMessage, extractTextFromParts } from "@/lib/chat-client";
 import type { DeferredModule } from "../../lib/deferred-module";
 import {
   ChatSession,
@@ -298,5 +298,521 @@ describe("ChatSession", () => {
 
     expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/chat");
     expect(getTraceCollector).toHaveBeenCalledWith("web-1");
+  });
+});
+
+/** An answer the test writes word by word, as the server streams it. */
+function openAnswer() {
+  const encoder = new TextEncoder();
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  let signal: AbortSignal | null | undefined;
+  const write = (line: string) => controller.enqueue(encoder.encode(line));
+  return {
+    respond(init?: RequestInit) {
+      signal = init?.signal;
+      const body = new ReadableStream<Uint8Array>({
+        start(streamController) {
+          controller = streamController;
+        },
+      });
+      signal?.addEventListener("abort", () => controller.error(signal?.reason));
+      return new Response(body, {
+        headers: {
+          "content-type": "text/event-stream",
+          "x-vercel-ai-ui-message-stream": "v1",
+        },
+      });
+    },
+    push: (chunk: object) => write(`data: ${JSON.stringify(chunk)}\n\n`),
+    say: (delta: string) =>
+      write(
+        `data: ${JSON.stringify({ type: "text-delta", id: "t", delta })}\n\n`,
+      ),
+    drop: () => controller.error(new TypeError("Failed to fetch")),
+    connectionClosed: () => signal?.aborted === true,
+  };
+}
+
+describe("ChatSession: Stop on an answer of a signed-in person", () => {
+  /** Sends a message, shows "Ciao atleta" and leaves the answer running. */
+  async function startAnswer(isGuest = false) {
+    const answer = openAnswer();
+    let answerStop!: (response: Response | Error) => void;
+    const stopAnswered = new Promise<Response>((resolve, reject) => {
+      answerStop = (response) =>
+        response instanceof Error ? reject(response) : resolve(response);
+    });
+    fetchMock.mockImplementation(async (_input, init) =>
+      init?.method === "DELETE" ? stopAnswered : answer.respond(init),
+    );
+    const { engine, options, session } = createSession([], { isGuest });
+    await engine.arrive();
+    const sent = session.sendMessage(userMessage("web-1", "Domanda"));
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+    answer.push({ type: "start", messageId: "assistant-new" });
+    answer.push({ type: "text-start", id: "t" });
+    answer.say("Ciao ");
+    answer.say("atleta");
+    const text = (messages: ChatUIMessage[]) =>
+      extractTextFromParts(messages.at(-1)?.parts ?? []);
+    const shownText = () => text(session.state.shownMessages);
+    const receivedText = () => text(session.state.messages);
+    await vi.waitFor(() => expect(shownText()).toBe("Ciao atleta"));
+    const stopCalls = () =>
+      fetchMock.mock.calls.filter(([, init]) => init?.method === "DELETE");
+    return {
+      answer,
+      answerStop,
+      options,
+      receivedText,
+      sent,
+      session,
+      shownText,
+      stopCalls,
+    };
+  }
+  const stopped = (value: boolean) =>
+    Response.json({ stopped: value }, { status: value ? 200 : 202 });
+
+  it("asks the server to stop, keeps the screen as it was, then shows what was saved", async () => {
+    const turn = await startAnswer();
+    const { session } = turn;
+
+    const stopping = session.stop();
+
+    const [[url, init]] = turn.stopCalls();
+    expect(url).toBe("/api/chat");
+    expect(init?.keepalive).toBe(true);
+    expect(JSON.parse(String(init?.body))).toEqual({
+      clientMessageId: "web-1",
+      shownChars: "Ciao atleta".length,
+    });
+
+    // The server needs a moment: more words arrive and are not shown.
+    turn.answer.say(", altre parole");
+    await vi.waitFor(() =>
+      expect(turn.receivedText()).toBe("Ciao atleta, altre parole"),
+    );
+    expect(turn.shownText()).toBe("Ciao atleta");
+    expect(session.state.shownStatus).toBe("streaming");
+    expect(turn.answer.connectionClosed()).toBe(false);
+    expect(turn.options.onFinish).not.toHaveBeenCalled();
+
+    turn.answerStop(stopped(true));
+    await stopping;
+    await turn.sent;
+
+    expect(turn.answer.connectionClosed()).toBe(true);
+    expect(session.state.shownStatus).toBe("ready");
+    expect(turn.options.onFinish).toHaveBeenCalledOnce();
+    expect(turn.options.onError).not.toHaveBeenCalled();
+    // Still the text at the press, until the page brings the saved messages.
+    expect(turn.shownText()).toBe("Ciao atleta");
+    session.setMessages([
+      userMessage("web-1", "Domanda"),
+      {
+        id: "saved-1",
+        role: "assistant",
+        sourceClientMessageId: "web-1",
+        parts: [{ type: "text", text: "Ciao atleta" }],
+      },
+    ]);
+    expect(session.state.shownMessages.map(({ id }) => id)).toEqual([
+      "web-1",
+      "saved-1",
+    ]);
+  });
+
+  it("keeps the text at the press when the next message is sent before the saved messages arrive", async () => {
+    const turn = await startAnswer();
+    const { session } = turn;
+
+    const stopping = session.stop();
+    turn.answer.say(", altre parole");
+    await vi.waitFor(() =>
+      expect(turn.receivedText()).toBe("Ciao atleta, altre parole"),
+    );
+    turn.answerStop(stopped(true));
+    await stopping;
+    await turn.sent;
+
+    const next = openAnswer();
+    fetchMock.mockImplementation(async (_input, init) => next.respond(init));
+    void session.sendMessage(userMessage("web-2", "Altra domanda"));
+    await vi.waitFor(() =>
+      expect(session.state.shownMessages.at(-1)?.id).toBe("web-2"),
+    );
+
+    const stoppedAnswer = session.state.shownMessages.at(-2);
+    expect(extractTextFromParts(stoppedAnswer?.parts ?? [])).toBe(
+      "Ciao atleta",
+    );
+    expect(session.state.messages).toBe(session.state.shownMessages);
+  });
+
+  it("sends one request however often Stop is pressed", async () => {
+    const turn = await startAnswer();
+
+    const first = turn.session.stop();
+    const second = turn.session.stop();
+    void turn.session.stop();
+    expect(turn.stopCalls()).toHaveLength(1);
+
+    turn.answerStop(stopped(true));
+    await Promise.all([first, second, turn.sent]);
+    expect(turn.session.state.shownStatus).toBe("ready");
+  });
+
+  it.each([
+    ["cannot stop the turn", () => stopped(false)],
+    ["cannot be reached", () => new TypeError("Failed to fetch")],
+    ["fails", () => new Response("oops", { status: 500 })],
+  ])(
+    "closes the connection as before when the server %s",
+    async (_case, reply) => {
+      const turn = await startAnswer();
+
+      const stopping = turn.session.stop();
+      turn.answerStop(reply());
+      await stopping;
+      await turn.sent;
+
+      expect(turn.answer.connectionClosed()).toBe(true);
+      expect(turn.session.state.shownStatus).toBe("ready");
+      expect(turn.options.onFinish).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("closes the connection by itself when the server does not answer", async () => {
+    const turn = await startAnswer();
+    vi.useFakeTimers();
+    try {
+      fetchMock.mockImplementation(
+        (_input, init) =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () =>
+              reject(init.signal?.reason),
+            );
+          }),
+      );
+      const stopping = turn.session.stop();
+      await vi.advanceTimersByTimeAsync(6000);
+      await stopping;
+    } finally {
+      vi.useRealTimers();
+    }
+    await turn.sent;
+
+    expect(turn.answer.connectionClosed()).toBe(true);
+    expect(turn.session.state.shownStatus).toBe("ready");
+  });
+
+  it("does not show a failure of the turn the person stopped", async () => {
+    const turn = await startAnswer();
+    const { session } = turn;
+
+    const stopping = session.stop();
+    turn.answer.drop();
+    await turn.sent;
+    expect(session.state.status).toBe("error");
+    expect(session.state.shownStatus).toBe("streaming");
+    expect(session.state.shownError).toBeUndefined();
+
+    turn.answerStop(stopped(true));
+    await stopping;
+
+    expect(session.state.shownStatus).toBe("ready");
+    expect(session.state.shownError).toBeUndefined();
+    expect(turn.shownText()).toBe("Ciao atleta");
+  });
+
+  it("keeps the shown text when the connection drops during Stop, then asks for the saved messages again", async () => {
+    const turn = await startAnswer();
+    const { session } = turn;
+    const question = userMessage("web-1", "Domanda");
+
+    const stopping = session.stop();
+    turn.answer.drop();
+    await turn.sent;
+    expect(turn.options.onFinish).toHaveBeenCalledOnce();
+    // This read ends before the server has saved the stopped turn.
+    session.setMessages([question]);
+    expect(turn.shownText()).toBe("Ciao atleta");
+
+    turn.answerStop(stopped(true));
+    await stopping;
+
+    expect(turn.shownText()).toBe("Ciao atleta");
+    expect(session.state.shownStatus).toBe("ready");
+    expect(turn.options.onFinish).toHaveBeenCalledTimes(2);
+    session.setMessages([
+      question,
+      {
+        id: "saved-1",
+        role: "assistant",
+        sourceClientMessageId: "web-1",
+        parts: [{ type: "text", text: "Ciao atleta" }],
+      },
+    ]);
+    expect(session.state.shownMessages.map(({ id }) => id)).toEqual([
+      "web-1",
+      "saved-1",
+    ]);
+  });
+
+  it("keeps the shown text until the server has saved the stopped answer", async () => {
+    const turn = await startAnswer();
+    const { session } = turn;
+    const question = {
+      ...userMessage("db-1", "Domanda"),
+      clientMessageId: "web-1",
+    };
+    const saved: ChatUIMessage = {
+      id: "saved-1",
+      role: "assistant",
+      sourceClientMessageId: "web-1",
+      parts: [{ type: "text", text: "Ciao atleta" }],
+    };
+
+    // The server is still ending the turn when it stops waiting for it.
+    const stopping = session.stop();
+    turn.answerStop(stopped(false));
+    await stopping;
+    await turn.sent;
+    session.setMessages([question]);
+
+    // The question is the server's, so it can be edited or deleted.
+    const shownIds = () => session.state.shownMessages.map(({ id }) => id);
+    expect(shownIds()).toEqual(["db-1", "assistant-new"]);
+    expect(turn.shownText()).toBe("Ciao atleta");
+
+    session.setMessages([question, saved]);
+    expect(shownIds()).toEqual(["db-1", "saved-1"]);
+    session.setMessages([question]);
+    expect(shownIds()).toEqual(["db-1"]);
+  });
+
+  it("lets go of the unsaved answer once its question leaves the screen", async () => {
+    const turn = await startAnswer();
+    const { session } = turn;
+    const stopping = session.stop();
+    turn.answerStop(stopped(false));
+    await stopping;
+    await turn.sent;
+
+    session.setMessages(() => [userMessage("older", "Prima")]);
+    session.setMessages([userMessage("db-0", "Prima, dal server")]);
+
+    expect(session.state.shownMessages.map(({ id }) => id)).toEqual(["db-0"]);
+  });
+
+  it("ends the turn on the server while a deletion hides its question", async () => {
+    const turn = await startAnswer();
+    const { session } = turn;
+    session.setMessages(() => []);
+    turn.answer.say(", altre parole");
+    await vi.waitFor(() =>
+      expect(turn.shownText()).toBe("Ciao atleta, altre parole"),
+    );
+
+    const stopping = session.stop();
+    turn.answerStop(stopped(true));
+    await stopping;
+
+    // No length: the server keeps what it sent, for when the person undoes it.
+    expect(
+      turn.stopCalls().map(([, init]) => JSON.parse(String(init?.body))),
+    ).toEqual([{ clientMessageId: "web-1" }]);
+    expect(turn.answer.connectionClosed()).toBe(true);
+  });
+
+  it("tells the server after a lost connection and holds the next message until then", async () => {
+    const turn = await startAnswer();
+    const { session } = turn;
+    turn.answer.drop();
+    await turn.sent;
+    expect(session.state.status).toBe("error");
+
+    await session.stop();
+
+    expect(turn.stopCalls()).toHaveLength(1);
+    expect(JSON.parse(String(turn.stopCalls()[0][1]?.body))).toEqual({
+      clientMessageId: "web-1",
+      shownChars: "Ciao atleta".length,
+    });
+    // The page ends its own wait for the lost answer.
+    session.clearError();
+    const next = session.sendMessage(userMessage("web-2", "Altra domanda"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    turn.answerStop(stopped(true));
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    expect(requestBody(2).messages.at(-1).id).toBe("web-2");
+    session.stop();
+    await next.catch(() => {});
+  });
+
+  it("gives back a message that waits for the stopped turn when Stop is pressed again", async () => {
+    const turn = await startAnswer();
+    const { session } = turn;
+    turn.answer.drop();
+    await turn.sent;
+    await session.stop();
+    session.clearError();
+
+    const next = session.sendMessage(userMessage("web-2", "Altra domanda"));
+    void session.stop();
+    await expect(next).rejects.toBeInstanceOf(MessageNotSentError);
+
+    turn.answerStop(stopped(true));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // The first message and its Stop; the second message never left.
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(session.state.shownStatus).toBe("ready");
+  });
+
+  it("keeps later words hidden when older messages load or memory state changes", async () => {
+    const turn = await startAnswer();
+    const { session } = turn;
+    const stopping = session.stop();
+    turn.answer.say(", altre parole");
+    await vi.waitFor(() =>
+      expect(turn.receivedText()).toBe("Ciao atleta, altre parole"),
+    );
+
+    const render = vi.fn();
+    session.state.listeners.messages.add(render);
+    session.setMessages((current) => [
+      userMessage("older", "Prima"),
+      ...current,
+    ]);
+
+    expect(render).toHaveBeenCalled();
+    expect(session.state.shownMessages.map(({ id }) => id)).toEqual([
+      "older",
+      "web-1",
+      "assistant-new",
+    ]);
+    expect(turn.shownText()).toBe("Ciao atleta");
+    turn.answerStop(stopped(true));
+    await stopping;
+    await turn.sent;
+    expect(turn.shownText()).toBe("Ciao atleta");
+  });
+
+  it("does not let the first words of an answer into the screen after Stop", async () => {
+    const answer = openAnswer();
+    let answerStop!: (response: Response) => void;
+    fetchMock.mockImplementation(async (_input, init) =>
+      init?.method === "DELETE"
+        ? new Promise<Response>((resolve) => {
+            answerStop = resolve;
+          })
+        : answer.respond(init),
+    );
+    const { engine, session } = createSession([], { isGuest: false });
+    await engine.arrive();
+    const sent = session.sendMessage(userMessage("web-1", "Domanda"));
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+    // The SDK first shows an empty answer and later fills that same object.
+    answer.push({ type: "start", messageId: "assistant-new" });
+    await vi.waitFor(() =>
+      expect(session.state.messages.at(-1)?.role).toBe("assistant"),
+    );
+
+    const stopping = session.stop();
+    answer.push({ type: "text-start", id: "t" });
+    answer.say("tardi");
+    await vi.waitFor(() =>
+      expect(
+        extractTextFromParts(session.state.messages.at(-1)?.parts ?? []),
+      ).toBe("tardi"),
+    );
+
+    expect(
+      extractTextFromParts(session.state.shownMessages.at(-1)?.parts ?? []),
+    ).toBe("");
+    answerStop(stopped(true));
+    await stopping;
+    await sent;
+  });
+
+  it("keeps the next message when the read that follows the stopped turn arrives late", async () => {
+    const turn = await startAnswer();
+    const { session } = turn;
+    const stopping = session.stop();
+    turn.answerStop(stopped(true));
+    await stopping;
+    await turn.sent;
+
+    const next = openAnswer();
+    fetchMock.mockImplementation(async (_input, init) =>
+      init?.method === "DELETE" ? stopped(true) : next.respond(init),
+    );
+    const sent = session.sendMessage(userMessage("web-2", "Altra domanda"));
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    next.push({ type: "start", messageId: "assistant-2" });
+    next.push({ type: "text-start", id: "t" });
+    next.say("Certo");
+    await vi.waitFor(() => expect(turn.shownText()).toBe("Certo"));
+
+    // It began before the second message was sent, so it does not contain it.
+    session.setMessages([
+      { ...userMessage("db-1", "Domanda"), clientMessageId: "web-1" },
+      {
+        id: "saved-1",
+        role: "assistant",
+        sourceClientMessageId: "web-1",
+        parts: [{ type: "text", text: "Ciao atleta" }],
+      },
+    ]);
+    next.say(", eccola");
+    await vi.waitFor(() => expect(turn.shownText()).toBe("Certo, eccola"));
+
+    expect(session.state.shownMessages.map(({ id }) => id)).toEqual([
+      "db-1",
+      "saved-1",
+      "web-2",
+      "assistant-2",
+    ]);
+    await session.stop();
+    await sent;
+    expect(JSON.parse(String(turn.stopCalls().at(-1)?.[1]?.body))).toEqual({
+      clientMessageId: "web-2",
+      shownChars: "Certo, eccola".length,
+    });
+  });
+
+  it("does not show the message in progress twice when the server already has it", async () => {
+    const turn = await startAnswer();
+    const { session } = turn;
+
+    session.setMessages([
+      userMessage("older", "Prima"),
+      { ...userMessage("db-1", "Domanda"), clientMessageId: "web-1" },
+    ]);
+
+    expect(session.state.shownMessages.map(({ id }) => id)).toEqual([
+      "older",
+      "web-1",
+      "assistant-new",
+    ]);
+    const stopping = session.stop();
+    turn.answerStop(stopped(true));
+    await stopping;
+    await turn.sent;
+  });
+
+  it("only closes the connection for a guest", async () => {
+    const turn = await startAnswer(true);
+
+    await turn.session.stop();
+    await turn.sent;
+
+    expect(turn.stopCalls()).toHaveLength(0);
+    expect(turn.answer.connectionClosed()).toBe(true);
+    expect(turn.session.state.shownStatus).toBe("ready");
+    expect(turn.shownText()).toBe("Ciao atleta");
   });
 });

@@ -1,6 +1,12 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { prisma } from "@/lib/db";
-import { reserveAiUsage } from "@/lib/rate-limit";
+import {
+  readAiUsageStopRequest,
+  reconcileAiUsageForRecovery,
+  releaseAiUsageReservation,
+  requestAiUsageStop,
+  reserveAiUsage,
+} from "@/lib/rate-limit";
 import { createUser, resetIntegrationDb } from "@/test/integration/factories";
 
 const finiteLimits = {
@@ -282,5 +288,152 @@ describe("integration AI usage reservations", () => {
         where: { userId: user.id, status: "RESERVED" },
       }),
     ).resolves.toBe(2);
+  });
+
+  describe("Stop pressed by the person", () => {
+    const stoppedMetrics = {
+      model: "test-model",
+      inputTokens: 40,
+      outputTokens: 12,
+      reasoningTokens: null,
+      toolCalls: null,
+      ragUsed: false,
+      ragChunksCount: 0,
+      costUsd: 0.002,
+      generationTimeMs: 100,
+      reasoningTimeMs: null,
+    };
+
+    async function reserveTurn(userId: string, requestKey: string) {
+      const reserved = await reserveAiUsage({
+        userId,
+        requestKey,
+        limits: finiteLimits,
+      });
+      if (!reserved.allowed) throw new Error("turn was not reserved");
+      return {
+        reservationId: reserved.reservationId,
+        claimToken: reserved.claimToken,
+        userId,
+      };
+    }
+
+    it("marks a running turn once and keeps the chat busy until the turn settles", async () => {
+      const user = await createUser();
+      const claim = await reserveTurn(user.id, "stopped-turn");
+
+      await expect(readAiUsageStopRequest(claim)).resolves.toBeNull();
+      await expect(
+        requestAiUsageStop({
+          userId: user.id,
+          requestKey: "stopped-turn",
+          shownChars: 42,
+        }),
+      ).resolves.toBe("requested");
+      // Pressed twice: the first length stays.
+      await expect(
+        requestAiUsageStop({
+          userId: user.id,
+          requestKey: "stopped-turn",
+          shownChars: 900,
+        }),
+      ).resolves.toBe("requested");
+      await expect(readAiUsageStopRequest(claim)).resolves.toEqual({
+        shownChars: 42,
+      });
+
+      // The mark alone frees nothing: one turn at a time still holds.
+      await expect(
+        reserveAiUsage({
+          userId: user.id,
+          requestKey: "next-message",
+          limits: finiteLimits,
+        }),
+      ).resolves.toMatchObject({ allowed: false, retryable: true });
+      await expect(
+        reserveAiUsage({
+          userId: user.id,
+          requestKey: "stopped-turn",
+          limits: finiteLimits,
+        }),
+      ).resolves.toMatchObject({ allowed: false, retryable: true });
+    });
+
+    it("charges the stopped turn once and then accepts the next message", async () => {
+      const user = await createUser();
+      const claim = await reserveTurn(user.id, "stopped-turn");
+      await requestAiUsageStop({
+        userId: user.id,
+        requestKey: "stopped-turn",
+        shownChars: 0,
+      });
+
+      const settle = () =>
+        reconcileAiUsageForRecovery({
+          ...claim,
+          text: "",
+          metrics: stoppedMetrics,
+        });
+      await expect(settle()).resolves.toEqual({ charged: true });
+      await expect(settle()).resolves.toEqual({ charged: false });
+
+      await expect(
+        requestAiUsageStop({ userId: user.id, requestKey: "stopped-turn" }),
+      ).resolves.toBe("settled");
+      await expect(readAiUsageStopRequest(claim)).resolves.toBeNull();
+      await expect(
+        prisma.dailyUsage.findUniqueOrThrow({
+          where: { userId_date: { userId: user.id, date: utcToday() } },
+        }),
+      ).resolves.toMatchObject({
+        requestCount: 1,
+        inputTokens: 40,
+        outputTokens: 12,
+      });
+      await expect(
+        reserveAiUsage({
+          userId: user.id,
+          requestKey: "next-message",
+          limits: finiteLimits,
+        }),
+      ).resolves.toMatchObject({ allowed: true });
+    });
+
+    it("does not touch turns that are over, missing or someone else's", async () => {
+      const owner = await createUser();
+      const other = await createUser();
+      const claim = await reserveTurn(owner.id, "released-turn");
+      await releaseAiUsageReservation(claim);
+
+      await expect(
+        requestAiUsageStop({ userId: owner.id, requestKey: "released-turn" }),
+      ).resolves.toBe("ended");
+      await expect(
+        requestAiUsageStop({ userId: owner.id, requestKey: "never-sent" }),
+      ).resolves.toBe("missing");
+
+      const running = await reserveTurn(owner.id, "running-turn");
+      await expect(
+        requestAiUsageStop({ userId: other.id, requestKey: "running-turn" }),
+      ).resolves.toBe("missing");
+      await expect(readAiUsageStopRequest(running)).resolves.toBeNull();
+      await expect(
+        prisma.dailyUsage.count({ where: { userId: owner.id } }),
+      ).resolves.toBe(0);
+    });
+
+    it("starts a retried message without the mark of its earlier attempt", async () => {
+      const user = await createUser();
+      const first = await reserveTurn(user.id, "retried-turn");
+      await requestAiUsageStop({
+        userId: user.id,
+        requestKey: "retried-turn",
+        shownChars: 7,
+      });
+      await releaseAiUsageReservation(first);
+
+      const second = await reserveTurn(user.id, "retried-turn");
+      await expect(readAiUsageStopRequest(second)).resolves.toBeNull();
+    });
   });
 });

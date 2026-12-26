@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   getOpenRouterProviderOptionsForModel: vi.fn(),
   streamText: vi.fn(),
   extractAIMetrics: vi.fn(),
+  calculateCost: vi.fn(),
   createMemoryTools: vi.fn(),
   createRagTools: vi.fn(),
   createTinyfishTools: vi.fn(),
@@ -78,6 +79,7 @@ vi.mock("@/lib/ai/providers/openrouter-routing", () => ({
 
 vi.mock("@/lib/ai/cost-calculator", () => ({
   extractAIMetrics: mocks.extractAIMetrics,
+  calculateCost: mocks.calculateCost,
 }));
 
 vi.mock("@/lib/ai/telemetry", () => ({
@@ -551,5 +553,105 @@ describe("ai/orchestrator", () => {
       error,
     );
     expect(recordAiOperation).not.toHaveBeenCalled();
+  });
+
+  describe("a model call that was aborted", () => {
+    const textDelta = (chars: number) => ({
+      chunk: { type: "text-delta", text: "x".repeat(chars) },
+    });
+
+    it("reports the interrupted call as an estimate that is never zero", async () => {
+      const onAbort = vi.fn();
+      await streamChat({
+        userId: "user-1",
+        chatId: "chat-1",
+        userMessage: "Aiutami a concentrarmi",
+        effectiveEntitlements: entitlements,
+        onAbort,
+      });
+      const callbacks = mocks.streamText.mock.calls.at(-1)?.[0];
+      callbacks.onChunk(textDelta(30));
+      callbacks.onChunk({
+        chunk: { type: "reasoning-delta", text: "x".repeat(11) },
+      });
+      mocks.extractAIMetrics.mockClear();
+
+      await callbacks.onAbort({ steps: [] });
+
+      const [modelId, , finished] = mocks.extractAIMetrics.mock.calls[0];
+      expect(modelId).toBe("provider/model");
+      // 41 characters of output, about four characters per token.
+      expect(finished.usage.completionTokens).toBe(11);
+      // At least the instructions and the person's message were read.
+      const promptChars =
+        callbacks.instructions.length + "Aiutami a concentrarmi".length;
+      expect(finished.usage.promptTokens).toBeGreaterThanOrEqual(
+        Math.ceil(promptChars / 4),
+      );
+      expect(finished.preferProviderUsage).toBe(false);
+      // No reported cost: the price table values the estimate.
+      expect(finished.providerCostUsd).toBeUndefined();
+      expect(onAbort).toHaveBeenCalledTimes(1);
+      expect(onAbort.mock.calls[0][0].metrics).toMatchObject({
+        model: "provider/model",
+      });
+    });
+
+    it("adds the estimate to the usage the finished steps reported", async () => {
+      const onAbort = vi.fn();
+      mocks.calculateCost.mockReturnValue(0.0005);
+      await streamChat({
+        userId: "user-1",
+        chatId: "chat-1",
+        userMessage: "Aiutami a concentrarmi",
+        effectiveEntitlements: entitlements,
+        onAbort,
+      });
+      const callbacks = mocks.streamText.mock.calls.at(-1)?.[0];
+      callbacks.onChunk(textDelta(400));
+      const finishedStep = {
+        finishReason: "tool-calls",
+        text: "",
+        model: { modelId: "provider/executed-model" },
+        usage: { inputTokens: 50_000, outputTokens: 100 },
+        providerMetadata: { openrouter: { usage: { cost: 0.002 } } },
+      };
+      callbacks.onStepEnd(finishedStep);
+      // Only the words of the call in progress are unreported.
+      callbacks.onChunk(textDelta(80));
+      mocks.extractAIMetrics.mockClear();
+
+      await callbacks.onAbort({ steps: [finishedStep] });
+
+      const [modelId, , finished] = mocks.extractAIMetrics.mock.calls[0];
+      expect(modelId).toBe("provider/executed-model");
+      // The second call read at least what the first one read.
+      expect(finished.usage).toEqual({
+        promptTokens: 100_000,
+        completionTokens: 120,
+      });
+      expect(mocks.calculateCost).toHaveBeenCalledWith(
+        "provider/executed-model",
+        50_000,
+        20,
+      );
+      expect(finished.providerCostUsd).toBeCloseTo(0.0025, 10);
+      expect(onAbort).toHaveBeenCalledTimes(1);
+    });
+
+    it("computes nothing when the caller does not ask", async () => {
+      await streamChat({
+        userId: "user-1",
+        chatId: "chat-1",
+        userMessage: "Aiutami a concentrarmi",
+        effectiveEntitlements: entitlements,
+      });
+      const callbacks = mocks.streamText.mock.calls.at(-1)?.[0];
+      mocks.extractAIMetrics.mockClear();
+
+      await callbacks.onAbort({ steps: [] });
+
+      expect(mocks.extractAIMetrics).not.toHaveBeenCalled();
+    });
   });
 });

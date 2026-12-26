@@ -633,6 +633,16 @@ function renderConversation(data: ChatData = initialChatData) {
   );
 }
 
+/**
+ * The messages the page itself last put on screen. It passes a function: a list
+ * would count as the server's, which keeps an answer not saved yet.
+ */
+function lastShownMessages() {
+  const update = mocks.setMessages.mock.calls.at(-1)?.[0];
+  expect(update).toBeTypeOf("function");
+  return update([]);
+}
+
 function messageOrder() {
   return screen.getAllByRole("listitem").map((item) => item.textContent);
 }
@@ -1099,6 +1109,77 @@ describe("ChatConversationClient pagination and recovery", () => {
 
     await waitFor(() => expect(mocks.setMessages).toHaveBeenCalledOnce());
     expect(screen.getByTestId("feedback-enabled").textContent).toBe("true");
+  });
+
+  it("does not let a slow read replace the messages of a later one", async () => {
+    const slowRefresh = deferredResponse();
+    const chatWith = (ids: string[]) =>
+      new Response(
+        JSON.stringify({
+          ...initialChatData,
+          messages: ids.map((id) => ({
+            ...initialChatData.messages[0],
+            id,
+            content: id,
+          })),
+        }),
+        { status: 200 },
+      );
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockReturnValueOnce(slowRefresh.promise)
+        .mockResolvedValue(chatWith(["first", "second"])),
+    );
+    renderConversation();
+    const { onFinish } = mocks.captureChatOptions.mock.calls.at(-1)?.[0] as {
+      onFinish: () => void;
+    };
+    const lastShownIds = () =>
+      mocks.setMessages.mock.calls
+        .at(-1)?.[0]
+        .map(({ id }: { id: string }) => id);
+
+    act(() => onFinish());
+    act(() => onFinish());
+    await waitFor(() => expect(lastShownIds()).toEqual(["first", "second"]));
+    await act(async () => {
+      slowRefresh.resolve(chatWith(["first"]));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    expect(lastShownIds()).toEqual(["first", "second"]);
+  });
+
+  it("reads again when a later read fails, because the next turn may be missing", async () => {
+    const slowRead = deferredResponse();
+    const chatWith = (id: string) =>
+      Response.json({
+        ...initialChatData,
+        messages: [{ ...initialChatData.messages[0], id }],
+      });
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockReturnValueOnce(slowRead.promise)
+        .mockResolvedValueOnce(new Response(null, { status: 503 }))
+        .mockResolvedValue(chatWith("with-the-next-turn")),
+    );
+    renderConversation();
+    const { onFinish } = mocks.captureChatOptions.mock.calls.at(-1)?.[0] as {
+      onFinish: () => void;
+    };
+
+    act(() => onFinish());
+    act(() => onFinish());
+    slowRead.resolve(chatWith("before-the-next-turn"));
+
+    await waitFor(() => expect(mocks.setMessages).toHaveBeenCalledOnce());
+    expect(mocks.setMessages).toHaveBeenCalledWith([
+      expect.objectContaining({ id: "with-the-next-turn" }),
+    ]);
   });
 
   it("keeps retry disabled until a failed submission promise unwinds", async () => {
@@ -1595,6 +1676,12 @@ describe("ChatConversationClient pagination and recovery", () => {
     );
 
     await waitFor(() => expect(mocks.captureException).not.toHaveBeenCalled());
+    // The person reads Italian, not the server's English reason.
+    expect(
+      screen.getByText("Sto ancora finendo la risposta precedente"),
+    ).toBeTruthy();
+    expect(screen.getByText("Riprova tra qualche secondo.")).toBeTruthy();
+    expect(screen.queryByText(/Generation already in progress/)).toBeNull();
 
     mocks.chatState.error = new Error(
       JSON.stringify({
@@ -1857,7 +1944,7 @@ describe("ChatConversationClient pagination and recovery", () => {
       }),
     );
     expect(fetchMock).toHaveBeenCalledTimes(3);
-    expect(mocks.setMessages).toHaveBeenLastCalledWith([]);
+    expect(lastShownMessages()).toEqual([]);
     expect(mocks.toastError).toHaveBeenCalledOnce();
   });
 
@@ -2038,6 +2125,51 @@ describe("ChatConversationClient pagination and recovery", () => {
     expect(mocks.toastDismiss).toHaveBeenCalledWith("toast-1");
   });
 
+  it("takes the message and what follows off the screen, also during an answer", async () => {
+    renderConversation();
+    fireEvent.click(screen.getByRole("button", { name: "Elimina" }));
+
+    // A list would count as the server's, which keeps the turn in progress.
+    await waitFor(() =>
+      expect(mocks.setMessages).toHaveBeenCalledWith(expect.any(Function)),
+    );
+    const remove = mocks.setMessages.mock.calls.at(-1)?.[0];
+    const messages = ["older", "user-new", "assistant-new", "web-2"].map(
+      (id) => ({ id }),
+    );
+    expect(remove(messages)).toEqual([{ id: "older" }]);
+    expect(remove([{ id: "older" }])).toEqual([{ id: "older" }]);
+
+    const { action } = mocks.toast.mock.calls[0]?.[1] as {
+      action: { onClick: () => void };
+    };
+    act(() => action.onClick());
+    expect(lastShownMessages()).toEqual([
+      expect.objectContaining({ id: "user-new" }),
+      expect.objectContaining({ id: "assistant-new" }),
+    ]);
+  });
+
+  it("takes the messages off again when a read brought them back before the deletion", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ ...initialChatData, messages: [] })),
+    );
+    renderConversation();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    fireEvent.click(screen.getByRole("button", { name: "Elimina" }));
+    await act(() => vi.advanceTimersByTimeAsync(4_999));
+    mocks.setMessages.mockClear();
+    await act(() => vi.advanceTimersByTimeAsync(1));
+
+    const remove = mocks.setMessages.mock.calls.at(-1)?.[0];
+    expect(remove).toBeTypeOf("function");
+    expect(
+      remove(["older", "user-new", "assistant-new"].map((id) => ({ id }))),
+    ).toEqual([{ id: "older" }]);
+  });
+
   it("does not delete a message after an undo", async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
@@ -2053,7 +2185,7 @@ describe("ChatConversationClient pagination and recovery", () => {
     await act(() => vi.advanceTimersByTimeAsync(10_000));
 
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(mocks.setMessages).toHaveBeenLastCalledWith([
+    expect(lastShownMessages()).toEqual([
       expect.objectContaining({ id: "user-new" }),
       expect.objectContaining({ id: "assistant-new" }),
     ]);
@@ -2119,7 +2251,7 @@ describe("ChatConversationClient pagination and recovery", () => {
     );
     expect(composer.value).toBe("Domanda corretta");
     expect(mocks.sendMessage).not.toHaveBeenCalled();
-    expect(mocks.setMessages).toHaveBeenLastCalledWith([
+    expect(lastShownMessages()).toEqual([
       expect.objectContaining({ id: "user-new" }),
       expect.objectContaining({ id: "assistant-new" }),
     ]);
@@ -2257,7 +2389,7 @@ describe("ChatConversationClient pagination and recovery", () => {
 
     expect(fetchMock).not.toHaveBeenCalled();
     expect(mocks.sendMessage).not.toHaveBeenCalled();
-    expect(mocks.setMessages).toHaveBeenLastCalledWith([
+    expect(lastShownMessages()).toEqual([
       expect.objectContaining({ id: "user-new" }),
       expect.objectContaining({ id: "assistant-new" }),
     ]);
@@ -2282,7 +2414,7 @@ describe("ChatConversationClient pagination and recovery", () => {
     await user.click(screen.getByRole("button", { name: "Rigenera" }));
 
     await waitFor(() => {
-      expect(mocks.setMessages).toHaveBeenCalledWith([
+      expect(lastShownMessages()).toEqual([
         expect.objectContaining({ id: "user-new" }),
       ]);
       expect(mocks.sendMessage).toHaveBeenCalledWith({
@@ -3859,6 +3991,79 @@ describe("ChatConversationClient routine lifecycle", () => {
       expect.objectContaining({
         body: JSON.stringify({ sourceAssistantMessageId: "assistant-new" }),
       }),
+    );
+  });
+
+  it("does not bind an adaptation to the routine of a later message", async () => {
+    mocks.isGuest = false;
+    mocks.submitClientTrace
+      .mockResolvedValueOnce("failed")
+      .mockResolvedValueOnce("failed");
+    const proposal = (id: string, sourceClientMessageId?: string) => ({
+      id,
+      role: "assistant" as const,
+      content: "Proposta",
+      sourceClientMessageId,
+      parts: [
+        { type: "text", text: "Proposta" },
+        { type: "data-coachingRoutine", data: activeRoutine.proposal },
+      ],
+      createdAt: "2026-08-08T10:00:00.000Z",
+    });
+    const slowRead = deferredResponse();
+    const fetchMock = vi.fn().mockReturnValueOnce(slowRead.promise);
+    vi.stubGlobal("fetch", fetchMock);
+    const user = userEvent.setup();
+    renderConversation({ ...initialChatData, routines: [activeRoutine] });
+    await user.click(
+      screen.getByRole("button", { name: "Adatta routine test" }),
+    );
+    await user.click(screen.getByRole("button", { name: "Invia test" }));
+    await waitFor(() => expect(mocks.sendMessage).toHaveBeenCalledOnce());
+    const finish = () =>
+      (
+        mocks.captureChatOptions.mock.calls.at(-1)?.[0] as {
+          onFinish: () => void;
+        }
+      ).onFinish();
+    act(finish);
+
+    // The person has sent another message by the time that read ends.
+    await user.type(
+      screen.getByRole("textbox", { name: "Messaggio di test" }),
+      "Un’altra routine",
+    );
+    await user.click(screen.getByRole("button", { name: "Invia test" }));
+    await waitFor(() => expect(mocks.sendMessage).toHaveBeenCalledTimes(2));
+    const sentId = (call: number) => mocks.sendMessage.mock.calls[call]?.[0].id;
+    fetchMock.mockImplementation(async () =>
+      Response.json({
+        ...initialChatData,
+        messages: [
+          ...initialChatData.messages,
+          { ...proposal("assistant-other", sentId(0)), parts: [] },
+          proposal("assistant-adapted", sentId(1)),
+        ],
+        routines: [activeRoutine],
+      }),
+    );
+    act(finish);
+    await act(async () => slowRead.resolve(Response.json(initialChatData)));
+    await waitFor(() => expect(mocks.setMessages).toHaveBeenCalledTimes(2));
+    fetchMock.mockClear();
+
+    await user.click(
+      screen.getByRole("button", { name: "Salva routine adattata test" }),
+    );
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/coaching/routines",
+        expect.objectContaining({
+          body: JSON.stringify({
+            sourceAssistantMessageId: "assistant-adapted",
+          }),
+        }),
+      ),
     );
   });
 

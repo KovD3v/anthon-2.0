@@ -1,6 +1,7 @@
 import { waitUntil } from "@vercel/functions";
 import { getAuthUser } from "@/lib/auth";
 import { handleWebChatPost } from "@/lib/channels/web/chat-route-handler";
+import { handleWebChatStop } from "@/lib/channels/web/chat-stop-handler";
 import { warmDatabaseConnection } from "@/lib/db";
 import { getGuestTokenFromCookies } from "@/lib/guest-auth";
 import {
@@ -12,6 +13,11 @@ export const maxDuration = 60;
 
 export async function POST(request: Request) {
   return handleWebChatPost(request);
+}
+
+/** The person pressed Stop: keep what they saw and free the chat. */
+export async function DELETE(request: Request) {
+  return handleWebChatStop(request);
 }
 
 async function readWarmupBody(request: Request): Promise<{ chatId?: unknown }> {
