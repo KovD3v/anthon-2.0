@@ -1207,7 +1207,6 @@ function MessageListContent({
                             !isReusedRoutineMessage &&
                             hasLiveRoutinePart(message)
                           }
-                          isResponding={isLoading}
                           openCheckIn={openCheckInRoutineId === routine?.id}
                         />
                       )}

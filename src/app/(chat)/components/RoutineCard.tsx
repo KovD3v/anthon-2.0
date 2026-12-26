@@ -42,8 +42,6 @@ interface RoutineCardProps {
    * Its actions need the saved message, so they wait for it.
    */
   isAwaitingSave?: boolean;
-  /** True while the chat is still writing or saving the answer. */
-  isResponding?: boolean;
   openCheckIn?: boolean;
 }
 
@@ -63,7 +61,6 @@ export function RoutineCard({
   onAdapt,
   isReused = false,
   isAwaitingSave = false,
-  isResponding = false,
   openCheckIn = false,
 }: RoutineCardProps) {
   const [pendingAction, setPendingAction] = useState<PendingAction>(null);
@@ -465,7 +462,7 @@ export function RoutineCard({
             </div>
           )}
 
-          {isAwaitingSave && isResponding && !pendingAction && (
+          {isAwaitingSave && !pendingAction && (
             <output
               className="mt-3 flex items-center gap-2 text-xs text-muted-foreground"
               aria-live="polite"

@@ -15,17 +15,12 @@ export function hasLiveRoutinePart(message: { parts?: readonly unknown[] }) {
   return message.parts?.some(isLiveRoutinePart) ?? false;
 }
 
-/** The messages with the streamed proposal taken out of one answer. */
-export function withoutLiveRoutinePart<
-  Message extends { id: string; parts: unknown[] },
->(messages: Message[], answerId: string): Message[] {
-  const index = messages.findIndex(({ id }) => id === answerId);
-  const answer = messages[index];
-  if (!answer || !hasLiveRoutinePart(answer)) return messages;
-  const next = [...messages];
-  next[index] = {
-    ...answer,
-    parts: answer.parts.filter((part) => !isLiveRoutinePart(part)),
+export function withoutLiveRoutinePart<Message extends { parts: unknown[] }>(
+  message: Message,
+): Message {
+  if (!hasLiveRoutinePart(message)) return message;
+  return {
+    ...message,
+    parts: message.parts.filter((part) => !isLiveRoutinePart(part)),
   };
-  return next;
 }

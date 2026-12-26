@@ -534,7 +534,11 @@ export function ChatConversationClient({
         clearTimeout(liveRoutineTimer);
         if (liveRoutineAnswerId === null) return;
         setMessages((current) =>
-          withoutLiveRoutinePart(current, liveRoutineAnswerId),
+          current.map((message) =>
+            message.id === liveRoutineAnswerId
+              ? withoutLiveRoutinePart(message)
+              : message,
+          ),
         );
       };
       const liveRoutineTimer =
@@ -1690,7 +1694,8 @@ export function ChatConversationClient({
     }
 
     const restore = () => {
-      setMessages(() => streamingMessages);
+      // A routine proposal's wait may have ended in the meantime.
+      setMessages(() => streamingMessages.map(withoutLiveRoutinePart));
       setChatData(chatData);
     };
     const removeFromScreen = () =>
@@ -1773,10 +1778,13 @@ export function ChatConversationClient({
     const orStopped = createStoppableWait();
     const newContent = editContent.trim();
     const editedMessageId = editingMessageId;
-    const previousMessages = streamingMessages.slice(
-      0,
-      streamingMessages.findIndex(({ id }) => id === editedMessageId),
-    );
+    // A routine proposal's wait can end while the edit is being saved.
+    const previousMessages = streamingMessages
+      .slice(
+        0,
+        streamingMessages.findIndex(({ id }) => id === editedMessageId),
+      )
+      .map(withoutLiveRoutinePart);
 
     let isOldMessageDeleted = false;
 

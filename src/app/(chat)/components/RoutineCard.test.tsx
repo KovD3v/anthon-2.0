@@ -131,7 +131,6 @@ describe("RoutineCard proposal", () => {
     const { rerender, props } = renderProposal({
       sourceAssistantMessageId: "streamed-1",
       isAwaitingSave: true,
-      isResponding: true,
       onSave,
       onTryNow,
     });
@@ -154,7 +153,6 @@ describe("RoutineCard proposal", () => {
         {...props}
         sourceAssistantMessageId="assistant-1"
         isAwaitingSave={false}
-        isResponding={false}
       />,
     );
 

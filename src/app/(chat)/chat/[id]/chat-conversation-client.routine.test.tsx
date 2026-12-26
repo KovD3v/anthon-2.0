@@ -19,6 +19,22 @@ import { ChatConversationClient } from "./chat-conversation-client";
  */
 
 const viewer = vi.hoisted(() => ({ isGuest: false }));
+/** The last toast with a button, such as the undo of a deletion. */
+const lastToast = vi.hoisted(() => ({ press: () => {} }));
+
+vi.mock("sonner", () => {
+  const toast = (_: string, options?: { action?: { onClick: () => void } }) => {
+    if (options?.action) lastToast.press = options.action.onClick;
+  };
+  const silent = () => {};
+  return {
+    toast: Object.assign(toast, {
+      success: silent,
+      error: silent,
+      dismiss: silent,
+    }),
+  };
+});
 
 vi.mock("next/navigation", () => {
   const router = { push: () => {}, replace: () => {}, refresh: () => {} };
@@ -131,10 +147,13 @@ function savedChat(clientMessageId: string, saved: Saved): ChatData {
 function startServer({
   refresh,
   saved,
+  messageChange = new Promise(() => {}),
 }: {
   /** One per read in order; the last one repeats. */
   refresh: Read | Read[];
   saved: Saved;
+  /** How the server answers an edit or a deletion of a message. */
+  messageChange?: Promise<Response>;
 }) {
   const reads = [refresh].flat();
   let readCount = 0;
@@ -185,10 +204,7 @@ function startServer({
           ? Response.json(savedChat(clientMessageId, saved))
           : new Response("unavailable", { status: 503 });
       }
-      // An edit the server has not answered yet.
-      if (method === "PATCH" && url.endsWith("/api/chat/messages")) {
-        return new Promise<never>(() => {});
-      }
+      if (url.includes("/api/chat/messages")) return messageChange;
       if (method === "DELETE" && url.endsWith("/api/chat")) {
         return Response.json({ ok: true });
       }
@@ -472,6 +488,90 @@ it("keeps a removed card away while an earlier question is edited", async () => 
   expect(expectCardSavedOrGone()).toBe("gone");
 }, 15_000);
 
+/** The read after the first answer, held until the test lets it answer. */
+function holdFirstRead(server: ReturnType<typeof startServer>) {
+  let release!: () => void;
+  server.chatReads.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+  );
+  return () => act(async () => release());
+}
+
+/** Chooses an action on a message. Answers not saved yet offer none. */
+async function chooseMessageAction(messageIndex: number, action: string) {
+  const user = userEvent.setup();
+  const menus = screen.getAllByRole("button", {
+    name: "Altre azioni sul messaggio",
+  });
+  await user.click(menus[messageIndex]);
+  await user.click(await screen.findByRole("menuitem", { name: action }));
+}
+
+describe("a card whose wait ended while its answer was off the screen", () => {
+  it.each(["ok", "unavailable"] as const)(
+    "does not come back when a deletion is undone (read: %s)",
+    async (refresh) => {
+      viewer.isGuest = false;
+      const server = startServer({ refresh, saved: "nothing" });
+      const releaseRead = holdFirstRead(server);
+      await sendAndShowCard(server);
+      await act(async () => server.finish());
+      await settle();
+
+      await chooseMessageAction(0, "Elimina messaggio");
+      await settle();
+      expect(screen.queryByText("Dammi una routine")).toBeNull();
+      await releaseRead();
+      await settle();
+      await act(async () => lastToast.press());
+      await settle();
+
+      expect(screen.getByText("Prova questa routine.")).toBeTruthy();
+      expect(expectCardSavedOrGone()).toBe("gone");
+    },
+    15_000,
+  );
+
+  it("does not come back when a later question is edited", async () => {
+    viewer.isGuest = false;
+    let answerEdit!: (response: Response) => void;
+    const server = startServer({
+      refresh: "unavailable",
+      saved: "nothing",
+      messageChange: new Promise((resolve) => {
+        answerEdit = resolve;
+      }),
+    });
+    const releaseRead = holdFirstRead(server);
+    await sendAndShowCard(server);
+    await act(async () => server.finish());
+    await settle();
+    await send("Altra domanda");
+    await settle();
+    await act(async () => server.finish());
+    await settle();
+
+    await chooseMessageAction(3, "Modifica messaggio");
+    fireEvent.change(
+      screen.getByRole("textbox", { name: "Modifica messaggio" }),
+      { target: { value: "Domanda corretta" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Salva" }));
+    await settle();
+    await releaseRead();
+    await settle();
+    expect(expectCardSavedOrGone()).toBe("gone");
+    await act(async () => answerEdit(new Response(null, { status: 204 })));
+    await settle();
+
+    expect(screen.getByText("Domanda corretta")).toBeTruthy();
+    expect(expectCardSavedOrGone()).toBe("gone");
+  }, 15_000);
+});
+
 it("keeps each answer's early card when the next message goes before the read", async () => {
   viewer.isGuest = false;
   const secondProposal = { ...proposal, title: "Respiro prima del servizio" };
@@ -492,9 +592,11 @@ it("keeps each answer's early card when the next message goes before the read", 
   await settle();
   // The first answer's read has not answered: its card stays as it was.
   expect(screen.getByRole("heading", { name: proposal.title })).toBe(firstCard);
+  expect(screen.getAllByText("Sto completando la risposta…")).toHaveLength(1);
 
   await act(async () => server.showCard(secondProposal));
   await screen.findByRole("heading", { name: secondProposal.title });
+  expect(screen.getAllByText("Sto completando la risposta…")).toHaveLength(2);
   await act(async () => releaseRead());
   await settle();
 
