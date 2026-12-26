@@ -54,9 +54,14 @@ const mocks = vi.hoisted(() => ({
   connectDatabase: vi.fn(),
   warmDatabaseConnection: vi.fn(),
   getAuthUser: vi.fn(),
+  getGuestTokenFromCookies: vi.fn(),
 }));
 
 vi.mock("@/lib/auth", () => ({ getAuthUser: mocks.getAuthUser }));
+
+vi.mock("@/lib/guest-auth", () => ({
+  getGuestTokenFromCookies: mocks.getGuestTokenFromCookies,
+}));
 
 vi.mock("@clerk/nextjs/server", () => ({
   auth: mocks.auth,
@@ -327,6 +332,7 @@ describe("PUT /api/chat", () => {
   beforeEach(() => {
     mocks.getAuthUser.mockReset();
     mocks.getAuthUser.mockResolvedValue({ user: null, error: null });
+    mocks.getGuestTokenFromCookies.mockReset().mockResolvedValue("guest-token");
     mocks.waitUntil.mockReset();
     mocks.warmDatabaseConnection.mockReset();
     mocks.warmDatabaseConnection.mockResolvedValue(undefined);
@@ -346,6 +352,41 @@ describe("PUT /api/chat", () => {
       "chat_input_started",
     );
     expect(mocks.waitUntil).toHaveBeenCalledWith(expect.any(Promise));
+  });
+
+  it("warms the database for a signed-in user without a guest session", async () => {
+    mocks.getGuestTokenFromCookies.mockResolvedValue(null);
+    mocks.getAuthUser.mockResolvedValue({
+      user: { id: "user-1", isGuest: false, onboardingCompletedAt: new Date() },
+      error: null,
+    });
+
+    const response = await PUT(
+      new Request("http://localhost/api/chat", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId: "chat-1" }),
+      }),
+    );
+
+    expect(response.status).toBe(204);
+    expect(mocks.warmDatabaseConnection).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not wake the database without an account or a guest session", async () => {
+    mocks.getGuestTokenFromCookies.mockResolvedValue(null);
+
+    const response = await PUT(
+      new Request("http://localhost/api/chat", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId: "chat-1" }),
+      }),
+    );
+
+    expect(response.status).toBe(204);
+    expect(mocks.warmDatabaseConnection).not.toHaveBeenCalled();
+    expect(mocks.waitUntil).not.toHaveBeenCalled();
   });
 
   it("rejects an empty chat id without opening a database connection", async () => {
