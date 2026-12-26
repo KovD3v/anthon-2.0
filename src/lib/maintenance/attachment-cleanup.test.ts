@@ -534,7 +534,7 @@ describe("maintenance/attachment-cleanup equivalence", () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(NOW);
-    vi.unstubAllEnvs();
+    setBatchSizes({});
     db.users.length = 0;
     db.messages.length = 0;
     db.attachments.length = 0;
@@ -762,6 +762,19 @@ describe("maintenance/attachment-cleanup equivalence", () => {
       expect(deleted).toEqual([aFile]);
     });
 
+    it("applies the shorter retention of an owner whose plan ends while an earlier owner's files are deleted", async () => {
+      const { aFile, cFile, aUrl } = seedTwoOwners();
+      const owner = mustFind(db.users, (user) => user.id === "c_owner");
+      owner.retentionDays = RETENTION.PRO;
+      duringDeletionOf(aUrl, () => {
+        owner.retentionDays = RETENTION.NO_ACCESS;
+      });
+
+      const { deleted } = await runNight();
+
+      expect(deleted).toEqual([aFile, cFile].sort());
+    });
+
     it("reads the plan again for every batch of the same owner", async () => {
       setBatchSizes({ users: 2, attachments: 1, perRun: 1 });
       addUser("a_owner", RETENTION.NO_ACCESS, { isGuest: false });
@@ -785,15 +798,5 @@ describe("maintenance/attachment-cleanup equivalence", () => {
 
       expect(deleted).toEqual([files[0]]);
     });
-  });
-
-  it("stops before deleting if a retention is shorter than discovery covers", async () => {
-    seedEveryCase();
-    mocks.getRetentionParams.mockResolvedValue({ retentionDays: 0 });
-
-    await expect(runAttachmentCleanup()).rejects.toThrow(
-      "below the discovery minimum",
-    );
-    expect(mocks.attachmentDelete).not.toHaveBeenCalled();
   });
 });

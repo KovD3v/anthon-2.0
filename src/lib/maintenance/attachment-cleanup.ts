@@ -337,13 +337,6 @@ export async function runAttachmentCleanup(input?: {
     stats.scannedUsers += 1;
 
     const { retentionDays } = await getRetentionParams(user);
-    if (retentionDays < MIN_ATTACHMENT_RETENTION_DAYS) {
-      // Discovery only looked back MIN_ATTACHMENT_RETENTION_DAYS. A shorter
-      // retention would need a wider search, so stop rather than guess.
-      throw new Error(
-        `Attachment retention ${retentionDays} is below the discovery minimum`,
-      );
-    }
     const cutoffDate = retentionCutoff(now, retentionDays);
     const attachmentLimit = Math.min(
       config.attachmentBatchSize,
