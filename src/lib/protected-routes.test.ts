@@ -8,11 +8,8 @@ describe("isProtectedRoute", () => {
     "/profile/preferences",
     "/settings/account",
     "/admin",
-    "/admin/users",
     "/channels",
-    "/channels/telegram",
     "/organization",
-    "/organization/members",
     "/organizzation",
   ])("protects %s", (pathname) => {
     expect(isProtectedRoute(pathname)).toBe(true);

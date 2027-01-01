@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { splitChannelText } from "@/lib/channels/split-text";
 import { LatencyLogger } from "@/lib/latency-logger";
 import { createLogger } from "@/lib/logger";
 
@@ -138,27 +139,31 @@ export async function sendWhatsAppMessage(
   if (!token || !phoneId) return false;
 
   const url = `https://graph.facebook.com/v21.0/${phoneId}/messages`;
-  const res = await fetch(url, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      messaging_product: "whatsapp",
-      to,
-      type: "text",
-      text: { body: text },
-    }),
-    signal,
-  });
-
-  if (!res.ok) {
-    whatsappLogger.error("send.message_failed", "Send message failed", {
-      status: res.status,
-      body: await res.text(),
+  // Over the limit, parts go in order, each after the previous was accepted;
+  // a caller's signal bounds the whole answer.
+  for (const part of splitChannelText(text)) {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        messaging_product: "whatsapp",
+        to,
+        type: "text",
+        text: { body: part },
+      }),
+      signal,
     });
-    return false;
+
+    if (!res.ok) {
+      whatsappLogger.error("send.message_failed", "Send message failed", {
+        status: res.status,
+        body: await res.text(),
+      });
+      return false;
+    }
   }
 
   return true;
@@ -219,6 +224,9 @@ export async function sendWhatsAppVoice(
 
   return await LatencyLogger.measure("Voice: WhatsApp Send", async () => {
     try {
+      // One budget for upload and send; on timeout the caller sends the text
+      // answer instead of losing the reply at the 60 s function limit.
+      const signal = AbortSignal.timeout(15_000);
       const uploadUrl = `https://graph.facebook.com/v21.0/${phoneId}/media`;
       const formData = new FormData();
       formData.append("messaging_product", "whatsapp");
@@ -232,6 +240,7 @@ export async function sendWhatsAppVoice(
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
         body: formData,
+        signal,
       });
 
       if (!uploadRes.ok) {
@@ -256,6 +265,7 @@ export async function sendWhatsAppVoice(
           type: "audio",
           audio: { id: mediaId },
         }),
+        signal,
       });
 
       if (!sendRes.ok) {

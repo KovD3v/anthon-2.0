@@ -12,7 +12,6 @@ const mocks = vi.hoisted(() => ({
   reservationSettle: vi.fn(),
   dailyUsageFindUnique: vi.fn(),
   dailyUsageUpsert: vi.fn(),
-  arbitrateTurn: vi.fn(),
 }));
 
 const tx = {
@@ -36,22 +35,21 @@ vi.mock("@/lib/db", () => ({
   prisma: {
     $transaction: mocks.transaction,
     aiUsageReservation: {
+      findUnique: mocks.reservationFindUnique,
       updateMany: mocks.reservationUpdateMany,
     },
   },
-}));
-
-vi.mock("@/lib/ai/turn-arbitration", () => ({
-  arbitrateTurn: mocks.arbitrateTurn,
 }));
 
 import type { CapabilityDecision } from "@/lib/ai/capability-arbitration";
 import type { AIMetrics } from "@/lib/ai/cost-calculator";
 import type { ExecutionRouteTrace } from "@/lib/ai/execution-route-trace";
 import {
+  readAiUsageStopRequest,
   reconcileAiUsageForRecovery,
   reconcileAiUsageInTransaction,
   releaseAiUsageReservation,
+  requestAiUsageStop,
   reserveAiUsage,
 } from "./reservations";
 
@@ -552,15 +550,9 @@ describe("AI usage reservations", () => {
     expect(result.recovery.capabilityMetadataValid).toBe(false);
     expect(result.recovery.executionMetadataValid).toBe(false);
     expect(result.recovery.metrics).not.toHaveProperty("executionRoute");
-    expect(mocks.arbitrateTurn).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ["profile", { executedProfile: "turbo" }],
-    ["version", { schemaVersion: 2 }],
-    ["attempt", { attempts: [] }],
-    ["reason code", { reasonCodes: ["raw_classifier_prose"] }],
-  ])("rejects malformed execution %s metadata", async (_label, override) => {
+  it("discards a malformed historical execution route", async () => {
     mockReconciledDecision({
       recoveryText: "saved provider output",
       recoveryMetrics: {
@@ -568,7 +560,7 @@ describe("AI usage reservations", () => {
         capabilityPlanner: { mode: "legacy" },
         executionRoute: {
           ...escalatedExecutionRoute(),
-          ...override,
+          executedProfile: "turbo",
         },
       },
     });
@@ -585,7 +577,6 @@ describe("AI usage reservations", () => {
     expect(result.recovery.capabilityMetadataValid).toBe(true);
     expect(result.recovery.executionMetadataValid).toBe(true);
     expect(result.recovery.metrics).not.toHaveProperty("executionRoute");
-    expect(mocks.arbitrateTurn).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -951,7 +942,6 @@ describe("AI usage reservations", () => {
       costUsd: 0.007,
     });
     expect(recovered.recovery.executionMetadataValid).toBe(true);
-    expect(mocks.arbitrateTurn).not.toHaveBeenCalled();
   });
 
   it("releases only a currently claimed reservation", async () => {
@@ -972,5 +962,124 @@ describe("AI usage reservations", () => {
       },
       data: { status: "RELEASED", releasedAt: expect.any(Date) },
     });
+  });
+
+  describe("Stop pressed by the person", () => {
+    const turn = { userId: "user-1", requestKey: "inbound-1" };
+
+    it("marks a running turn with the length the person saw, only if unmarked", async () => {
+      mocks.reservationFindUnique.mockResolvedValueOnce({
+        status: "RESERVED",
+        recoveryMetrics: null,
+      });
+      mocks.reservationUpdateMany.mockResolvedValueOnce({ count: 1 });
+
+      await expect(
+        requestAiUsageStop({ ...turn, shownChars: 42 }),
+      ).resolves.toBe("requested");
+
+      expect(mocks.reservationFindUnique).toHaveBeenCalledWith({
+        where: { userId_requestKey: turn },
+        select: { status: true, recoveryMetrics: true },
+      });
+      const [update] = mocks.reservationUpdateMany.mock.calls[0];
+      expect(update.data).toEqual({
+        recoveryMetrics: { stop: { shownChars: 42 } },
+      });
+      // Only a live, unmarked reservation of this person and this message.
+      expect(update.where).toMatchObject({ ...turn, status: "RESERVED" });
+      expect(update.where.recoveryMetrics).toBeDefined();
+    });
+
+    it("leaves the first mark alone when Stop is pressed again", async () => {
+      mocks.reservationFindUnique.mockResolvedValueOnce({
+        status: "RESERVED",
+        recoveryMetrics: { stop: { shownChars: 42 } },
+      });
+
+      await expect(
+        requestAiUsageStop({ ...turn, shownChars: 900 }),
+      ).resolves.toBe("requested");
+      expect(mocks.reservationUpdateMany).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["RECONCILED", "settled"],
+      ["RELEASED", "ended"],
+      ["EXPIRED", "ended"],
+    ])("changes nothing for a %s turn", async (status, outcome) => {
+      mocks.reservationFindUnique.mockResolvedValueOnce({
+        status,
+        recoveryMetrics: null,
+      });
+
+      await expect(requestAiUsageStop(turn)).resolves.toBe(outcome);
+      expect(mocks.reservationUpdateMany).not.toHaveBeenCalled();
+    });
+
+    it("changes nothing when the turn has no reservation", async () => {
+      mocks.reservationFindUnique.mockResolvedValueOnce(null);
+
+      await expect(requestAiUsageStop(turn)).resolves.toBe("missing");
+      expect(mocks.reservationUpdateMany).not.toHaveBeenCalled();
+    });
+
+    const claim = {
+      reservationId: "reservation-1",
+      claimToken: "claim-1",
+      userId: "user-1",
+    };
+    const row = (overrides: Record<string, unknown>) => ({
+      userId: "user-1",
+      claimToken: "claim-1",
+      status: "RESERVED",
+      recoveryMetrics: { stop: { shownChars: 42 } },
+      ...overrides,
+    });
+
+    it("gives the mark to the turn that holds the reservation", async () => {
+      mocks.reservationFindUnique.mockResolvedValueOnce(row({}));
+
+      await expect(readAiUsageStopRequest(claim)).resolves.toEqual({
+        shownChars: 42,
+      });
+      expect(mocks.reservationFindUnique).toHaveBeenCalledWith({
+        where: { id: "reservation-1" },
+        select: {
+          userId: true,
+          claimToken: true,
+          status: true,
+          recoveryMetrics: true,
+        },
+      });
+    });
+
+    it.each([
+      ["no mark", row({ recoveryMetrics: null })],
+      ["another person", row({ userId: "user-2" })],
+      ["a newer claim of the same message", row({ claimToken: "claim-2" })],
+      ["a settled turn", row({ status: "RECONCILED" })],
+      ["a missing reservation", null],
+    ])("gives no mark for %s", async (_case, reservation) => {
+      mocks.reservationFindUnique.mockResolvedValueOnce(reservation);
+
+      await expect(readAiUsageStopRequest(claim)).resolves.toBeNull();
+    });
+
+    it.each([
+      [{ stop: {} }],
+      [{ stop: { shownChars: -1 } }],
+      [{ stop: { shownChars: 1.5 } }],
+      [{ stop: { shownChars: "12" } }],
+    ])(
+      "reads a mark without a usable length as keep everything: %j",
+      async (recoveryMetrics) => {
+        mocks.reservationFindUnique.mockResolvedValueOnce(
+          row({ recoveryMetrics }),
+        );
+
+        await expect(readAiUsageStopRequest(claim)).resolves.toEqual({});
+      },
+    );
   });
 });

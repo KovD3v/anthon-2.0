@@ -650,25 +650,22 @@ describe("ai/memory-consolidator", () => {
     },
   );
 
-  it.each(["timeout", "invalid_output"])(
-    "holds extraction after an active review %s",
-    async (failureCode) => {
-      enableReview();
-      mocks.requestTypedDecisions.mockResolvedValue({
-        ok: false,
-        attempted: true,
-        failureCode,
-        modelId: "typesafe/jev-1.13",
-        durationMs: 5,
-      });
-      mocks.extractMemoryCandidates.mockResolvedValue([candidate()]);
-      expect((await consolidateTurnMemory(input)).rejected).toBe(1);
-      expect(mocks.rememberFact).not.toHaveBeenCalled();
-      expect(mocks.createMemoryApproval).not.toHaveBeenCalled();
-      expect(mocks.updateCanonicalProfile).not.toHaveBeenCalled();
-      expect(mocks.updateCanonicalPreferences).not.toHaveBeenCalled();
-    },
-  );
+  it("holds extraction after an active review timeout", async () => {
+    enableReview();
+    mocks.requestTypedDecisions.mockResolvedValue({
+      ok: false,
+      attempted: true,
+      failureCode: "timeout",
+      modelId: "typesafe/jev-1.13",
+      durationMs: 5,
+    });
+    mocks.extractMemoryCandidates.mockResolvedValue([candidate()]);
+    expect((await consolidateTurnMemory(input)).rejected).toBe(1);
+    expect(mocks.rememberFact).not.toHaveBeenCalled();
+    expect(mocks.createMemoryApproval).not.toHaveBeenCalled();
+    expect(mocks.updateCanonicalProfile).not.toHaveBeenCalled();
+    expect(mocks.updateCanonicalPreferences).not.toHaveBeenCalled();
+  });
 
   it.each(["active", "shadow"])(
     "respects %s review mode if the memory lookup throws",

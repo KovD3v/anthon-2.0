@@ -112,18 +112,6 @@ describe("chat metadata model evaluation", () => {
         scenarioId: "pre_competition_pressure",
       }),
       attempt({
-        model: "deepseek/deepseek-v4-flash-0731",
-        scenarioId: "pre_competition_pressure",
-      }),
-      attempt({
-        model: "deepseek/deepseek-v4-flash-0731",
-        scenarioId: "running_goal",
-        success: false,
-        output: undefined,
-        titleScore: 0,
-        iconScore: 0,
-      }),
-      attempt({
         model: "nvidia/nemotron-3.5-lightning",
         scenarioId: "pre_competition_pressure",
         success: false,

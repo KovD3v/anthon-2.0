@@ -1,12 +1,9 @@
-const CACHE_NAME = "anthon-offline-v1";
+// Precache only what /offline.html needs. The app icons are served from the
+// network (manifest, metadata); precaching them cost ~500 KB on every first
+// visit while the first page was still loading.
+const CACHE_NAME = "anthon-offline-v2";
 const OFFLINE_URL = "/offline.html";
-const PRECACHE_URLS = [
-  OFFLINE_URL,
-  "/icon-192.png",
-  "/icon-512.png",
-  "/icon-maskable-512.png",
-  "/apple-icon.png",
-];
+const PRECACHE_URLS = [OFFLINE_URL, "/icon-192.png"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(

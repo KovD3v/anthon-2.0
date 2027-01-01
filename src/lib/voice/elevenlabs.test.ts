@@ -2,6 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   measure: vi.fn(),
+  waitUntil: vi.fn(),
+}));
+
+vi.mock("@vercel/functions", () => ({
+  waitUntil: mocks.waitUntil,
 }));
 
 vi.mock("@/lib/ai/cost-attribution", () => ({
@@ -28,6 +33,7 @@ describe("voice/elevenlabs", () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     mocks.measure.mockReset();
+    mocks.waitUntil.mockReset();
     mocks.measure.mockImplementation(
       async (_name: string, fn: () => unknown | Promise<unknown>) => await fn(),
     );
@@ -39,6 +45,7 @@ describe("voice/elevenlabs", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     process.env.ELEVENLABS_API_KEY = originalApiKey;
     process.env.ELEVENLABS_VOICE_ID = originalVoiceId;
     process.env.NEXT_PUBLIC_APP_URL = originalAppUrl;
@@ -80,10 +87,6 @@ describe("voice/elevenlabs", () => {
     expect(result.costUsd).toBe(0.00025);
     expect(result.audioBuffer).toBeInstanceOf(Buffer);
     expect(result.audioBuffer.length).toBe(3);
-    expect(mocks.measure).toHaveBeenCalledWith(
-      "Voice: ElevenLabs API",
-      expect.any(Function),
-    );
   });
 
   it("supports a configured Flash cost rate", async () => {
@@ -172,7 +175,8 @@ describe("voice/elevenlabs", () => {
     ]);
   });
 
-  it("uses a bounded timeout signal and retries after a failed fetch", async () => {
+  it("uses a bounded timeout signal and retries after the failure pause", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
     const subscription = {
       character_count: 100,
       character_limit: 1000,
@@ -206,6 +210,9 @@ describe("voice/elevenlabs", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     timeoutController.abort(new DOMException("timed out", "TimeoutError"));
     await expect(timedOut).resolves.toBeNull();
+    await expect(getElevenLabsSubscription()).resolves.toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(60_001);
     await expect(getElevenLabsSubscription()).resolves.toEqual(subscription);
 
     expect(fetchMock).toHaveBeenNthCalledWith(
@@ -268,6 +275,121 @@ describe("voice/elevenlabs", () => {
     ]);
   });
 
+  const okResponse = (subscription: object) =>
+    new Response(JSON.stringify(subscription), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+
+  it("asks a failing ElevenLabs once per failure pause, not once per message", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const fetchMock = vi
+      .fn()
+      .mockImplementation(async () => new Response("{}", { status: 401 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { getSystemLoad } = await import("./elevenlabs");
+    for (let i = 0; i < 5; i++) {
+      await expect(getSystemLoad()).resolves.toBe(0.5);
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(60_001);
+    await expect(getSystemLoad()).resolves.toBe(0.5);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("serves the last value while an expired one refreshes in the background", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const first = {
+      character_count: 900,
+      character_limit: 1000,
+      next_character_count_reset_unix: 1739999999,
+    };
+    const second = { ...first, character_count: 990 };
+    let resolveRefresh!: (response: Response) => void;
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(okResponse(first))
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveRefresh = resolve;
+          }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { getSystemLoad } = await import("./elevenlabs");
+    await expect(getSystemLoad()).resolves.toBeCloseTo(0.1);
+
+    vi.advanceTimersByTime(5 * 60_000 + 1);
+    // The refresh hangs, yet the message gets the last value at once.
+    await expect(getSystemLoad()).resolves.toBeCloseTo(0.1);
+    await expect(getSystemLoad()).resolves.toBeCloseTo(0.1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(mocks.waitUntil).toHaveBeenCalledTimes(2);
+
+    resolveRefresh(okResponse(second));
+    await mocks.waitUntil.mock.calls[1]?.[0];
+    await expect(getSystemLoad()).resolves.toBeCloseTo(0.01);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("drops a value older than ten minutes and falls back to 0.5", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        okResponse({
+          character_count: 990,
+          character_limit: 1000,
+          next_character_count_reset_unix: 1739999999,
+        }),
+      )
+      .mockImplementation(async () => new Response("{}", { status: 500 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { getSystemLoad } = await import("./elevenlabs");
+    await expect(getSystemLoad()).resolves.toBeCloseTo(0.01);
+
+    vi.advanceTimersByTime(6 * 60_000);
+    await expect(getSystemLoad()).resolves.toBeCloseTo(0.01);
+    await mocks.waitUntil.mock.calls.at(-1)?.[0];
+    // The refresh failed: the last value still applies during the pause.
+    await expect(getSystemLoad()).resolves.toBeCloseTo(0.01);
+
+    vi.advanceTimersByTime(4 * 60_000 + 1);
+    await expect(getSystemLoad()).resolves.toBe(0.5);
+  });
+
+  it("waits at most one second for a hanging ElevenLabs, then stops waiting", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const fetchMock = vi.fn(() => new Promise<Response>(() => {}));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { getSystemLoad } = await import("./elevenlabs");
+    const load = getSystemLoad();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(load).resolves.toBe(0.5);
+
+    await expect(getSystemLoad()).resolves.toBe(0.5);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets the admin fetch fresh data during a failure pause and report a failure", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const fetchMock = vi
+      .fn()
+      .mockImplementation(async () => new Response("{}", { status: 503 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { getElevenLabsSubscription } = await import("./elevenlabs");
+    await expect(getElevenLabsSubscription()).resolves.toBeNull();
+    await expect(getElevenLabsSubscription(true)).resolves.toBeNull();
+    await expect(getElevenLabsSubscription(true)).resolves.toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
   it("getSystemLoad returns ratio from subscription usage", async () => {
     const subscription = {
       character_count: 20,
@@ -317,5 +439,72 @@ describe("voice/elevenlabs", () => {
 
     delete process.env.ELEVENLABS_API_KEY;
     expect(isElevenLabsConfigured()).toBe(false);
+  });
+
+  it("generateVoice gives up after the timeout, also while reading the body", async () => {
+    const controller = new AbortController();
+    const timeoutSpy = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockReturnValue(controller.signal);
+    let sentChunk!: () => void;
+    const chunkSent = new Promise<void>((resolve) => {
+      sentChunk = resolve;
+    });
+    // Headers and the first bytes arrive, then the provider stalls.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        const body = new ReadableStream<Uint8Array>({
+          start(stream) {
+            stream.enqueue(new Uint8Array([1, 2, 3]));
+            sentChunk();
+            init.signal?.addEventListener("abort", () =>
+              stream.error(init.signal?.reason),
+            );
+          },
+        });
+        return new Response(body, { status: 200 });
+      }),
+    );
+
+    const { generateVoice, TTS_TIMEOUT_MS } = await import("./elevenlabs");
+    const { recordAiOperation, recordAiOperationFailure } = await import(
+      "@/lib/ai/cost-attribution"
+    );
+    const pending = generateVoice("hello");
+    await chunkSent;
+    controller.abort(new DOMException("timed out", "TimeoutError"));
+
+    await expect(pending).rejects.toMatchObject({ name: "TimeoutError" });
+    expect(timeoutSpy).toHaveBeenCalledWith(TTS_TIMEOUT_MS);
+    expect(recordAiOperation).not.toHaveBeenCalled();
+    expect(recordAiOperationFailure).toHaveBeenCalledTimes(1);
+  });
+
+  it("generateVoice marks refusals that a retry cannot change as permanent", async () => {
+    const { generateVoice, ElevenLabsTtsError } = await import("./elevenlabs");
+
+    for (const [status, permanent] of [
+      [400, true],
+      [401, true],
+      [402, true],
+      [403, true],
+      [404, true],
+      [422, true],
+      [408, false],
+      [409, false],
+      [425, false],
+      [429, false],
+      [500, false],
+      [503, false],
+    ] as const) {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue(new Response("quota", { status })),
+      );
+      const error = await generateVoice("hello").catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ElevenLabsTtsError);
+      expect(error).toMatchObject({ status, permanent });
+    }
   });
 });

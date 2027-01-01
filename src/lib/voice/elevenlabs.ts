@@ -7,6 +7,7 @@
 
 const ELEVENLABS_API_BASE = "https://api.elevenlabs.io/v1";
 
+import { waitUntil } from "@vercel/functions";
 import {
   recordAiOperation,
   recordAiOperationFailure,
@@ -29,6 +30,35 @@ interface ElevenLabsSubscription {
   next_character_count_reset_unix: number;
 }
 
+// Flash produced 18 s of speech in about 0.8 s (whole file), so 20 s covers
+// several minutes of audio, far beyond any reply we voice. Queue workers and
+// channel webhooks stop at 60 s; this leaves room to store or send the audio,
+// or to fall back to text, before that.
+export const TTS_TIMEOUT_MS = 20_000;
+
+/**
+ * The provider answered with an error. `permanent` marks refusals that a
+ * retry cannot change (bad key, no quota, invalid request), so callers can
+ * stop instead of retrying.
+ */
+export class ElevenLabsTtsError extends Error {
+  readonly status: number;
+  readonly permanent: boolean;
+
+  constructor(status: number) {
+    super(`[ElevenLabs] TTS failed: ${status}`);
+    this.name = "ElevenLabsTtsError";
+    this.status = status;
+    this.permanent =
+      status >= 400 &&
+      status < 500 &&
+      status !== 408 &&
+      status !== 409 &&
+      status !== 425 &&
+      status !== 429;
+  }
+}
+
 interface GenerateVoiceResult {
   audioBuffer: Buffer;
   characterCount: number;
@@ -47,13 +77,23 @@ export function estimateVoiceCostUsd(characterCount: number): number {
   return (Math.max(0, characterCount) / 1000) * rate;
 }
 
-// Subscription cache for chat (bypass for admin)
+// Subscription cache for chat (bypass for admin). The credits value only moves
+// the capacity state, so a message serves the last known value while a
+// background refresh runs, and a failing ElevenLabs is asked at most once per
+// failure pause instead of once per message.
 let subscriptionCache: {
   data: ElevenLabsSubscription;
-  expiresAt: number;
+  fetchedAt: number;
 } | null = null;
-const SUBSCRIPTION_CACHE_TTL = 5 * 60 * 1000; // 5 minutes
+const SUBSCRIPTION_CACHE_TTL = 5 * 60 * 1000; // fresh for 5 minutes
+// Oldest value a message may still use while refreshes fail. An old value is
+// never less conservative than the 0.5 fallback for the capacity state.
+const SUBSCRIPTION_STALE_MAX_AGE_MS = 10 * 60 * 1000;
+const SUBSCRIPTION_FAILURE_PAUSE_MS = 60 * 1000;
 const SUBSCRIPTION_FETCH_TIMEOUT_MS = 5_000;
+// Longest a message waits when no usable value exists (cold instance).
+const SUBSCRIPTION_MESSAGE_WAIT_MS = 1_000;
+let subscriptionFailedUntil = 0;
 let subscriptionFetchPending: Promise<ElevenLabsSubscription | null> | null =
   null;
 
@@ -91,6 +131,8 @@ export async function generateVoice(
           use_speaker_boost: true,
         },
       }),
+      // The signal also bounds reading the audio body below.
+      signal: AbortSignal.timeout(TTS_TIMEOUT_MS),
     });
 
     if (!response.ok) {
@@ -103,7 +145,7 @@ export async function generateVoice(
           errorBody,
         },
       );
-      throw new Error(`[ElevenLabs] TTS failed: ${response.status}`);
+      throw new ElevenLabsTtsError(response.status);
     }
 
     const arrayBuffer = await response.arrayBuffer();
@@ -126,35 +168,13 @@ export async function generateVoice(
   });
 }
 
-/**
- * Fetch the current Eleven Labs subscription info.
- * Uses in-memory cache for chat (5-minute TTL).
- * @param bypassCache - Set to true for admin pages to always fetch fresh data
- */
-export async function getElevenLabsSubscription(
-  bypassCache = false,
+async function fetchSubscription(
+  apiKey: string,
 ): Promise<ElevenLabsSubscription | null> {
-  const apiKey = process.env.ELEVENLABS_API_KEY;
-  if (!apiKey) {
-    voiceLogger.warn(
-      "voice.elevenlabs.api_key_missing",
-      "ElevenLabs API key not configured",
-    );
-    return null;
-  }
-
-  // Return cached data if valid and not bypassing
-  if (
-    !bypassCache &&
-    subscriptionCache &&
-    subscriptionCache.expiresAt > Date.now()
-  ) {
-    return subscriptionCache.data;
-  }
-
   try {
-    const fetchSubscription = () =>
-      LatencyLogger.measure("Voice: Fetch Subscription", async () => {
+    return await LatencyLogger.measure(
+      "Voice: Fetch Subscription",
+      async () => {
         const response = await fetch(
           `${ELEVENLABS_API_BASE}/user/subscription`,
           {
@@ -175,26 +195,8 @@ export async function getElevenLabsSubscription(
         }
 
         return (await response.json()) as ElevenLabsSubscription;
-      });
-
-    let data: ElevenLabsSubscription | null;
-    if (bypassCache) {
-      data = await fetchSubscription();
-    } else {
-      subscriptionFetchPending ??= fetchSubscription().finally(() => {
-        subscriptionFetchPending = null;
-      });
-      data = await subscriptionFetchPending;
-    }
-
-    if (data) {
-      subscriptionCache = {
-        data,
-        expiresAt: Date.now() + SUBSCRIPTION_CACHE_TTL,
-      };
-    }
-
-    return data;
+      },
+    );
   } catch (error) {
     voiceLogger.error(
       "voice.elevenlabs.subscription_fetch_error",
@@ -203,6 +205,92 @@ export async function getElevenLabsSubscription(
     );
     return null;
   }
+}
+
+function rememberSubscription(data: ElevenLabsSubscription | null) {
+  if (data) {
+    subscriptionCache = { data, fetchedAt: Date.now() };
+    subscriptionFailedUntil = 0;
+  } else {
+    subscriptionFailedUntil = Date.now() + SUBSCRIPTION_FAILURE_PAUSE_MS;
+  }
+}
+
+/** Starts one shared refresh and keeps it alive after the response ends. */
+function refreshSubscription(
+  apiKey: string,
+): Promise<ElevenLabsSubscription | null> {
+  if (!subscriptionFetchPending) {
+    subscriptionFetchPending = fetchSubscription(apiKey)
+      .then((data) => {
+        rememberSubscription(data);
+        return data;
+      })
+      .finally(() => {
+        subscriptionFetchPending = null;
+      });
+    waitUntil(subscriptionFetchPending);
+  }
+  return subscriptionFetchPending;
+}
+
+/**
+ * Fetch the current Eleven Labs subscription info.
+ * Chat reads are served from memory: fresh for 5 minutes, then the last value
+ * (up to 10 minutes old) while a background refresh runs. Failures pause
+ * requests for 60 seconds, and a message waits at most 1 second.
+ * @param bypassCache - Set to true for admin pages to always fetch fresh data
+ */
+export async function getElevenLabsSubscription(
+  bypassCache = false,
+): Promise<ElevenLabsSubscription | null> {
+  const apiKey = process.env.ELEVENLABS_API_KEY;
+  if (!apiKey) {
+    voiceLogger.warn(
+      "voice.elevenlabs.api_key_missing",
+      "ElevenLabs API key not configured",
+    );
+    return null;
+  }
+
+  if (bypassCache) {
+    const data = await fetchSubscription(apiKey);
+    if (data) rememberSubscription(data);
+    return data;
+  }
+
+  const now = Date.now();
+  const age = subscriptionCache
+    ? now - subscriptionCache.fetchedAt
+    : Number.POSITIVE_INFINITY;
+  if (subscriptionCache && age < SUBSCRIPTION_CACHE_TTL) {
+    return subscriptionCache.data;
+  }
+  const lastKnown =
+    subscriptionCache && age < SUBSCRIPTION_STALE_MAX_AGE_MS
+      ? subscriptionCache.data
+      : null;
+  if (now < subscriptionFailedUntil) return lastKnown;
+
+  const refresh = refreshSubscription(apiKey);
+  if (lastKnown) return lastKnown;
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const waited = new Promise<"timeout">((resolve) => {
+    timer = setTimeout(() => resolve("timeout"), SUBSCRIPTION_MESSAGE_WAIT_MS);
+  });
+  const outcome = await Promise.race([refresh, waited]);
+  clearTimeout(timer);
+  if (outcome === "timeout") {
+    // The refresh keeps running and fills the cache if it succeeds; until
+    // then the next messages do not wait for it.
+    subscriptionFailedUntil = Math.max(
+      subscriptionFailedUntil,
+      Date.now() + SUBSCRIPTION_FAILURE_PAUSE_MS,
+    );
+    return null;
+  }
+  return outcome;
 }
 
 /**

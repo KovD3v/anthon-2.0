@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { recordAiOperationFailure } from "@/lib/ai/cost-attribution";
 import {
   OPENROUTER_WHISPER_TRANSCRIPTION_MODEL_ID,
   transcribeWithOpenRouterWhisper,
+  WHISPER_TIMEOUT_MS,
 } from "@/lib/transcription/providers/openrouter-whisper";
 
 const originalEnv = { ...process.env };
@@ -76,8 +78,28 @@ describe("transcribeWithOpenRouterWhisper", () => {
             format: "wav",
           },
         }),
+        signal: expect.any(AbortSignal),
       },
     );
+  });
+
+  it.each([
+    ["audio/mp4", "m4a"],
+    ["audio/x-m4a", "m4a"],
+    ["audio/webm;codecs=opus", "webm"],
+    ["audio/ogg", "ogg"],
+    ["audio/mpeg", "mp3"],
+  ])("names %s audio as the %s format", async (mimeType, format) => {
+    await transcribeWithOpenRouterWhisper({
+      base64: "AAAAGGZ0eXA=",
+      mimeType,
+      source: "WEB",
+    });
+
+    const body = JSON.parse(
+      String(vi.mocked(fetch).mock.calls[0]?.[1]?.body),
+    ) as { input_audio: { format: string } };
+    expect(body.input_audio.format).toBe(format);
   });
 
   it("throws when OpenRouter returns an empty transcription", async () => {
@@ -93,5 +115,32 @@ describe("transcribeWithOpenRouterWhisper", () => {
         source: "TELEGRAM",
       }),
     ).rejects.toThrow("OpenRouter returned no transcription text");
+  });
+
+  it("stops waiting after the timeout so the fallback can run", async () => {
+    const controller = new AbortController();
+    const timeoutSpy = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockReturnValue(controller.signal);
+    vi.mocked(fetch).mockImplementationOnce(
+      (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () =>
+            reject(init.signal?.reason),
+          );
+        }),
+    );
+
+    const pending = transcribeWithOpenRouterWhisper({
+      base64: "UklGRg==",
+      mimeType: "audio/wav",
+      source: "TELEGRAM",
+    });
+    controller.abort(new DOMException("timed out", "TimeoutError"));
+
+    await expect(pending).rejects.toMatchObject({ name: "TimeoutError" });
+    expect(timeoutSpy).toHaveBeenCalledWith(WHISPER_TIMEOUT_MS);
+    expect(recordAiOperationFailure).toHaveBeenCalledTimes(1);
+    timeoutSpy.mockRestore();
   });
 });

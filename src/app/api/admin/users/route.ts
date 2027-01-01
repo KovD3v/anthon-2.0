@@ -4,7 +4,7 @@
  */
 
 import { NextResponse } from "next/server";
-import type { UserRole } from "@/generated/prisma";
+import { Prisma, type UserRole } from "@/generated/prisma";
 import { requireAdmin, requireSuperAdmin, updateUserRole } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { createLogger } from "@/lib/logger";
@@ -31,6 +31,23 @@ function parsePositiveIntegerParam(
   }
 
   return { value: parsed };
+}
+
+/**
+ * Counts the messages of the listed users only. Prisma's relation `_count`
+ * groups the whole Message table and joins the page to it. Like that count,
+ * this one includes soft-deleted messages: raw SQL bypasses the soft-delete
+ * extension.
+ */
+async function countMessagesByUser(userIds: string[]) {
+  if (userIds.length === 0) return new Map<string, number>();
+  const rows = await prisma.$queryRaw<Array<{ userId: string; count: bigint }>>`
+    SELECT "userId", COUNT(*) AS count
+    FROM "Message"
+    WHERE "userId" IN (${Prisma.join(userIds)})
+    GROUP BY "userId"
+  `;
+  return new Map(rows.map((row) => [row.userId, Number(row.count)]));
 }
 
 // GET /api/admin/users - List users with pagination and search
@@ -111,15 +128,11 @@ export async function GET(req: Request) {
               planName: true,
             },
           },
-          _count: {
-            select: {
-              messages: true,
-            },
-          },
         },
       }),
       prisma.user.count({ where }),
     ]);
+    const messageCounts = await countMessagesByUser(users.map((u) => u.id));
 
     return NextResponse.json({
       users: users.map((u) => ({
@@ -130,7 +143,7 @@ export async function GET(req: Request) {
         sport: u.profile?.sport,
         subscriptionStatus: u.subscription?.status,
         planName: u.subscription?.planName,
-        messageCount: u._count.messages,
+        messageCount: messageCounts.get(u.id) ?? 0,
         createdAt: u.createdAt,
       })),
       pagination: {

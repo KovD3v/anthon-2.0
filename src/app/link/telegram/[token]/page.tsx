@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { auth } from "@clerk/nextjs/server";
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { connection } from "next/server";
+import { after, connection } from "next/server";
 import { getAuthUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { migrateGuestToUser } from "@/lib/guest-migration";
@@ -13,6 +13,10 @@ import { createLogger } from "@/lib/logger";
 export const instant = false;
 
 const telegramLinkLogger = createLogger("webhook");
+
+// The confirmation is a courtesy sent after the response; never let a slow
+// Telegram API keep the function busy past this.
+const CONFIRMATION_SEND_TIMEOUT_MS = 5_000;
 
 // Error state icons
 function ErrorIcon() {
@@ -107,6 +111,7 @@ async function sendTelegramMessage(chatId: string, text: string) {
         text,
         disable_web_page_preview: true,
       }),
+      signal: AbortSignal.timeout(CONFIRMATION_SEND_TIMEOUT_MS),
     });
 
     if (!res.ok) {
@@ -424,11 +429,14 @@ export default async function TelegramLinkTokenPage({
     );
   }
 
-  // Send confirmation message to Telegram
-  if (outcome.chatId) {
-    await sendTelegramMessage(
-      outcome.chatId,
-      "✅ Account collegato con successo! Ora puoi chattare direttamente da qui.",
+  // The link is saved: redirect now and send the confirmation afterwards.
+  const chatId = outcome.chatId;
+  if (chatId) {
+    after(() =>
+      sendTelegramMessage(
+        chatId,
+        "✅ Account collegato con successo! Ora puoi chattare direttamente da qui.",
+      ),
     );
   }
 

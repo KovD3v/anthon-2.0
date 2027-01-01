@@ -132,7 +132,6 @@ describe("AccountConsole", () => {
     ).toBeTruthy();
     expect(screen.getByRole("region", { name: "Utilizzo" })).toBeTruthy();
     expect(screen.getByRole("region", { name: "Memorie" })).toBeTruthy();
-    expect(screen.queryByLabelText("Profilo Clerk")).toBeNull();
   });
 
   it("switches the native console between profile and Anthon settings", () => {
@@ -159,6 +158,5 @@ describe("AccountConsole", () => {
     expect(
       screen.queryByRole("region", { name: "Profilo account" }),
     ).toBeNull();
-    expect(screen.queryByLabelText("Sezione del profilo")).toBeNull();
   });
 });

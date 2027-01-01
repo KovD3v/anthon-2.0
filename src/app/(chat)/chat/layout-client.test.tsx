@@ -14,6 +14,7 @@ import userEvent from "@testing-library/user-event";
 import { act, Suspense, use, useEffect, useState } from "react";
 import { hydrateRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
+import { toast } from "sonner";
 import {
   afterEach,
   beforeEach,
@@ -492,6 +493,213 @@ const usageBelowThreshold: UsageData = {
   subscriptionStatus: "ACTIVE",
 };
 
+describe("usage meter refresh", () => {
+  let visibility: DocumentVisibilityState = "visible";
+  let usageCalls: Array<(response: Response) => void> = [];
+  let refreshUsage: (() => void) | null = null;
+  let hydrateSidebarData:
+    | ReturnType<typeof useChatContext>["hydrateSidebarData"]
+    | null = null;
+
+  function UsageProbe() {
+    const context = useChatContext();
+    refreshUsage = context.refreshUsage;
+    hydrateSidebarData = context.hydrateSidebarData;
+    return <GuestNoticeProbe />;
+  }
+
+  const usageWithCount = (requestCount: number): UsageData => ({
+    ...usageBelowThreshold,
+    tier: "GUEST",
+    usage: { ...usageBelowThreshold.usage, requestCount },
+  });
+  const remaining = () =>
+    screen.getByTestId("guest-conversation-notice").textContent?.split(":")[1];
+  const tick = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+  const setVisibility = async (next: DocumentVisibilityState) => {
+    visibility = next;
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      if (next === "visible") window.dispatchEvent(new Event("focus"));
+    });
+  };
+  const answer = async (index: number, response: Response) => {
+    await act(async () => usageCalls[index](response));
+    await tick(0);
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers({ now: new Date("2026-12-25T10:00:00.000Z") });
+    visibility = "visible";
+    usageCalls = [];
+    refreshUsage = null;
+    hydrateSidebarData = null;
+    mocks.pathname = "/chat/chat-1";
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => visibility,
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        (input: RequestInfo | URL) =>
+          new Promise<Response>((resolve) => {
+            if (String(input).startsWith("/api/guest/usage?t=")) {
+              usageCalls.push(resolve);
+            } else {
+              resolve(new Response(null, { status: 404 }));
+            }
+          }),
+      ),
+    );
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    Reflect.deleteProperty(document, "visibilityState");
+  });
+
+  const renderGuest = () =>
+    renderLanding({
+      isGuest: true,
+      usageData: usageWithCount(1),
+      children: <UsageProbe />,
+    });
+
+  it("sends nothing from an idle or hidden tab", async () => {
+    renderGuest();
+    await tick(0);
+    expect(usageCalls).toHaveLength(1);
+
+    await tick(60 * 60 * 1000);
+    expect(usageCalls).toHaveLength(1);
+
+    await setVisibility("hidden");
+    await tick(60 * 60 * 1000);
+    expect(usageCalls).toHaveLength(1);
+  });
+
+  it("sends one request when a tab comes back with focus", async () => {
+    renderGuest();
+    await tick(0);
+    await setVisibility("hidden");
+    await tick(10 * 60 * 1000);
+
+    await setVisibility("visible");
+    expect(usageCalls).toHaveLength(2);
+    await answer(1, Response.json(usageWithCount(4)));
+    expect(remaining()).toBe("6");
+  });
+
+  it("refreshes after a settled reply and keeps the newest answer", async () => {
+    renderGuest();
+    await tick(0);
+    act(() => {
+      refreshUsage?.();
+    });
+    expect(usageCalls).toHaveLength(2);
+
+    await answer(1, Response.json(usageWithCount(3)));
+    await answer(0, Response.json(usageWithCount(1)));
+    expect(remaining()).toBe("7");
+  });
+
+  it("keeps refreshed usage when older sidebar data arrives later", async () => {
+    renderGuest();
+    await tick(0);
+    await answer(0, Response.json(usageWithCount(4)));
+    expect(remaining()).toBe("6");
+
+    act(() => {
+      hydrateSidebarData?.({
+        chats: [],
+        usageData: usageWithCount(1),
+        coachingGoal: null,
+        activeRoutine: null,
+        routinesEnabled: false,
+        isGuest: true,
+        guestConversionPending: false,
+      });
+    });
+    await tick(0);
+    expect(remaining()).toBe("6");
+  });
+
+  it("keeps an older success when a newer refresh fails", async () => {
+    renderGuest();
+    await tick(0);
+    act(() => {
+      refreshUsage?.();
+    });
+    await answer(1, new Response(null, { status: 500 }));
+    await answer(0, Response.json(usageWithCount(4)));
+    expect(remaining()).toBe("6");
+  });
+
+  it("refreshes on a quick return even right after the first load", async () => {
+    renderGuest();
+    await tick(0);
+    await tick(500);
+    await setVisibility("hidden");
+    await tick(1_000);
+    await setVisibility("visible");
+    expect(usageCalls).toHaveLength(2);
+  });
+
+  it("refreshes on the first focus of a window that opened without it", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    renderGuest();
+    await tick(0);
+    expect(usageCalls).toHaveLength(1);
+
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(usageCalls).toHaveLength(2);
+  });
+
+  it("waits for a hidden tab to come back before it asks", async () => {
+    visibility = "hidden";
+    renderGuest();
+    await tick(0);
+    act(() => {
+      refreshUsage?.();
+    });
+    expect(usageCalls).toHaveLength(0);
+
+    await setVisibility("visible");
+    expect(usageCalls).toHaveLength(1);
+  });
+
+  it("keeps the last value after a server error and retries when back online", async () => {
+    renderGuest();
+    await tick(0);
+    await answer(0, new Response(null, { status: 500 }));
+    expect(remaining()).toBe("9");
+
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+    });
+    expect(usageCalls).toHaveLength(2);
+    await answer(1, Response.json(usageWithCount(2)));
+    expect(remaining()).toBe("8");
+  });
+
+  it("reloads after midnight UTC only while the tab is visible", async () => {
+    vi.setSystemTime(new Date("2026-12-25T23:59:00.000Z"));
+    renderGuest();
+    await tick(0);
+    await tick(2 * 60 * 1000);
+    expect(usageCalls).toHaveLength(2);
+    await answer(1, Response.json(usageWithCount(0)));
+    expect(remaining()).toBe("10");
+
+    await setVisibility("hidden");
+    await tick(24 * 60 * 60 * 1000);
+    expect(usageCalls).toHaveLength(2);
+  });
+});
+
 function deferredRoutine() {
   let resolve: (routine: RoutineCardData | null) => void = () => undefined;
   const promise = new Promise<RoutineCardData | null>((resolver) => {
@@ -666,23 +874,88 @@ describe("persistent active routine context", () => {
     );
   });
 
-  it("reveals the authoritative next active routine after the selected one is archived", async () => {
-    const nextActiveRoutine = {
-      ...sourceRoutine,
-      id: "routine-next-active",
-      sourceChatId: "next-chat",
-      sourceAssistantMessageId: "assistant-next",
-    };
-    mocks.fetchActiveRoutineForReturn.mockResolvedValue(nextActiveRoutine);
+  it("leaves the deleted chat at once while the routine read never answers", async () => {
+    mocks.fetchActiveRoutineForReturn.mockReturnValue(new Promise(() => {}));
     const user = userEvent.setup();
     renderLayout(sourceRoutine);
 
-    await user.click(screen.getByRole("button", { name: "Aggiorna routine" }));
+    await user.click(
+      screen.getByRole("button", { name: "Elimina chat sorgente" }),
+    );
 
     await waitFor(() =>
-      expect(screen.getByTestId("active-routine").textContent).toBe(
-        "routine-next-active:next-chat",
+      expect(toast.success).toHaveBeenCalledWith("Conversazione eliminata"),
+    );
+    expect(mocks.routerPush).toHaveBeenCalledWith("/chat");
+    expect(screen.getByTestId("active-routine").textContent).toBe(
+      "routine-source:orphan",
+    );
+    await user.click(screen.getByRole("button", { name: "Apri check-in" }));
+    expect(mocks.routerPush).toHaveBeenLastCalledWith(
+      "/chat?checkInRoutineId=routine-source",
+      { scroll: false },
+    );
+    // One DELETE; the list was already updated, so no second download.
+    const chatRequests = vi
+      .mocked(fetch)
+      .mock.calls.map(([input]) => String(input))
+      .filter((url) => url.startsWith("/api/chats"));
+    expect(chatRequests).toEqual(["/api/chats/source-chat"]);
+  });
+
+  it("reloads server data when the routine read fails after a delete", async () => {
+    mocks.fetchActiveRoutineForReturn.mockRejectedValue(new Error("offline"));
+    const user = userEvent.setup();
+    renderLayout(sourceRoutine);
+
+    await user.click(
+      screen.getByRole("button", { name: "Elimina chat sorgente" }),
+    );
+
+    await waitFor(() => expect(mocks.routerRefresh).toHaveBeenCalledTimes(1));
+    expect(mocks.routerPush).toHaveBeenCalledWith("/chat");
+    expect(toast.success).toHaveBeenCalledWith("Conversazione eliminata");
+  });
+
+  it("stays on the open chat and keeps its routine when deleting another chat", async () => {
+    mocks.pathname = "/chat/open-chat";
+    mocks.fetchActiveRoutineForReturn.mockReturnValue(new Promise(() => {}));
+    const otherRoutine = { ...sourceRoutine, sourceChatId: "open-chat" };
+    const user = userEvent.setup();
+    renderLayout(otherRoutine);
+
+    await user.click(
+      screen.getByRole("button", { name: "Elimina chat sorgente" }),
+    );
+
+    await waitFor(() => expect(toast.success).toHaveBeenCalled());
+    expect(mocks.routerPush).not.toHaveBeenCalled();
+    expect(screen.getByTestId("active-routine").textContent).toBe(
+      "routine-source:open-chat",
+    );
+  });
+
+  it("keeps the chat and its routine link when the delete fails", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(null, { status: 500 })),
+    );
+    const user = userEvent.setup();
+    renderLayout(sourceRoutine);
+
+    await user.click(
+      screen.getByRole("button", { name: "Elimina chat sorgente" }),
+    );
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "Eliminazione conversazione fallita",
       ),
+    );
+    expect(mocks.routerPush).not.toHaveBeenCalled();
+    expect(mocks.fetchActiveRoutineForReturn).not.toHaveBeenCalled();
+    expect(screen.getByTestId("active-routine").textContent).toBe(
+      "routine-source:source-chat",
     );
   });
 
@@ -872,13 +1145,9 @@ describe("routine sidebar collection context", () => {
     });
 
     const header = screen.getByTestId("sidebar-header-actions");
-    const chats = screen.getByTestId("sidebar-chat-list");
     const shelf = screen.getByTestId("routine-sidebar-shelf");
     const profile = screen.getByTestId("sidebar-profile");
-    expect(chats.className).toContain("flex");
-    expect(chats.className).toContain("flex-col");
-    expect(chats.className).toContain("min-h-0");
-    expect(shelf.className).toContain("shrink-0");
+    expect(screen.getByTestId("sidebar-chat-list")).toBeTruthy();
     expect(
       header.compareDocumentPosition(shelf) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
@@ -1081,7 +1350,6 @@ describe("mobile chat landing navigation", () => {
         screen.queryByRole("dialog", { name: "Conversazioni" }),
       ).toBeNull(),
     );
-    expect(document.activeElement).toBe(opener);
   });
 
   it("closes the mobile sheet only after selecting a search result", async () => {

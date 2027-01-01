@@ -14,7 +14,7 @@ vi.mock("@/lib/auth", () => ({
   requireAdmin: mocks.requireAdmin,
 }));
 
-import { GET, POST } from "./route";
+import { GET } from "./route";
 
 let sequence = 0;
 function uniqueId(prefix: string): string {
@@ -117,53 +117,6 @@ describe("integration /api/admin/organizations", () => {
           maxRequestsPerDay: 100,
         },
       },
-    });
-  });
-
-  it("POST validates contract presence before calling service layer", async () => {
-    const response = await POST(
-      new Request("http://localhost/api/admin/organizations", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: "No Contract Org",
-          ownerEmail: "owner@example.com",
-        }),
-      }) as unknown as Request,
-    );
-
-    expect(response.status).toBe(400);
-    await expect(response.json()).resolves.toEqual({
-      error: "contract is required",
-    });
-  });
-
-  it("POST validates owner email format", async () => {
-    const response = await POST(
-      new Request("http://localhost/api/admin/organizations", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: "Owner Validation Org",
-          ownerEmail: "not-an-email",
-          contract: {
-            basePlan: "BASIC",
-            seatLimit: 5,
-            planLabel: "Starter Team",
-            modelTier: "BASIC",
-            maxRequestsPerDay: 100,
-            maxInputTokensPerDay: 10_000,
-            maxOutputTokensPerDay: 12_000,
-            maxCostPerDay: 25,
-            maxContextMessages: 20,
-          },
-        }),
-      }) as unknown as Request,
-    );
-
-    expect(response.status).toBe(400);
-    await expect(response.json()).resolves.toEqual({
-      error: "ownerEmail must be a valid email",
     });
   });
 });

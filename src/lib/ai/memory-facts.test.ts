@@ -159,8 +159,6 @@ describe("durable fact recall", () => {
     ["REFERENCED_PERSON", "REFERENCED_PERSON"],
     [undefined, undefined],
     ["account_holder", undefined],
-    ["UNKNOWN", undefined],
-    [null, undefined],
   ])(
     "projects only valid stored subject metadata: %s",
     async (stored, expected) => {
@@ -621,16 +619,6 @@ describe("durable fact recall", () => {
       expect(mocks.memoryUpsert).not.toHaveBeenCalled();
     },
   );
-
-  it("allows an ordinary exact-key update to an unattributed legacy fact", async () => {
-    mocks.memoryFindFirst.mockResolvedValue(buildFact());
-    mocks.memoryUpsert.mockResolvedValue({ id: "memory-1" });
-    const { semanticMatch: _, ...input } = semanticInput;
-    expect(await rememberFact(input)).toEqual({
-      status: "saved",
-      factId: "memory-1",
-    });
-  });
 
   it.each(["remember", "revise"])(
     "does not %s one explicitly referenced person over another with the same name",

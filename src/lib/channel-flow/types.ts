@@ -58,6 +58,11 @@ export interface InboundContext {
   };
   execution?: {
     mode?: "stream" | "text";
+    /**
+     * The person can stop this streamed turn from the browser. The turn then
+     * keeps the text they saw as the answer and is charged as one message.
+     */
+    stoppable?: boolean;
     /** Controls diagnostic metadata in UI stream/recovery/replay responses. */
     includeTechnicalMetrics?: boolean;
     /** Enables expanded profiler collection for an authorized private owner. */
@@ -66,6 +71,12 @@ export interface InboundContext {
     traceCollector?: ServerTraceCollector;
     abortSignal?: AbortSignal;
     waitUntil?: (promise: Promise<unknown>) => void;
+    /**
+     * Streams the validated routine proposal as soon as the tool returns it.
+     * Set it only for a viewer the saved message part reaches: the owner of
+     * a private web chat.
+     */
+    streamRoutineProposal?: boolean;
   };
   persistence?: {
     saveAssistantMessage?: boolean;

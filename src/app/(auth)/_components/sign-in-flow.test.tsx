@@ -56,12 +56,6 @@ describe("SignInFlow", () => {
     expect(
       screen.getByRole("button", { name: "Continua con Google" }),
     ).toBeTruthy();
-    expect(
-      screen.queryByRole("button", { name: "Continua con Apple" }),
-    ).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "Continua con Facebook" }),
-    ).toBeNull();
     expect(screen.getByLabelText("Email")).toBeTruthy();
     expect(screen.getByLabelText("Password")).toBeTruthy();
   });

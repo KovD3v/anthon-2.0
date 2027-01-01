@@ -79,6 +79,7 @@
   },
   "patchedDependencies": {
     "next-themes@0.4.6": "patches/next-themes@0.4.6.patch",
+    "zod@4.2.1": "patches/zod@4.2.1.patch",
   },
   "overrides": {
     "@types/react": "19.2.18",

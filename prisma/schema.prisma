@@ -1026,6 +1026,9 @@ model Routine {
   @@unique([userId, sourceAssistantMessageId])
   @@index([userId, status, updatedAt(sort: Desc)])
   @@index([sourceChatId])
+  // Deleting a message sets this column to null; without its own index each
+  // deleted message goes through every routine.
+  @@index([sourceAssistantMessageId])
   @@index([derivedFromRoutineId])
 }
 

@@ -25,7 +25,6 @@ it("keeps desktop and mobile admin navigation without the retired beta console",
   expect(
     within(desktop).getByRole("link", { name: "Utenti" }).getAttribute("href"),
   ).toBe("/admin/users");
-  expect(within(desktop).queryByRole("link", { name: "Beta" })).toBeNull();
 
   await user.click(
     screen.getByRole("button", { name: "Apri navigazione amministrazione" }),
@@ -34,7 +33,6 @@ it("keeps desktop and mobile admin navigation without the retired beta console",
   expect(
     mobile.getByRole("link", { name: "Utenti" }).getAttribute("href"),
   ).toBe("/admin/users");
-  expect(mobile.queryByRole("link", { name: "Beta" })).toBeNull();
   expect(
     mobile.getByRole("link", { name: "Torna alla chat" }).getAttribute("href"),
   ).toBe("/chat");

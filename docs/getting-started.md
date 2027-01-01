@@ -77,15 +77,19 @@ environment. Live OAuth, email delivery, bot
 protection, client trust, MFA, and session-task checks require development Clerk
 credentials and are release gates rather than mocked unit-test assertions.
 
+`bun run test:integration --local` needs only Docker. Without `--local`,
 `bun run test:integration` requires `NEON_API_KEY` and `NEON_PROJECT_ID`.
 `DATABASE_URL` must point to the long-lived Neon `development` branch. The
 runner creates a short-lived child branch, injects its connection string only
 into migration/test child processes, and deletes it afterward. Do not persist
 `TEST_DATABASE_URL` in an env file.
 
-The trusted GitHub Actions persistence job runs only for `main` pushes and
-same-repository, non-Dependabot pull requests. Configure these repository
-secrets before requiring the job:
+The trusted GitHub Actions persistence jobs run only for `main` pushes and
+same-repository, non-Dependabot pull requests. The integration and browser
+suites use a Postgres container on the runner, and the browser suite is split by
+device into parallel shards. The integration job then migrates one ephemeral
+Neon branch, because only a copy of `development` has rows that can make a
+migration fail. Configure these repository secrets before requiring the jobs:
 
 - `NEON_DEVELOPMENT_DATABASE_URL`
 - `NEON_API_KEY`
@@ -187,6 +191,7 @@ bun run start
 | `bun run verify` | Run lint, typecheck, and enforced unit coverage |
 | `bun run format` | Format code with Biome   |
 | `bun run test`   | Run unit tests (Vitest)  |
+| `bun run test:integration --local` | Run migrations/tests on a throwaway Postgres container |
 | `bun run test:integration` | Run migrations/tests on an ephemeral Neon branch |
 | `bun run test:e2e` | Run guest browser tests on a separate ephemeral Neon branch |
 | `bun run test:coverage:unit` | Run unit coverage |

@@ -41,6 +41,16 @@ export const prepareChatRequest: PrepareSendMessagesRequest<ChatUIMessage> = ({
   };
 };
 
+/** Whether the voice reply of a message is still being made. */
+export function isVoiceGenerationPending(message: {
+  voice?: ChatMessage["voice"];
+}): boolean {
+  return (
+    message.voice?.status === "PENDING" ||
+    message.voice?.status === "PROCESSING"
+  );
+}
+
 /**
  * A reconnect gets the persisted job state through the normal chat payload.
  * The chat screen uses this to poll only until audio attaches or fails.
@@ -48,11 +58,7 @@ export const prepareChatRequest: PrepareSendMessagesRequest<ChatUIMessage> = ({
 export function hasPendingVoiceGeneration(
   messages: Array<{ voice?: ChatMessage["voice"] }>,
 ): boolean {
-  return messages.some(
-    (message) =>
-      message.voice?.status === "PENDING" ||
-      message.voice?.status === "PROCESSING",
-  );
+  return messages.some(isVoiceGenerationPending);
 }
 
 /** Most replies one memory-status request may ask about. */

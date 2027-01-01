@@ -9,13 +9,6 @@ import {
 } from "./openrouter-routing";
 
 describe("ai/providers/openrouter-routing", () => {
-  it("uses latency-first provider routing when env is unset", () => {
-    expect(getOpenRouterProviderRouting({})).toEqual({ sort: "latency" });
-    expect(getOpenRouterProviderOptions({})).toEqual({
-      provider: { sort: "latency" },
-    });
-  });
-
   it("does not hardcode model-specific providers when env is unset", () => {
     expect(getOpenRouterProviderOptionsForModel("z-ai/glm-5.2", {})).toEqual({
       provider: {

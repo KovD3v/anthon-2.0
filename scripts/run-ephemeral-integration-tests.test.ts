@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   assertDevelopmentParent,
@@ -5,9 +8,56 @@ import {
   buildE2EProcessEnv,
   buildEphemeralBranchName,
   buildEphemeralConnectionString,
+  buildLocalConnectionString,
   getEndpointId,
   NeonBranchApi,
+  parseRunnerArgs,
+  runEphemeralIntegrationTests,
 } from "./run-ephemeral-integration-tests";
+
+describe("local Postgres runner", () => {
+  it("uses Neon unless --local is given and passes on every other argument", () => {
+    expect(parseRunnerArgs(["--coverage"])).toEqual({
+      local: false,
+      testArgs: ["--coverage"],
+    });
+    expect(parseRunnerArgs(["--shard=1/3", "--local", "src/lib/ai"])).toEqual({
+      local: true,
+      testArgs: ["--shard=1/3", "src/lib/ai"],
+    });
+  });
+
+  it("connects only to a port Docker published on the loopback address", () => {
+    expect(buildLocalConnectionString("127.0.0.1:55001")).toBe(
+      "postgresql://anthon:anthon@127.0.0.1:55001/anthon",
+    );
+    for (const address of ["", "0.0.0.0:55001", "db.example.test:5432"]) {
+      expect(() => buildLocalConnectionString(address)).toThrow(
+        "did not publish",
+      );
+    }
+  });
+
+  it("reports why Docker could not start, not the cleanup that follows", async () => {
+    const bin = mkdtempSync(join(tmpdir(), "docker-stub-"));
+    writeFileSync(
+      join(bin, "docker"),
+      '#!/bin/sh\necho "$1 failed" >&2\nexit 1',
+      {
+        mode: 0o755,
+      },
+    );
+    vi.stubEnv("PATH", bin);
+    try {
+      await expect(runEphemeralIntegrationTests(["--local"])).rejects.toThrow(
+        "run failed",
+      );
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(bin, { recursive: true });
+    }
+  });
+});
 
 describe("ephemeral Neon integration runner", () => {
   it("derives the development endpoint from direct and pooled URLs", () => {
@@ -178,6 +228,28 @@ describe("ephemeral Neon integration runner", () => {
 
     await expect(api.deleteBranch("br-test")).rejects.toThrow(
       "Neon API request failed (DELETE /branches/br-test, 503 Unavailable)",
+    );
+  });
+
+  it("names the Neon error code but not its message", async () => {
+    const fetcher = vi
+      .fn()
+      .mockResolvedValue(
+        Response.json(
+          { code: "BRANCHES_LIMIT_EXCEEDED", message: "provider details" },
+          { status: 422, statusText: "Unprocessable Entity" },
+        ),
+      ) as typeof fetch;
+    const api = new NeonBranchApi("secret-key", "project-id", fetcher);
+
+    await expect(
+      api.createBranch({
+        name: "integration-test",
+        parentId: "br-dev",
+        expiresAt: new Date("2026-07-13T19:30:45.000Z"),
+      }),
+    ).rejects.toThrow(
+      /^Neon API request failed \(POST \/branches, 422 Unprocessable Entity, BRANCHES_LIMIT_EXCEEDED\)$/,
     );
   });
 

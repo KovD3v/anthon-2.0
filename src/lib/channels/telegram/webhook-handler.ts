@@ -24,6 +24,7 @@ import {
   enqueueExternalInbound,
   resolveExternalInboundResult,
 } from "@/lib/channels/external-inbound-queue";
+import { splitChannelText } from "@/lib/channels/split-text";
 import {
   downloadTelegramAudio,
   downloadTelegramDocument,
@@ -38,6 +39,10 @@ import {
   type TelegramVoice,
 } from "@/lib/channels/telegram/utils";
 import { transcribeAudioWithOpenRouter } from "@/lib/channels/transcription/openrouter";
+import {
+  startTypingIndicator,
+  type TypingIndicator,
+} from "@/lib/channels/typing-indicator";
 import { isRoutineFeatureEnabled } from "@/lib/coaching/routine-feature";
 import { prisma } from "@/lib/db";
 import { LatencyLogger } from "@/lib/latency-logger";
@@ -46,6 +51,11 @@ import { createLogger } from "@/lib/logger";
 const telegramLogger = createLogger("webhook");
 
 const CONNECT_DELIVERY_TIMEOUT_MS = 45_000;
+// Telegram shows a chat action for at most 5 s, so renew it a little sooner.
+const CHAT_ACTION_INTERVAL_MS = 4_000;
+const CHAT_ACTION_TIMEOUT_MS = 3_000;
+// Matches the queue worker's function limit (api/queues/external-inbound).
+const CHAT_ACTION_MAX_DURATION_MS = 60_000;
 
 import {
   detectVoiceRequestIntent,
@@ -398,8 +408,16 @@ async function handleUpdate(update: TelegramUpdate) {
       claimToken,
       error,
     });
+  // Started only once an answer is certain to follow; stopped before every
+  // send so a late renewal cannot show "typing" after the answer arrived.
+  let typing: TypingIndicator | undefined;
+  let chatAction: TelegramChatAction = "typing";
+  const reply = (text: string, signal?: AbortSignal) => {
+    typing?.stop();
+    return sendTelegramMessage(chatId, text, signal);
+  };
   const sendFallback = async (text: string, failure: unknown) => {
-    const sent = await sendTelegramMessage(chatId, text);
+    const sent = await reply(text);
     if (sent) await completeInbound();
     else await failInbound(failure);
     return sent;
@@ -466,6 +484,13 @@ async function handleUpdate(update: TelegramUpdate) {
       );
       return;
     }
+
+    typing = startTypingIndicator({
+      send: (signal) => sendTelegramChatAction(chatId, chatAction, signal),
+      intervalMs: CHAT_ACTION_INTERVAL_MS,
+      requestTimeoutMs: CHAT_ACTION_TIMEOUT_MS,
+      maxDurationMs: CHAT_ACTION_MAX_DURATION_MS,
+    });
 
     const routineProposalAllowed = isRoutineFeatureEnabled({
       distinctId: user.id,
@@ -720,8 +745,7 @@ async function handleUpdate(update: TelegramUpdate) {
         },
       });
       if (flowResult.rateLimit) {
-        const sent = await sendTelegramMessage(
-          chatId,
+        const sent = await reply(
           formatExternalRateLimitMessage(
             flowResult.rateLimit.upgradeInfo as Parameters<
               typeof formatExternalRateLimitMessage
@@ -858,7 +882,10 @@ async function handleUpdate(update: TelegramUpdate) {
         );
 
         if (voiceResult.shouldGenerateVoice) {
+          chatAction = "record_voice";
+          typing?.refresh();
           const audio = await generateVoice(assistantText);
+          typing?.stop();
           const voiceSent = await LatencyLogger.measure(
             "Voice: Telegram Send",
             async () => sendTelegramVoice(chatId, audio.audioBuffer),
@@ -916,8 +943,7 @@ async function handleUpdate(update: TelegramUpdate) {
       ).userMessage;
     }
 
-    const sent = await sendTelegramMessage(
-      chatId,
+    const sent = await reply(
       voiceFallbackNotice
         ? `${voiceFallbackNotice}\n\n${assistantText}`
         : assistantText,
@@ -927,9 +953,11 @@ async function handleUpdate(update: TelegramUpdate) {
     if (sent) await completeInbound();
     else await failInbound("outbound_send_failed");
   } catch (error) {
+    typing?.stop();
     await failInbound(error);
     throw error;
   } finally {
+    typing?.stop();
     await stopInboundHeartbeat();
   }
 }
@@ -1008,27 +1036,72 @@ async function sendTelegramMessage(
   }
 
   const url = `https://api.telegram.org/bot${token}/sendMessage`;
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      chat_id: chatId,
-      text,
-      disable_web_page_preview: true,
-    }),
-    signal,
-  });
-
-  if (!res.ok) {
-    const body = await res.text().catch(() => "");
-    telegramLogger.error("send.message_failed", "sendMessage failed", {
-      status: res.status,
-      body,
+  // Over the limit, parts go in order, each after the previous was accepted;
+  // a caller's signal bounds the whole answer.
+  for (const part of splitChannelText(text)) {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        chat_id: chatId,
+        text: part,
+        disable_web_page_preview: true,
+      }),
+      signal,
     });
-    return false;
+
+    if (!res.ok) {
+      const body = await res.text().catch(() => "");
+      telegramLogger.error("send.message_failed", "sendMessage failed", {
+        status: res.status,
+        body,
+      });
+      return false;
+    }
   }
 
   return true;
+}
+
+type TelegramChatAction = "typing" | "record_voice";
+
+/**
+ * Shows a chat action such as "typing". Never throws. Returns `false` when
+ * renewing is pointless or harmful: a 429 (keep the rate budget for the
+ * answer) or a 4xx such as a blocked bot.
+ */
+async function sendTelegramChatAction(
+  chatId: number,
+  action: TelegramChatAction,
+  signal: AbortSignal,
+): Promise<boolean> {
+  if (process.env.TELEGRAM_DISABLE_SEND === "true") return false;
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  if (!token) return false;
+
+  try {
+    const res = await fetch(
+      `https://api.telegram.org/bot${token}/sendChatAction`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chat_id: chatId, action }),
+        signal,
+      },
+    );
+    if (res.ok) return true;
+    telegramLogger.warn("send.chat_action_failed", "sendChatAction failed", {
+      status: res.status,
+    });
+    return res.status >= 500;
+  } catch (error) {
+    if (!signal.aborted) {
+      telegramLogger.warn("send.chat_action_failed", "sendChatAction failed", {
+        error,
+      });
+    }
+    return true;
+  }
 }
 
 /**
@@ -1065,6 +1138,9 @@ async function sendTelegramVoice(
   const res = await fetch(url, {
     method: "POST",
     body: formData,
+    // A few minutes of MP3 upload in well under 15 s; on timeout the caller
+    // sends the text answer instead of losing the reply at the 60 s limit.
+    signal: AbortSignal.timeout(15_000),
   });
 
   if (!res.ok) {

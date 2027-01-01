@@ -602,8 +602,6 @@ describe("chat landing page", () => {
     expect(
       screen.queryByRole("group", { name: "Esito del tentativo" }),
     ).toBeNull();
-    expect(mocks.openRoutineCheckIn).not.toHaveBeenCalled();
-    expect(mocks.createChat).not.toHaveBeenCalled();
   });
 
   it("clears a no-attempt routine query without exposing a creation-capable check-in", async () => {

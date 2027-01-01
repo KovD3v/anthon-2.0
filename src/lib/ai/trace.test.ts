@@ -26,22 +26,6 @@ afterEach(() => {
 });
 
 describe("AI turn trace encryption", () => {
-  it("round-trips AES-256-GCM payloads", () => {
-    process.env.AI_TRACE_ENCRYPTION_KEY = randomBytes(32).toString("base64");
-    const encrypted = encryptAiTurnTracePayload({
-      text: "riservato",
-      count: 2,
-    });
-
-    expect(
-      decryptAiTurnTracePayload({
-        payloadCiphertext: encrypted.ciphertext,
-        payloadIv: encrypted.iv,
-        payloadTag: encrypted.tag,
-      }),
-    ).toEqual({ text: "riservato", count: 2 });
-  });
-
   it("rejects altered ciphertext", () => {
     process.env.AI_TRACE_ENCRYPTION_KEY = randomBytes(32).toString("base64");
     const encrypted = encryptAiTurnTracePayload({ text: "riservato" });

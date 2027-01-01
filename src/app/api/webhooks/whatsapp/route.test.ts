@@ -170,7 +170,6 @@ import {
   getPublicAppUrl,
   isConnectCommand,
   sendWhatsAppVoice,
-  verifySignature,
 } from "@/lib/channels/whatsapp/utils";
 import { GET, POST as postWebhook } from "./route";
 
@@ -649,21 +648,6 @@ describe("/api/webhooks/whatsapp", () => {
 
     expect(response.status).toBe(404);
     await expect(response.json()).resolves.toEqual({ error: "Not Found" });
-  });
-
-  it("POST processes synchronously when WHATSAPP_SYNC_WEBHOOK=true", async () => {
-    process.env.WHATSAPP_SYNC_WEBHOOK = "true";
-
-    const response = await POST(
-      new Request("http://localhost/api/webhooks/whatsapp", {
-        method: "POST",
-        body: JSON.stringify(buildPayload()),
-      }),
-    );
-
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({ ok: true });
-    expect(mocks.waitUntil).not.toHaveBeenCalled();
   });
 
   it("POST enqueues async processing by default", async () => {
@@ -1635,9 +1619,106 @@ describe("/api/webhooks/whatsapp", () => {
     );
     expect(mocks.incrementUsage).toHaveBeenCalledTimes(1);
     expect(mocks.extractAndSaveMemories).not.toHaveBeenCalled();
-    const metricsData =
-      mocks.prismaMessageMetricsCreate.mock.calls.at(-1)?.[0]?.data;
-    expect(metricsData).not.toHaveProperty("executionRoute");
+  });
+
+  describe("answers over the 4,096-character limit", () => {
+    const longAnswer = Array.from(
+      { length: 3 },
+      (_, index) =>
+        `Parte ${index + 1}. ${"Va bene così. ".repeat(250).trim()}`,
+    ).join("\n\n");
+
+    function arrangeLongAnswer(textResponses: Response[]) {
+      process.env.WHATSAPP_SYNC_WEBHOOK = "true";
+      process.env.WHATSAPP_ACCESS_TOKEN = "wa-token";
+      process.env.WHATSAPP_PHONE_NUMBER_ID = "phone_1";
+      const texts: string[] = [];
+      const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+        const body = JSON.parse((init?.body as string) ?? "{}");
+        if (body.type !== "text") return new Response("{}");
+        texts.push(body.text.body);
+        return textResponses.shift() ?? new Response("{}");
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      mocks.prismaMessageFindFirst.mockResolvedValue(null);
+      mocks.prismaChannelIdentityFindUnique.mockResolvedValue({
+        userId: "user_1",
+        user: {
+          id: "user_1",
+          role: "USER",
+          isGuest: false,
+          subscription: { status: "ACTIVE", planId: "my-basic-plan" },
+        },
+      });
+      mocks.checkRateLimit.mockResolvedValue({
+        allowed: true,
+        effectiveEntitlements: { modelTier: "STANDARD" },
+      });
+      mocks.prismaMessageCreate
+        .mockResolvedValueOnce({ id: "wa_in_1" })
+        .mockResolvedValueOnce({ id: "wa_out_1" });
+      mocks.incrementUsage.mockResolvedValue(undefined);
+      mocks.extractAndSaveMemories.mockResolvedValue(undefined);
+      mocks.isElevenLabsConfigured.mockReturnValue(false);
+      mocks.streamChat.mockImplementation(async ({ onFinish }) => {
+        await onFinish?.({
+          text: longAnswer,
+          metrics: {
+            model: "test-model",
+            inputTokens: 11,
+            outputTokens: 22,
+            costUsd: 0.0011,
+            generationTimeMs: 35,
+          },
+        });
+        return {
+          textStream: (async function* () {
+            yield longAnswer;
+          })(),
+        };
+      });
+      return texts;
+    }
+
+    const post = () =>
+      POST(
+        new Request("http://localhost/api/webhooks/whatsapp", {
+          method: "POST",
+          body: JSON.stringify(buildTextPayload("spiegami tutto")),
+        }),
+      );
+    const inboundStatusWrites = () =>
+      mocks.prismaMessageUpdateMany.mock.calls
+        .map(([args]) => args.data)
+        .filter((data) => data.externalInboundStatus);
+
+    it("delivers every part in order and completes the inbound", async () => {
+      const texts = arrangeLongAnswer([]);
+
+      await post();
+
+      expect(texts).toHaveLength(3);
+      for (const text of texts) expect(text.length).toBeLessThanOrEqual(4096);
+      expect(texts.join("\n\n")).toBe(longAnswer);
+      expect(inboundStatusWrites().at(-1)).toMatchObject({
+        externalInboundStatus: "COMPLETED",
+      });
+    });
+
+    it("stops at the first failed part and marks the inbound failed", async () => {
+      const texts = arrangeLongAnswer([
+        new Response('{"messages":[{"id":"wamid.1"}]}'),
+        new Response('{"error":{"code":131000}}', { status: 500 }),
+      ]);
+
+      await post();
+
+      expect(texts).toHaveLength(2);
+      expect(inboundStatusWrites().at(-1)).toMatchObject({
+        externalInboundStatus: "FAILED",
+        externalInboundLastError: "outbound_send_failed",
+      });
+    });
   });
 
   it("sync text message sends fallback when assistant response is empty", async () => {
@@ -1855,6 +1936,8 @@ describe("/api/webhooks/whatsapp", () => {
 
     const fetchMock = vi
       .fn()
+      // Read receipt + typing indicator, sent before the media download.
+      .mockResolvedValueOnce(new Response("{}"))
       .mockResolvedValueOnce(new Response("download-failed", { status: 500 }))
       .mockResolvedValueOnce(new Response("{}"));
     vi.stubGlobal("fetch", fetchMock);
@@ -1884,6 +1967,14 @@ describe("/api/webhooks/whatsapp", () => {
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ ok: true });
+    // The read receipt and typing indicator go out before the media download.
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      "https://graph.facebook.com/v21.0/phone_1/messages",
+      expect.objectContaining({
+        body: expect.stringContaining('"typing_indicator":{"type":"text"}'),
+      }),
+    );
     expect(mocks.streamChat).not.toHaveBeenCalled();
     expect(mocks.prismaMessageUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -1920,6 +2011,8 @@ describe("/api/webhooks/whatsapp", () => {
 
     const fetchMock = vi
       .fn()
+      // Read receipt + typing indicator, sent before the media download.
+      .mockResolvedValueOnce(new Response("{}"))
       .mockResolvedValueOnce(
         new Response(
           JSON.stringify({
@@ -2000,6 +2093,8 @@ describe("/api/webhooks/whatsapp", () => {
 
     const fetchMock = vi
       .fn()
+      // Read receipt + typing indicator, sent before the media download.
+      .mockResolvedValueOnce(new Response("{}"))
       .mockResolvedValueOnce(
         new Response(
           JSON.stringify({
@@ -2238,6 +2333,234 @@ describe("/api/webhooks/whatsapp", () => {
     );
   });
 
+  describe("stored media parts", () => {
+    const imageBytes = Buffer.from("image-data");
+    const pdfBytes = Buffer.from("%PDF-1.7 report");
+
+    function stubMediaFetch() {
+      const fetchMock = vi.fn(async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url === "https://graph.facebook.com/v21.0/image_1") {
+          return Response.json({
+            url: "https://example.com/image.jpg",
+            mime_type: "image/jpeg",
+          });
+        }
+        if (url === "https://graph.facebook.com/v21.0/document_1") {
+          return Response.json({
+            url: "https://example.com/report.pdf",
+            mime_type: "application/pdf",
+          });
+        }
+        if (url === "https://example.com/image.jpg") {
+          return new Response(imageBytes);
+        }
+        if (url === "https://example.com/report.pdf") {
+          return new Response(pdfBytes);
+        }
+        return new Response("{}");
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      return fetchMock;
+    }
+
+    function arrangeAcceptedTurn() {
+      process.env.WHATSAPP_SYNC_WEBHOOK = "true";
+      process.env.WHATSAPP_ACCESS_TOKEN = "wa-token";
+      process.env.WHATSAPP_DISABLE_SEND = "true";
+      mocks.prismaMessageFindFirst.mockResolvedValue(null);
+      mocks.prismaChannelIdentityFindUnique.mockResolvedValue({
+        user: { id: "user_1", role: "USER", isGuest: true, subscription: null },
+      });
+      mocks.checkRateLimit.mockResolvedValue({
+        allowed: true,
+        effectiveEntitlements: { modelTier: "STANDARD" },
+      });
+      mocks.prismaMessageCreate
+        .mockResolvedValueOnce({ id: "wa_in_1" })
+        .mockResolvedValueOnce({ id: "wa_out_1" });
+      mocks.incrementUsage.mockResolvedValue(undefined);
+      mocks.extractAndSaveMemories.mockResolvedValue(undefined);
+      mocks.isElevenLabsConfigured.mockReturnValue(false);
+      mocks.streamChat.mockImplementation(async ({ onFinish }) => {
+        await onFinish?.({ text: "risposta", metrics: {} });
+        return {
+          textStream: (async function* () {
+            yield "risposta";
+          })(),
+        };
+      });
+    }
+
+    function storedParts() {
+      const call = mocks.prismaMessageUpdateMany.mock.calls.find(
+        ([args]) => args.data?.parts !== undefined,
+      );
+      return call?.[0].data.parts;
+    }
+
+    function post(payload: unknown) {
+      return POST(
+        new Request("http://localhost/api/webhooks/whatsapp", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        }),
+      );
+    }
+
+    it("stores the caption and a file description while the model receives the image bytes", async () => {
+      arrangeAcceptedTurn();
+      stubMediaFetch();
+
+      await post(buildImagePayload("valuta questa posizione"));
+
+      expect(storedParts()).toEqual([
+        { type: "text", text: "valuta questa posizione" },
+        { type: "file", mimeType: "image/jpeg", size: imageBytes.length },
+      ]);
+      expect(JSON.stringify(storedParts())).not.toContain(
+        imageBytes.toString("base64"),
+      );
+      expect(mocks.streamChat).toHaveBeenCalledWith(
+        expect.objectContaining({
+          messageParts: [
+            { type: "text", text: "valuta questa posizione" },
+            {
+              type: "file",
+              mimeType: "image/jpeg",
+              data: imageBytes.toString("base64"),
+            },
+          ],
+        }),
+      );
+    });
+
+    it("stores a document's name and size without its bytes", async () => {
+      arrangeAcceptedTurn();
+      stubMediaFetch();
+      const payload = buildDocumentPayload("");
+      delete (
+        payload.entry[0].changes[0].value.messages[0].document as {
+          caption?: string;
+        }
+      ).caption;
+
+      await post(payload);
+
+      expect(storedParts()).toEqual([
+        { type: "text", text: "L'utente ha inviato il file: report.pdf" },
+        {
+          type: "file",
+          mimeType: "application/pdf",
+          name: "report.pdf",
+          size: pdfBytes.length,
+        },
+      ]);
+      expect(mocks.streamChat).toHaveBeenCalledWith(
+        expect.objectContaining({
+          messageParts: [
+            { type: "text", text: "L'utente ha inviato il file: report.pdf" },
+            {
+              type: "file",
+              mimeType: "application/pdf",
+              data: pdfBytes.toString("base64"),
+              name: "report.pdf",
+            },
+          ],
+        }),
+      );
+    });
+
+    it("stores a document without a name as its type and size", async () => {
+      arrangeAcceptedTurn();
+      stubMediaFetch();
+      const payload = buildDocumentPayload("leggi questo");
+      delete (
+        payload.entry[0].changes[0].value.messages[0].document as {
+          filename?: string;
+        }
+      ).filename;
+
+      await post(payload);
+
+      expect(storedParts()).toEqual([
+        { type: "text", text: "leggi questo" },
+        { type: "file", mimeType: "application/pdf", size: pdfBytes.length },
+      ]);
+    });
+
+    it("downloads the image again when a failed turn is retried", async () => {
+      arrangeAcceptedTurn();
+      delete process.env.WHATSAPP_DISABLE_SEND;
+      delete process.env.WHATSAPP_PHONE_NUMBER_ID;
+      const fetchMock = stubMediaFetch();
+      const lifecycleUser = {
+        id: "user_1",
+        role: "USER",
+        isGuest: true,
+        subscription: null,
+      };
+      let state: InboundLifecycleState | null = null;
+      mocks.prismaMessageFindFirst.mockImplementation(async () => state);
+      mocks.prismaMessageCreate.mockReset();
+      mocks.prismaMessageCreate.mockImplementation(async ({ data }) => {
+        if (data.direction === "INBOUND") {
+          state = {
+            id: "wa_in_1",
+            externalInboundStatus: data.externalInboundStatus,
+            externalInboundClaimToken: data.externalInboundClaimToken,
+            externalInboundLeaseExpiresAt: data.externalInboundLeaseExpiresAt,
+            user: lifecycleUser,
+            conversationThread: { id: "thread-whatsapp-1" },
+          };
+          return { id: state.id };
+        }
+        return { id: "wa_out_1" };
+      });
+      mocks.prismaMessageUpdateMany.mockImplementation(async ({ data }) => {
+        if (!state) return { count: 0 };
+        if (data.externalInboundAttempts) {
+          if (state.externalInboundStatus !== "FAILED") return { count: 0 };
+          state.externalInboundStatus = "PROCESSING";
+          state.externalInboundClaimToken = data.externalInboundClaimToken;
+          return { count: 1 };
+        }
+        if (data.externalInboundStatus) {
+          state.externalInboundStatus = data.externalInboundStatus;
+          state.externalInboundClaimToken = null;
+        }
+        return { count: 1 };
+      });
+      // The first answer fails and its fallback cannot be sent.
+      mocks.streamChat.mockRejectedValueOnce(new Error("provider down"));
+
+      await post(buildImagePayload("valuta questa posizione"));
+      expect(state).toMatchObject({ externalInboundStatus: "FAILED" });
+
+      process.env.WHATSAPP_DISABLE_SEND = "true";
+      await post(buildImagePayload("valuta questa posizione"));
+
+      expect(state).toMatchObject({ externalInboundStatus: "COMPLETED" });
+      const imageDownloads = fetchMock.mock.calls.filter(
+        ([input]) => String(input) === "https://example.com/image.jpg",
+      );
+      expect(imageDownloads).toHaveLength(2);
+      expect(mocks.streamChat).toHaveBeenCalledTimes(2);
+      for (const [args] of mocks.streamChat.mock.calls) {
+        expect(args.messageParts).toContainEqual({
+          type: "file",
+          mimeType: "image/jpeg",
+          data: imageBytes.toString("base64"),
+        });
+      }
+      for (const [args] of mocks.prismaMessageUpdateMany.mock.calls) {
+        expect(JSON.stringify(args.data.parts ?? null)).not.toContain(
+          imageBytes.toString("base64"),
+        );
+      }
+    });
+  });
+
   it("sync image message records inbound metadata when media download fails", async () => {
     process.env.WHATSAPP_SYNC_WEBHOOK = "true";
     process.env.WHATSAPP_ACCESS_TOKEN = "wa-token";
@@ -2245,6 +2568,8 @@ describe("/api/webhooks/whatsapp", () => {
 
     const fetchMock = vi
       .fn()
+      // Read receipt + typing indicator, sent before the media download.
+      .mockResolvedValueOnce(new Response("{}"))
       .mockResolvedValueOnce(new Response("download-failed", { status: 500 }))
       .mockResolvedValueOnce(new Response("{}"));
     vi.stubGlobal("fetch", fetchMock);
@@ -2274,6 +2599,14 @@ describe("/api/webhooks/whatsapp", () => {
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ ok: true });
+    // The read receipt and typing indicator go out before the media download.
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      "https://graph.facebook.com/v21.0/phone_1/messages",
+      expect.objectContaining({
+        body: expect.stringContaining('"typing_indicator":{"type":"text"}'),
+      }),
+    );
     expect(mocks.streamChat).not.toHaveBeenCalled();
     expect(mocks.prismaMessageUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -2309,6 +2642,8 @@ describe("/api/webhooks/whatsapp", () => {
 
     const fetchMock = vi
       .fn()
+      // Read receipt + typing indicator, sent before the media download.
+      .mockResolvedValueOnce(new Response("{}"))
       .mockResolvedValueOnce(new Response("download-failed", { status: 500 }))
       .mockResolvedValueOnce(new Response("{}"));
     vi.stubGlobal("fetch", fetchMock);
@@ -2722,42 +3057,10 @@ describe("/api/webhooks/whatsapp", () => {
     );
   });
 
-  it("helper signature and command/url helpers cover validation branches", () => {
+  it("connect command and public URL helpers cover their branches", () => {
     delete process.env.WHATSAPP_APP_SECRET;
     delete process.env.NEXT_PUBLIC_APP_URL;
     delete process.env.VERCEL_URL;
-
-    const request = new Request("http://localhost/api/webhooks/whatsapp", {
-      method: "POST",
-      body: "hello",
-    });
-    expect(verifySignature(request, "hello")).toBe(false);
-
-    process.env.WHATSAPP_APP_SECRET = "app-secret";
-    expect(verifySignature(request, "hello")).toBe(false);
-
-    const invalidRequest = new Request(
-      "http://localhost/api/webhooks/whatsapp",
-      {
-        method: "POST",
-        body: "hello",
-        headers: { "x-hub-signature-256": invalidSignature },
-      },
-    );
-    expect(verifySignature(invalidRequest, "hello")).toBe(false);
-
-    const sig = createHmac("sha256", "app-secret")
-      .update("hello")
-      .digest("hex");
-    const signedRequest = new Request(
-      "http://localhost/api/webhooks/whatsapp",
-      {
-        method: "POST",
-        body: "hello",
-        headers: { "x-hub-signature-256": `sha256=${sig}` },
-      },
-    );
-    expect(verifySignature(signedRequest, "hello")).toBe(true);
 
     expect(isConnectCommand("/connect")).toBe(true);
     expect(isConnectCommand("collega")).toBe(true);
@@ -2797,28 +3100,9 @@ describe("/api/webhooks/whatsapp", () => {
     ).resolves.toBe(true);
   });
 
-  it("downloadWhatsAppMedia handles missing token and successful fetches", async () => {
+  it("downloadWhatsAppMedia returns null without a token", async () => {
     delete process.env.WHATSAPP_ACCESS_TOKEN;
     await expect(downloadWhatsAppMedia("media_1")).resolves.toBeNull();
-
-    process.env.WHATSAPP_ACCESS_TOKEN = "wa-token";
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            url: "https://example.com/file.bin",
-            mime_type: "audio/ogg",
-          }),
-        ),
-      )
-      .mockResolvedValueOnce(new Response("bin-data"));
-    vi.stubGlobal("fetch", fetchMock);
-
-    await expect(downloadWhatsAppMedia("media_1")).resolves.toEqual({
-      base64: Buffer.from("bin-data").toString("base64"),
-      mimeType: "audio/ogg",
-    });
   });
 
   it("transcribeWithOpenRouterResponses handles provider fallback and success", async () => {

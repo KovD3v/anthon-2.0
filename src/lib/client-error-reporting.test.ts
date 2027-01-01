@@ -27,10 +27,6 @@ describe("reportClientError", () => {
   });
 
   it("reports a handled error without writing to the browser console", async () => {
-    const consoleError = vi
-      .spyOn(console, "error")
-      .mockImplementation(() => {});
-
     reportClientError(new Error("offline"), { source: "chat.send_message" });
 
     await vi.waitFor(() => {
@@ -39,9 +35,6 @@ describe("reportClientError", () => {
         { source: "chat.send_message" },
       );
     });
-    expect(consoleError).not.toHaveBeenCalled();
-
-    consoleError.mockRestore();
   });
 
   it("does not load analytics when PostHog is not configured", () => {

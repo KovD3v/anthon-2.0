@@ -113,12 +113,15 @@ export type TinyfishDirectSearchInput = {
   defaultSearchDomainType?: TinyfishSearchDomainType;
 };
 
-function createTimeoutSignal(timeoutMs: number) {
+/** Ends a request after the timeout, or as soon as its turn is aborted. */
+function createTimeoutSignal(timeoutMs: number, turnSignal?: AbortSignal) {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
   return {
-    signal: controller.signal,
+    signal: turnSignal
+      ? AbortSignal.any([controller.signal, turnSignal])
+      : controller.signal,
     clear: () => clearTimeout(timeoutId),
   };
 }
@@ -196,14 +199,10 @@ CRITICAL: You MUST provide a 'query' argument. NEVER call this tool with empty a
               "recencyMinutes cannot be combined with afterDate or beforeDate",
           },
         ),
-      execute: async ({
-        query,
-        location,
-        language,
-        recencyMinutes,
-        afterDate,
-        beforeDate,
-      }) => {
+      execute: async (
+        { query, location, language, recencyMinutes, afterDate, beforeDate },
+        { abortSignal },
+      ) => {
         const cacheKey = JSON.stringify({
           query,
           location,
@@ -239,6 +238,7 @@ CRITICAL: You MUST provide a 'query' argument. NEVER call this tool with empty a
             maxSearchResults,
             maxSearchSnippetChars,
             defaultSearchDomainType,
+            abortSignal,
           });
         })();
         searchCache.set(cacheKey, resultPromise);
@@ -283,14 +283,10 @@ Use this after search when you need to read source pages. Only pass http or http
           .optional()
           .describe("Per-URL timeout budget in milliseconds."),
       }),
-      execute: async ({
-        urls,
-        format = "markdown",
-        links,
-        imageLinks,
-        ttl,
-        perUrlTimeoutMs,
-      }) => {
+      execute: async (
+        { urls, format = "markdown", links, imageLinks, ttl, perUrlTimeoutMs },
+        { abortSignal },
+      ) => {
         const limitedUrls = urls.slice(0, maxFetchUrls);
         const body: Record<string, unknown> = {
           urls: limitedUrls,
@@ -330,7 +326,10 @@ Use this after search when you need to read source pages. Only pass http or http
         }
 
         const resultPromise = (async (): Promise<TinyfishFetchToolResult> => {
-          const timeout = createTimeoutSignal(fetchRequestTimeoutMs);
+          const timeout = createTimeoutSignal(
+            fetchRequestTimeoutMs,
+            abortSignal,
+          );
           try {
             const response = await fetch(new URL(TINYFISH_FETCH_URL), {
               method: "POST",
@@ -370,9 +369,11 @@ Use this after search when you need to read source pages. Only pass http or http
               errors: data.errors ?? [],
             };
           } catch (error) {
-            tinyfishLogger.error("fetch.failed", "TinyFish fetch error", {
-              error,
-            });
+            if (!abortSignal?.aborted) {
+              tinyfishLogger.error("fetch.failed", "TinyFish fetch error", {
+                error,
+              });
+            }
             return {
               results: [],
               errors: [
@@ -421,12 +422,14 @@ async function searchTinyfish({
   maxSearchResults,
   maxSearchSnippetChars,
   defaultSearchDomainType,
+  abortSignal,
 }: TinyfishDirectSearchInput & {
   apiKey: string;
+  abortSignal?: AbortSignal;
   maxSearchResults: number;
   maxSearchSnippetChars: number;
 }): Promise<TinyfishSearchToolResult> {
-  const timeout = createTimeoutSignal(DEFAULT_SEARCH_TIMEOUT_MS);
+  const timeout = createTimeoutSignal(DEFAULT_SEARCH_TIMEOUT_MS, abortSignal);
   try {
     const url = new URL(TINYFISH_SEARCH_URL);
     url.searchParams.set("query", query);
@@ -480,9 +483,11 @@ async function searchTinyfish({
       page: data.page ?? 0,
     };
   } catch (error) {
-    tinyfishLogger.error("search.failed", "TinyFish search error", {
-      error,
-    });
+    if (!abortSignal?.aborted) {
+      tinyfishLogger.error("search.failed", "TinyFish search error", {
+        error,
+      });
+    }
     return {
       results: [],
       error: "Failed to perform search.",

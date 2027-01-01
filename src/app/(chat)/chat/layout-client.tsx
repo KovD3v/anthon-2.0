@@ -67,6 +67,8 @@ interface GuestConversationNotice {
 }
 
 const MOBILE_SIDEBAR_MEDIA_QUERY = "(max-width: 767px)";
+/** Waits past midnight UTC so the server counts the new day. */
+const USAGE_RESET_REFRESH_DELAY_MS = 5_000;
 
 function subscribeToMobileSidebar(listener: () => void) {
   const mediaQuery = window.matchMedia(MOBILE_SIDEBAR_MEDIA_QUERY);
@@ -177,6 +179,8 @@ interface ChatContextType {
   openSidebar: () => void;
   guestConversationNotice: GuestConversationNotice | null;
   hydrateSidebarData: (data: ChatSidebarHydrationData) => void;
+  /** Reloads the usage meter after something that may have changed usage. */
+  refreshUsage: () => void;
 }
 
 export type ChatSidebarHydrationData = {
@@ -515,6 +519,9 @@ export function LayoutClient({
 
   // Usage tracking state
   const [usageData, setUsageData] = useState(initialUsageData);
+  const usageRequestIdRef = useRef(0);
+  const appliedUsageRequestIdRef = useRef(0);
+  const hasRefreshedUsageRef = useRef(false);
   const isConversationRoute =
     pathname !== "/chat/routines" && /^\/chat\/[^/?#\\]+$/.test(pathname ?? "");
   const safeChatContinuation =
@@ -577,7 +584,8 @@ export function LayoutClient({
     startTransition(() => {
       setHasSidebarData(true);
       setChats(withKnownIcons(data.chats));
-      setUsageData(data.usageData);
+      // Sidebar data can arrive after a refresh that is newer than it.
+      if (!hasRefreshedUsageRef.current) setUsageData(data.usageData);
       setCoachingGoal(data.coachingGoal);
       setActiveRoutine(data.activeRoutine);
       setRoutinesEnabled(data.routinesEnabled);
@@ -764,47 +772,98 @@ export function LayoutClient({
     fetch("/api/guest/convert", { method: "POST" }).catch(() => {});
   }, [guestConversionPending, isGuest]);
 
-  // Keep usage monitor fresh while user is active in chat.
+  // Usage changes only when this person uses the app: the conversation reports
+  // each settled response, and a tab that comes back to view reloads once to
+  // pick up use from another tab, channel or device. An idle or hidden tab
+  // sends nothing.
+  const usageEndpoint = isGuest ? "/api/guest/usage" : "/api/usage";
+
+  const refreshUsage = useCallback(async () => {
+    // A hidden tab asks once it is shown again.
+    if (document.visibilityState === "hidden") return;
+    const requestId = usageRequestIdRef.current + 1;
+    usageRequestIdRef.current = requestId;
+    try {
+      const res = await fetch(`${usageEndpoint}?t=${Date.now()}`, {
+        cache: "no-store",
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as UsageData;
+      // A slower, older answer must not replace a newer one.
+      if (requestId > appliedUsageRequestIdRef.current) {
+        appliedUsageRequestIdRef.current = requestId;
+        hasRefreshedUsageRef.current = true;
+        startTransition(() => setUsageData(data));
+      }
+    } catch (error) {
+      reportClientError(error, { source: "chat.refresh_usage" });
+    }
+  }, [usageEndpoint]);
+
   useEffect(() => {
-    const endpoint = isGuest ? "/api/guest/usage" : "/api/usage";
-    let cancelled = false;
-
-    const refreshUsageData = async () => {
-      try {
-        const res = await fetch(`${endpoint}?t=${Date.now()}`, {
-          cache: "no-store",
-        });
-        if (!res.ok) {
-          return;
-        }
-        const data = (await res.json()) as UsageData;
-        if (!cancelled) {
-          startTransition(() => setUsageData(data));
-        }
-      } catch (error) {
-        reportClientError(error, { source: "chat.refresh_usage" });
+    // Focus and visibilitychange arrive together when a tab comes back: one
+    // request per return. The first load counts as one when the window has
+    // focus; otherwise its first focus is the return.
+    let hasRefreshedSinceReturn =
+      document.visibilityState !== "hidden" && document.hasFocus();
+    const refreshOnReturn = () => {
+      if (document.visibilityState !== "visible") {
+        hasRefreshedSinceReturn = false;
+        return;
       }
+      if (hasRefreshedSinceReturn) return;
+      hasRefreshedSinceReturn = true;
+      void refreshUsage();
+    };
+    const markLeft = () => {
+      hasRefreshedSinceReturn = false;
     };
 
-    const onVisibilityChange = () => {
-      if (document.visibilityState === "visible") {
-        refreshUsageData();
-      }
+    // A refresh that failed offline is retried once the connection returns.
+    const refreshIfVisible = () => {
+      if (document.visibilityState === "visible") void refreshUsage();
     };
 
-    const initialRefreshId = window.setTimeout(refreshUsageData, 0);
-    const intervalId = window.setInterval(refreshUsageData, 30_000);
-    window.addEventListener("focus", refreshUsageData);
-    document.addEventListener("visibilitychange", onVisibilityChange);
+    // Daily limits reset at midnight UTC. A hidden tab catches up on return.
+    let resetTimeoutId: number | undefined;
+    const scheduleDailyResetRefresh = () => {
+      const now = new Date();
+      const nextReset = Date.UTC(
+        now.getUTCFullYear(),
+        now.getUTCMonth(),
+        now.getUTCDate() + 1,
+      );
+      resetTimeoutId = window.setTimeout(
+        () => {
+          refreshIfVisible();
+          scheduleDailyResetRefresh();
+        },
+        nextReset - now.getTime() + USAGE_RESET_REFRESH_DELAY_MS,
+      );
+    };
+
+    // Client navigation and back/forward can reuse an older server render.
+    const initialRefreshId = window.setTimeout(refreshUsage, 0);
+    scheduleDailyResetRefresh();
+    window.addEventListener("focus", refreshOnReturn);
+    window.addEventListener("blur", markLeft);
+    window.addEventListener("online", refreshIfVisible);
+    document.addEventListener("visibilitychange", refreshOnReturn);
 
     return () => {
-      cancelled = true;
+      // Drop the answer of a request made for the previous identity, and take
+      // the sidebar data of the next one.
+      usageRequestIdRef.current += 1;
+      appliedUsageRequestIdRef.current = usageRequestIdRef.current;
+      hasRefreshedUsageRef.current = false;
       window.clearTimeout(initialRefreshId);
-      window.clearInterval(intervalId);
-      window.removeEventListener("focus", refreshUsageData);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.clearTimeout(resetTimeoutId);
+      window.removeEventListener("focus", refreshOnReturn);
+      window.removeEventListener("blur", markLeft);
+      window.removeEventListener("online", refreshIfVisible);
+      document.removeEventListener("visibilitychange", refreshOnReturn);
     };
-  }, [isGuest]);
+  }, [refreshUsage]);
 
   // Keyboard shortcuts
   useKeyboardShortcut({
@@ -1123,12 +1182,18 @@ export function LayoutClient({
         // Optimistically remove the chat from local state immediately
         setChats((prev) => prev.filter((c) => c.id !== id));
         chatCacheRef.current.delete(id);
-
-        try {
-          await refreshActiveRoutine();
-        } catch {
-          router.refresh();
-        }
+        // The server keeps routines and clears their link to the deleted
+        // chat; do the same here so no check-in points at the deleted chat
+        // while the authoritative routine read below is in flight.
+        const unlinkDeletedChat = (routine: RoutineCardData) =>
+          routine.sourceChatId === id
+            ? { ...routine, sourceChatId: null, sourceAssistantMessageId: null }
+            : routine;
+        setActiveRoutine((current) => current && unlinkDeletedChat(current));
+        applyRoutineCollection((current) => ({
+          ...current,
+          routines: current.routines.map(unlinkDeletedChat),
+        }));
 
         // Navigate away if we just deleted the current chat
         if (currentChatId === id) {
@@ -1137,8 +1202,10 @@ export function LayoutClient({
 
         toast.success("Conversazione eliminata");
 
-        // Refresh chat list in the background (non-blocking)
-        refreshChats().catch(() => {});
+        // The list has no pages and the deleted row is already gone, so a
+        // full list download adds nothing; it could even restore the chat
+        // from a read that has not seen the delete yet.
+        refreshActiveRoutine().catch(() => router.refresh());
 
         isDeleted = true;
       } else {
@@ -1187,6 +1254,7 @@ export function LayoutClient({
         openSidebar,
         guestConversationNotice,
         hydrateSidebarData,
+        refreshUsage,
       }}
     >
       <div

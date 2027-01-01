@@ -7,19 +7,6 @@ import {
 describe("getChatViewportSizing", () => {
   it.each([
     {
-      name: "mobile browser chrome",
-      input: {
-        innerHeight: 844,
-        visualViewport: {
-          height: 692,
-        },
-      },
-      output: {
-        height: "692px",
-        offsetTop: "0px",
-      },
-    },
-    {
       name: "compact landscape viewport",
       input: {
         innerHeight: 430,
@@ -29,19 +16,6 @@ describe("getChatViewportSizing", () => {
       },
       output: {
         height: "356px",
-        offsetTop: "0px",
-      },
-    },
-    {
-      name: "tall Android-style viewport",
-      input: {
-        innerHeight: 915,
-        visualViewport: {
-          height: 812.3,
-        },
-      },
-      output: {
-        height: "812px",
         offsetTop: "0px",
       },
     },

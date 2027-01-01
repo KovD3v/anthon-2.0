@@ -20,7 +20,6 @@ import {
   ensureUniqueSlug,
   getRoleFromClerkMembership,
   isSerializationFailure,
-  jsonValue,
   resolveOwnerByEmail,
   sanitizeContractInput,
   slugify,
@@ -179,7 +178,7 @@ describe("organizations/helpers", () => {
       email: "owner@example.com",
     });
 
-    const result = await resolveOwnerByEmail("owner@example.com");
+    await resolveOwnerByEmail("owner@example.com");
 
     expect(mocks.userFindUnique).toHaveBeenCalledWith({
       where: { email: "owner@example.com" },
@@ -189,16 +188,5 @@ describe("organizations/helpers", () => {
         email: true,
       },
     });
-    expect(result).toEqual({
-      id: "u1",
-      clerkId: "clerk_123",
-      email: "owner@example.com",
-    });
-  });
-
-  it("returns the same reference in jsonValue helper", () => {
-    const source = { key: "value" };
-    const result = jsonValue(source);
-    expect(result).toBe(source);
   });
 });

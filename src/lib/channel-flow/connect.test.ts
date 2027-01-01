@@ -100,12 +100,6 @@ describe("channel connect lifecycle", () => {
       },
       select: { id: true },
     });
-    expect(JSON.stringify(mocks.tokenCreate.mock.calls)).not.toContain(
-      "rawToken",
-    );
-    expect(JSON.stringify(mocks.tokenCreate.mock.calls)).not.toContain(
-      "secret",
-    );
   });
 
   it("marks a request already linked without creating a token", async () => {

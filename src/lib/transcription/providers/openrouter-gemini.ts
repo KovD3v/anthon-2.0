@@ -11,6 +11,10 @@ const OPENROUTER_GEMINI_TRANSCRIPTION_MODEL_ID = "google/gemini-2.5-flash-lite";
 const DEFAULT_PROMPT =
   "Trascrivi questo messaggio audio in testo. Rispondi SOLO con la trascrizione, senza commenti.";
 
+// Fallback after a failed Whisper call (at most 20 s): 20 s here still leaves
+// the chat answer about 20 s inside the 60 s function limit.
+export const GEMINI_TRANSCRIPTION_TIMEOUT_MS = 20_000;
+
 export const openRouterGeminiTranscriptionProvider: TranscriptionProvider = {
   name: "openrouter-gemini",
   async transcribe(input) {
@@ -34,7 +38,7 @@ async function transcribeWithOpenRouterGemini({
     throw new Error("Audio payload is empty");
   }
 
-  const dataUri = `data:${mimeType};base64,${base64}`;
+  const dataUri = `data:${toGeminiAudioMimeType(mimeType)};base64,${base64}`;
 
   const response = await fetch(
     "https://openrouter.ai/api/v1/chat/completions",
@@ -67,6 +71,8 @@ async function transcribeWithOpenRouterGemini({
           },
         ],
       }),
+      // Also bounds reading the response body.
+      signal: AbortSignal.timeout(GEMINI_TRANSCRIPTION_TIMEOUT_MS),
     },
   ).catch(async (error: unknown) => {
     await recordAiOperationFailure(
@@ -127,6 +133,14 @@ async function transcribeWithOpenRouterGemini({
     provider: "openrouter-gemini",
     modelId: OPENROUTER_GEMINI_TRANSCRIPTION_MODEL_ID,
   };
+}
+
+/** Gemini lists MP4 audio as audio/m4a; browsers record it as audio/mp4. */
+function toGeminiAudioMimeType(mimeType: string) {
+  const normalized = mimeType.split(";")[0]?.trim().toLowerCase();
+  return normalized === "audio/mp4" || normalized === "audio/x-m4a"
+    ? "audio/m4a"
+    : mimeType;
 }
 
 function toOpenRouterProviderMetadata(

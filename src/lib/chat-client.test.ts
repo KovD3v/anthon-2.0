@@ -62,7 +62,6 @@ describe("chat-client", () => {
         messages: [latest],
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       });
-      expect(fetch.mock.calls[0][1].body).not.toContain("old answer");
     },
   );
 

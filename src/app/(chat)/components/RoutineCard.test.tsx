@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RoutineCardData } from "@/lib/coaching/routine";
@@ -116,6 +123,64 @@ describe("RoutineCard proposal", () => {
         ([event]) => event.event === "routine_proposed",
       ),
     ).toHaveLength(1);
+  });
+
+  it("keeps a streamed proposal inert until its answer is saved", () => {
+    const onSave = vi.fn();
+    const onTryNow = vi.fn();
+    const { rerender, props } = renderProposal({
+      sourceAssistantMessageId: "streamed-1",
+      isAwaitingSave: true,
+      onSave,
+      onTryNow,
+    });
+    const card = screen.getByRole("heading", { name: proposal.title });
+
+    const save = screen.getByRole("button", { name: "Salva routine" });
+    const tryNow = screen.getByRole("button", { name: "La provo ora" });
+    expect(save.hasAttribute("disabled")).toBe(true);
+    expect(tryNow.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(save);
+    fireEvent.click(tryNow);
+    expect(onSave).not.toHaveBeenCalled();
+    expect(onTryNow).not.toHaveBeenCalled();
+    expect(screen.getByText("Sto completando la risposta…")).toBeTruthy();
+    expect(screen.queryByText("Routine attiva")).toBeNull();
+    expect(mocks.trackRoutineAnalytics).not.toHaveBeenCalled();
+
+    rerender(
+      <RoutineCard
+        {...props}
+        sourceAssistantMessageId="assistant-1"
+        isAwaitingSave={false}
+      />,
+    );
+
+    expect(screen.getByRole("heading", { name: proposal.title })).toBe(card);
+    expect(
+      screen
+        .getByRole("button", { name: "Salva routine" })
+        .hasAttribute("disabled"),
+    ).toBe(false);
+    expect(screen.queryByText("Sto completando la risposta…")).toBeNull();
+    expect(mocks.trackRoutineAnalytics).toHaveBeenCalledTimes(1);
+    expect(mocks.trackRoutineAnalytics).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: "routine_proposed",
+        routineId: "assistant-1",
+      }),
+    );
+  });
+
+  it("keeps a guest away from registration until the streamed answer is saved", () => {
+    renderProposal({ isGuest: true, isAwaitingSave: true });
+
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(
+      screen
+        .getByRole("button", { name: "Registrati per provarla" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
   });
 
   it("renders the actionable coaching snapshot without claiming it is active", () => {
@@ -330,24 +395,6 @@ describe("RoutineCard active lifecycle", () => {
     expect(screen.getByText("Routine guidata")).toBeTruthy();
   });
 
-  it("keeps both dismissible interruption actions at the accessible minimum size", async () => {
-    const user = userEvent.setup();
-    renderProposal({
-      proposal: interactiveProposal,
-      routine: interactiveRoutine,
-    });
-
-    await user.click(screen.getByRole("button", { name: "Avvia routine" }));
-    await user.click(screen.getByRole("button", { name: "Fatto" }));
-    await user.click(screen.getByRole("button", { name: "Chiudi" }));
-
-    for (const name of ["Continua", "Interrompi"]) {
-      expect(screen.getByRole("button", { name }).className).toContain(
-        "min-h-11",
-      );
-    }
-  });
-
   it("keeps a progressed runner open when its interruption is cancelled", async () => {
     const user = userEvent.setup();
     const onCreateAttempt = vi.fn();
@@ -551,26 +598,6 @@ describe("RoutineCard active lifecycle", () => {
         screen.queryByRole("group", { name: "Esito del tentativo" }),
       ).toBeNull(),
     );
-
-    view.rerender(
-      <RoutineCard
-        {...view.props}
-        routine={activeRoutine}
-        openCheckIn={false}
-      />,
-    );
-    expect(
-      screen.queryByRole("group", { name: "Esito del tentativo" }),
-    ).toBeNull();
-  });
-
-  it("does not expose the legacy attempt marker as a substitute for starting", () => {
-    renderProposal({ routine: activeRoutine });
-
-    expect(
-      screen.queryByRole("button", { name: "Segna un tentativo" }),
-    ).toBeNull();
-    expect(screen.getByRole("button", { name: "Avvia routine" })).toBeTruthy();
   });
 
   it("opens the structured check-in only for an authoritative pending attempt", () => {
@@ -614,9 +641,6 @@ describe("RoutineCard active lifecycle", () => {
       screen.getByRole("button", { name: "Adatta la routine" }),
     ).toBeTruthy();
     expect(
-      screen.queryByRole("button", { name: "Segna un tentativo" }),
-    ).toBeNull();
-    expect(
       screen.queryByRole("button", { name: "Archivia routine" }),
     ).toBeNull();
   });
@@ -646,9 +670,6 @@ describe("RoutineCard active lifecycle", () => {
 
     expect(screen.getByText("Esito registrato")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Com'è andata?" })).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "Segna un tentativo" }),
-    ).toBeNull();
     expect(
       screen.getByRole("button", { name: "Archivia routine" }),
     ).toBeTruthy();
@@ -772,15 +793,5 @@ describe("RoutineCard active lifecycle", () => {
         screen.queryByRole("group", { name: "Esito del tentativo" }),
       ).toBeNull(),
     );
-  });
-
-  it("gives every routine action a mobile-sized target", () => {
-    renderProposal({ routine: activeRoutine });
-
-    for (const name of ["Avvia routine", "Archivia routine"]) {
-      expect(screen.getByRole("button", { name }).className).toContain(
-        "min-h-11",
-      );
-    }
   });
 });

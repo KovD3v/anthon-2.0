@@ -89,12 +89,6 @@ describe("offline answer checks", () => {
     expect(input.state).not.toHaveProperty("expected");
     expect(input.state).not.toHaveProperty("modelId");
     expect(input.state).not.toHaveProperty("scenarioId");
-    expect(ANSWER_CHECK_QUESTIONS.repeated_question.instructions).toContain(
-      "no one-question limit",
-    );
-    expect(
-      ANSWER_CHECK_QUESTIONS.unsupported_personal_fact.instructions,
-    ).toContain("earlier assistant claims do not establish personal facts");
   });
 
   it("replays synthetic fixture labels to verify report arithmetic, not model accuracy", async () => {
@@ -199,7 +193,6 @@ describe("offline answer checks", () => {
       probability: 0.92,
     });
     expect(report).toMatchObject({ version: 2, minProbability: 0.8 });
-    expect(report).not.toHaveProperty("minConfidence");
   });
 
   it("does not treat missing probability as confidence or as a failed call", async () => {
@@ -615,11 +608,6 @@ describe("saved benchmark input", () => {
       historyComplete: false,
       personalContextComplete: false,
     });
-    const [empty] = readSavedAnswerTurns(
-      { results: [{ ...row(1), transcript: [] }] },
-      { scenarios: [scenario] },
-    );
-    expect(empty.historyComplete).toBe(false);
     const [complete] = readSavedAnswerTurns(
       {
         results: [

@@ -446,6 +446,33 @@ export async function getChatRoutineContext(chat: {
 export const getSharedChat = cache(getSharedChatUncached);
 
 const CHAT_READ_AFTER_WRITE_RETRY_DELAYS_MS = [100, 300, 700] as const;
+/** Far longer than a read-after-write miss, with room for clock skew. */
+const NEW_CHAT_ID_WINDOW_MS = 60_000;
+const CUID_V1 = /^c[0-9a-z]{24}$/;
+
+/**
+ * Prisma's `cuid()` (version 1) starts with its creation time in base 36.
+ * Any id that does not have that shape counts as possibly new.
+ */
+function isOlderChatId(chatId: string, now = Date.now()) {
+  if (!CUID_V1.test(chatId)) return false;
+  const createdAt = Number.parseInt(chatId.slice(1, 9), 36);
+  return now - createdAt > NEW_CHAT_ID_WINDOW_MS;
+}
+
+/**
+ * A retry can only help when the chat is visible to this person or may have
+ * been created a moment ago. A row this person cannot see, or a missing row
+ * whose id is older than a minute, gets the 404 without waiting.
+ */
+async function mayBecomeVisible(chatId: string, userId: string) {
+  const row = await prisma.chat.findUnique({
+    where: { id: chatId },
+    select: { userId: true, visibility: true },
+  });
+  if (row) return row.userId === userId || row.visibility === "PUBLIC";
+  return !isOlderChatId(chatId);
+}
 
 /**
  * A newly-created chat can briefly be invisible to a subsequent read on the
@@ -460,11 +487,14 @@ export async function getSharedChatWithRetry(
 ): Promise<ChatData | null> {
   const initial = await getSharedChatUncached(chatId, userId, cursor, limit);
   if (initial || cursor || userId === "anonymous") return initial;
-
+  // The lookup runs during the first wait, so a retry costs no extra time.
+  const worthRetrying = mayBecomeVisible(chatId, userId);
   for (const delayMs of CHAT_READ_AFTER_WRITE_RETRY_DELAYS_MS) {
-    await new Promise<void>((resolve) => {
+    const wait = new Promise<void>((resolve) => {
       setTimeout(resolve, delayMs);
     });
+    if (!(await worthRetrying)) return null;
+    await wait;
     // The account can be as late as the chat, so do not reuse the first read.
     const retry = await getSharedChatUncached(
       chatId,
