@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ComponentProps, ReactNode } from "react";
 import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -16,13 +16,51 @@ vi.mock("framer-motion", () => ({
   useReducedMotion: () => true,
 }));
 
+const linkMocks = vi.hoisted(() => ({ navigations: [] as string[] }));
+
+// Follows the click contract of next/link 16.3: onClick runs first; a
+// prevented, modified or middle click stops there; otherwise onNavigate runs
+// and the Link navigates unless onNavigate prevents it.
 vi.mock("next/link", () => ({
   default: ({
     children,
+    href,
+    onClick,
+    onNavigate,
     prefetch: _prefetch,
     ...props
-  }: ComponentProps<"a"> & { prefetch?: boolean }) => (
-    <a {...props}>{children}</a>
+  }: ComponentProps<"a"> & {
+    href: string;
+    onNavigate?: (event: { preventDefault: () => void }) => void;
+    prefetch?: boolean;
+  }) => (
+    <a
+      {...props}
+      href={href}
+      onClick={(event) => {
+        onClick?.(event);
+        if (event.defaultPrevented) return;
+        if (
+          event.metaKey ||
+          event.ctrlKey ||
+          event.shiftKey ||
+          event.altKey ||
+          event.button !== 0
+        ) {
+          return;
+        }
+        event.preventDefault();
+        let navigationPrevented = false;
+        onNavigate?.({
+          preventDefault: () => {
+            navigationPrevented = true;
+          },
+        });
+        if (!navigationPrevented) linkMocks.navigations.push(href);
+      }}
+    >
+      {children}
+    </a>
   ),
 }));
 
@@ -34,7 +72,10 @@ function localIso(daysAgo: number) {
   return date.toISOString();
 }
 
-function chatList(chats: ComponentProps<typeof ChatList>["chats"]) {
+function chatList(
+  chats: ComponentProps<typeof ChatList>["chats"],
+  onSelect: (id: string) => void = vi.fn(),
+) {
   return (
     <ChatList
       chats={chats}
@@ -43,7 +84,7 @@ function chatList(chats: ComponentProps<typeof ChatList>["chats"]) {
       currentChatId={null}
       deletingChatId={null}
       onDelete={vi.fn()}
-      onSelect={vi.fn()}
+      onSelect={onSelect}
       onCreate={vi.fn()}
       onRename={vi.fn(async () => true)}
     />
@@ -63,7 +104,10 @@ function chat(id: string, daysAgo: number) {
   };
 }
 
-beforeEach(() => vi.useFakeTimers({ now }));
+beforeEach(() => {
+  vi.useFakeTimers({ now });
+  linkMocks.navigations.length = 0;
+});
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
@@ -102,4 +146,34 @@ it("renders the rows below the fold in a second pass", () => {
 
   renderChatList(chats);
   expect(screen.getAllByRole("listitem")).toHaveLength(80);
+});
+
+// onSelect navigates with router.push. If the Link navigated as well, one
+// click would fetch and render the chat page twice.
+describe("ChatList chat links", () => {
+  it("navigates once per click, through onSelect only", () => {
+    const onSelect = vi.fn();
+    render(chatList([chat("oggi", 0)], onSelect));
+
+    fireEvent.click(screen.getByTestId("chat-link-oggi"));
+
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledWith("oggi");
+    expect(linkMocks.navigations).toEqual([]);
+  });
+
+  it.each([
+    ["cmd", { metaKey: true }],
+    ["ctrl", { ctrlKey: true }],
+    ["shift", { shiftKey: true }],
+    ["middle", { button: 1 }],
+  ])("leaves a %s click to the browser's new tab or window", (_, init) => {
+    const onSelect = vi.fn();
+    render(chatList([chat("oggi", 0)], onSelect));
+
+    fireEvent.click(screen.getByTestId("chat-link-oggi"), init);
+
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(linkMocks.navigations).toEqual([]);
+  });
 });
