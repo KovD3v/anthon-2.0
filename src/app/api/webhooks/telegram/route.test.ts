@@ -667,6 +667,7 @@ describe("/api/webhooks/telegram", () => {
       ) {
         return { count: 0 };
       }
+      if (data.parts) return { count: 1 };
       Object.assign(state, {
         externalInboundStatus: data.externalInboundStatus,
         externalInboundClaimToken: null,
@@ -1338,6 +1339,12 @@ describe("/api/webhooks/telegram", () => {
         chatId: undefined,
       }),
     );
+    expect(mocks.prismaMessageUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: "msg_in_1", userId: "user_1" }),
+        data: { parts: [{ type: "text", text: "ciao ai" }] },
+      }),
+    );
     expect(mocks.prismaMessageCreate).toHaveBeenCalledTimes(2);
     expect(mocks.prismaMessageCreate).toHaveBeenNthCalledWith(
       2,
@@ -1451,6 +1458,22 @@ describe("/api/webhooks/telegram", () => {
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ ok: true });
+    // The row keeps the words and describes the photo; its bytes go only to
+    // the model.
+    expect(mocks.prismaMessageUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: {
+          parts: [
+            { type: "text", text: "L'utente ha inviato questa immagine." },
+            {
+              type: "file",
+              mimeType: expect.any(String),
+              size: expect.any(Number),
+            },
+          ],
+        },
+      }),
+    );
     expect(mocks.streamChat).toHaveBeenCalledWith(
       expect.objectContaining({
         userId: "user_1",
@@ -1582,6 +1605,37 @@ describe("/api/webhooks/telegram", () => {
         externalInboundLastError: "outbound_send_failed",
       });
     });
+  });
+
+  it("does not answer when the message text cannot be saved", async () => {
+    process.env.TELEGRAM_SYNC_WEBHOOK = "true";
+    process.env.TELEGRAM_DISABLE_SEND = "true";
+    process.env.OPENROUTER_API_KEY = "sk-test";
+    mocks.prismaMessageFindFirst.mockResolvedValue(null);
+    mocks.prismaChannelIdentityFindUnique.mockResolvedValue({
+      user: {
+        id: "user_1",
+        role: "USER",
+        isGuest: true,
+        subscription: null,
+      },
+    });
+    mocks.checkRateLimit.mockResolvedValue({ allowed: true });
+    mocks.prismaMessageCreate.mockResolvedValueOnce({ id: "msg_in_1" });
+    // Another worker took the claim over, so this one may not write.
+    mocks.prismaMessageUpdateMany.mockImplementation(async ({ data }) => ({
+      count: data.parts ? 0 : 1,
+    }));
+
+    await POST(
+      new Request("http://localhost/api/webhooks/telegram", {
+        method: "POST",
+        body: JSON.stringify(buildTextUpdate("ciao ai")),
+        headers: { "x-telegram-bot-api-secret-token": "tg-secret" },
+      }),
+    );
+
+    expect(mocks.streamChat).not.toHaveBeenCalled();
   });
 
   it("sync text message sends fallback when assistant persistence fails", async () => {

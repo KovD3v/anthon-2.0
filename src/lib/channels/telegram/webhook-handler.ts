@@ -15,7 +15,10 @@ import {
   runChannelFlow,
   startExternalInboundLeaseHeartbeat,
 } from "@/lib/channel-flow";
-import { buildExternalChannelInbound } from "@/lib/channel-flow/inbound";
+import {
+  buildExternalChannelInbound,
+  toStoredExternalChannelParts,
+} from "@/lib/channel-flow/inbound";
 import { formatExternalRateLimitMessage } from "@/lib/channel-flow/rate-limit-message";
 import type { ChannelMessagePart } from "@/lib/channel-flow/types";
 import { startVoiceSystemLoad } from "@/lib/channel-flow/voice-load";
@@ -691,6 +694,25 @@ async function handleUpdate(update: TelegramUpdate) {
           : "L'utente ha inviato questo file.",
         files,
       });
+
+    // Later turns read the conversation from this row.
+    const storedInbound = await prisma.message.updateMany({
+      where: {
+        id: inbound.id,
+        userId: user.id,
+        externalInboundStatus: "PROCESSING",
+        externalInboundClaimToken: claimToken,
+      },
+      data: {
+        parts: toStoredExternalChannelParts(
+          messageParts,
+        ) as Prisma.InputJsonValue,
+      },
+    });
+    if (storedInbound.count !== 1) {
+      await failInbound("inbound_content_persistence_failed");
+      return;
+    }
 
     // Generate assistant response.
     let assistantText = "";
