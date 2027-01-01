@@ -219,6 +219,9 @@ export async function sendWhatsAppVoice(
 
   return await LatencyLogger.measure("Voice: WhatsApp Send", async () => {
     try {
+      // One budget for upload and send; on timeout the caller sends the text
+      // answer instead of losing the reply at the 60 s function limit.
+      const signal = AbortSignal.timeout(15_000);
       const uploadUrl = `https://graph.facebook.com/v21.0/${phoneId}/media`;
       const formData = new FormData();
       formData.append("messaging_product", "whatsapp");
@@ -232,6 +235,7 @@ export async function sendWhatsAppVoice(
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
         body: formData,
+        signal,
       });
 
       if (!uploadRes.ok) {
@@ -256,6 +260,7 @@ export async function sendWhatsAppVoice(
           type: "audio",
           audio: { id: mediaId },
         }),
+        signal,
       });
 
       if (!sendRes.ok) {

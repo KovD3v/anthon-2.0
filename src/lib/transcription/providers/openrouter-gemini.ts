@@ -11,6 +11,10 @@ const OPENROUTER_GEMINI_TRANSCRIPTION_MODEL_ID = "google/gemini-2.5-flash-lite";
 const DEFAULT_PROMPT =
   "Trascrivi questo messaggio audio in testo. Rispondi SOLO con la trascrizione, senza commenti.";
 
+// Fallback after a failed Whisper call (at most 20 s): 20 s here still leaves
+// the chat answer about 20 s inside the 60 s function limit.
+export const GEMINI_TRANSCRIPTION_TIMEOUT_MS = 20_000;
+
 export const openRouterGeminiTranscriptionProvider: TranscriptionProvider = {
   name: "openrouter-gemini",
   async transcribe(input) {
@@ -67,6 +71,8 @@ async function transcribeWithOpenRouterGemini({
           },
         ],
       }),
+      // Also bounds reading the response body.
+      signal: AbortSignal.timeout(GEMINI_TRANSCRIPTION_TIMEOUT_MS),
     },
   ).catch(async (error: unknown) => {
     await recordAiOperationFailure(
