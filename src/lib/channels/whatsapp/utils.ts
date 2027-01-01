@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { splitChannelText } from "@/lib/channels/split-text";
 import { LatencyLogger } from "@/lib/latency-logger";
 import { createLogger } from "@/lib/logger";
 
@@ -138,27 +139,31 @@ export async function sendWhatsAppMessage(
   if (!token || !phoneId) return false;
 
   const url = `https://graph.facebook.com/v21.0/${phoneId}/messages`;
-  const res = await fetch(url, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      messaging_product: "whatsapp",
-      to,
-      type: "text",
-      text: { body: text },
-    }),
-    signal,
-  });
-
-  if (!res.ok) {
-    whatsappLogger.error("send.message_failed", "Send message failed", {
-      status: res.status,
-      body: await res.text(),
+  // Over the limit, parts go in order, each after the previous was accepted;
+  // a caller's signal bounds the whole answer.
+  for (const part of splitChannelText(text)) {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        messaging_product: "whatsapp",
+        to,
+        type: "text",
+        text: { body: part },
+      }),
+      signal,
     });
-    return false;
+
+    if (!res.ok) {
+      whatsappLogger.error("send.message_failed", "Send message failed", {
+        status: res.status,
+        body: await res.text(),
+      });
+      return false;
+    }
   }
 
   return true;
