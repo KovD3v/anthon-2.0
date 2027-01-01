@@ -133,8 +133,12 @@ class ChatSessionState implements ChatState<ChatUIMessage> {
 
   /** Changes the messages of the engine and, when frozen, of the screen. */
   update(change: (current: ChatUIMessage[]) => ChatUIMessage[]) {
-    this.#messages = [...change(this.#messages)];
-    if (this.#heldMessages) this.#heldMessages = change(this.#heldMessages);
+    const messages = change(this.#messages);
+    const held = this.#heldMessages && change(this.#heldMessages);
+    // A change that returns the same arrays brings no news: skip the render.
+    if (messages === this.#messages && held === this.#heldMessages) return;
+    this.#messages = [...messages];
+    this.#heldMessages = held;
     this.#render("messages");
   }
 
