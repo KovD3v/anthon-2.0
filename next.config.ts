@@ -52,13 +52,20 @@ const nextConfig: NextConfig = {
   },
   turbopack: {
     root: projectRoot,
-    // Clerk also bundles its Pages Router provider, which this app never runs.
     resolveAlias: {
+      // Clerk also bundles its Pages Router provider, which this app never runs.
       "next/router": {
         browser: "./src/components/providers/pages-router-stub.ts",
       },
       "next/script": {
         browser: "./src/components/providers/pages-router-stub.ts",
+      },
+      // The AI SDK imports these at its top level, but only the server uses them.
+      "@ai-sdk/gateway": {
+        browser: "./src/components/providers/ai-gateway-browser-stub.ts",
+      },
+      "zod/v3": {
+        browser: "./src/components/providers/zod-v3-browser-stub.ts",
       },
     },
   },
