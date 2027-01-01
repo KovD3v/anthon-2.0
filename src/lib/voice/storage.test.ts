@@ -14,6 +14,7 @@ vi.mock("@vercel/blob", () => ({
 
 import {
   deletePrivateVoiceBlob,
+  deletePrivateVoiceBlobs,
   getPrivateVoiceBlob,
   isPrivateVoiceBlobUrl,
   putPrivateVoiceBlob,
@@ -113,5 +114,35 @@ describe("voice private storage", () => {
     expect(mocks.del).toHaveBeenCalledWith("voice/chat-1/file.mp3", {
       token: "voice-private-token",
     });
+  });
+
+  it("deletes several private voice blobs with one request and the dedicated token", async () => {
+    mocks.del.mockResolvedValue(undefined);
+    const secondUrl =
+      "https://store-id.private.blob.vercel-storage.com/voice/chat-2/other.mp3";
+
+    await deletePrivateVoiceBlobs([privateVoiceUrl, secondUrl]);
+
+    expect(mocks.del).toHaveBeenCalledTimes(1);
+    expect(mocks.del).toHaveBeenCalledWith(
+      ["voice/chat-1/file.mp3", "voice/chat-2/other.mp3"],
+      { token: "voice-private-token" },
+    );
+  });
+
+  it("sends nothing when one URL in a batch is outside the private voice store", async () => {
+    await expect(
+      deletePrivateVoiceBlobs([
+        privateVoiceUrl,
+        "https://store-id.public.blob.vercel-storage.com/voice/file.mp3",
+      ]),
+    ).rejects.toBeInstanceOf(VoiceBlobConfigurationError);
+    expect(mocks.del).not.toHaveBeenCalled();
+  });
+
+  it("sends no request for an empty batch", async () => {
+    await deletePrivateVoiceBlobs([]);
+
+    expect(mocks.del).not.toHaveBeenCalled();
   });
 });

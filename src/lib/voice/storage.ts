@@ -121,3 +121,21 @@ export async function deletePrivateVoiceBlob(url: string): Promise<void> {
   const { del } = await loadBlobSdk();
   await del(pathname, { token });
 }
+
+/**
+ * Delete several private voice objects with one provider request. Every URL
+ * passes the same private-store check as a single delete before anything is
+ * sent, so one foreign URL stops the whole batch.
+ */
+export async function deletePrivateVoiceBlobs(
+  urls: readonly string[],
+): Promise<void> {
+  if (urls.length === 0) {
+    return;
+  }
+
+  const pathnames = urls.map(getPrivateVoiceBlobPathname);
+  const token = getPrivateVoiceBlobToken();
+  const { del } = await loadBlobSdk();
+  await del(pathnames, { token });
+}
