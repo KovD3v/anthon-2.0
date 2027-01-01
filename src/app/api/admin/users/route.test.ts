@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   updateUserRole: vi.fn(),
   userFindMany: vi.fn(),
   userCount: vi.fn(),
+  queryRaw: vi.fn(),
 }));
 
 vi.mock("@/lib/auth", () => ({
@@ -20,6 +21,7 @@ vi.mock("@/lib/db", () => ({
       findMany: mocks.userFindMany,
       count: mocks.userCount,
     },
+    $queryRaw: mocks.queryRaw,
   },
 }));
 
@@ -42,6 +44,7 @@ describe("/api/admin/users route", () => {
     mocks.updateUserRole.mockReset();
     mocks.userFindMany.mockReset();
     mocks.userCount.mockReset();
+    mocks.queryRaw.mockReset();
 
     mocks.requireAdmin.mockResolvedValue({ errorResponse: null });
     mocks.requireSuperAdmin.mockResolvedValue({
@@ -58,7 +61,6 @@ describe("/api/admin/users route", () => {
         createdAt: new Date("2026-02-16T10:00:00.000Z"),
         profile: { name: "One", sport: "running" },
         subscription: { status: "ACTIVE", planName: "Basic" },
-        _count: { messages: 12 },
       },
       {
         id: "user-2",
@@ -68,10 +70,11 @@ describe("/api/admin/users route", () => {
         createdAt: new Date("2026-02-15T10:00:00.000Z"),
         profile: null,
         subscription: null,
-        _count: { messages: 0 },
       },
     ]);
     mocks.userCount.mockResolvedValue(42);
+    // user-2 has no messages, so the database returns no row for it.
+    mocks.queryRaw.mockResolvedValue([{ userId: "user-1", count: BigInt(12) }]);
     mocks.updateUserRole.mockResolvedValue({ success: true });
   });
 
@@ -122,11 +125,6 @@ describe("/api/admin/users route", () => {
             planName: true,
           },
         },
-        _count: {
-          select: {
-            messages: true,
-          },
-        },
       },
     });
     expect(mocks.userCount).toHaveBeenCalledWith({
@@ -170,6 +168,34 @@ describe("/api/admin/users route", () => {
         total: 42,
         totalPages: 5,
       },
+    });
+  });
+
+  it("GET counts messages for the listed users only, deleted ones included", async () => {
+    await GET(getRequest());
+
+    expect(mocks.queryRaw).toHaveBeenCalledTimes(1);
+    const [strings, ids] = mocks.queryRaw.mock.calls[0] as [
+      TemplateStringsArray,
+      { values: unknown[] },
+    ];
+    const sql = strings.join("?");
+    expect(sql).toContain('"userId" IN (');
+    // The relation count it replaces also counted soft-deleted messages.
+    expect(sql).not.toContain("deletedAt");
+    expect(ids.values).toEqual(["user-1", "user-2"]);
+  });
+
+  it("GET skips the message count for an empty page", async () => {
+    mocks.userFindMany.mockResolvedValue([]);
+    mocks.userCount.mockResolvedValue(0);
+
+    const response = await GET(getRequest());
+
+    expect(mocks.queryRaw).not.toHaveBeenCalled();
+    await expect(response.json()).resolves.toEqual({
+      users: [],
+      pagination: { page: 1, limit: 20, total: 0, totalPages: 0 },
     });
   });
 
